@@ -21,6 +21,10 @@
 //  5. One 409 is not a failure: "already in flight" says this very call is
 //     running, so the client waits for the answer the session memoizes instead
 //     of ending the turn and leaving the command with nobody to read it.
+//  6. Silence is not a failure either: a request that came back with no answer
+//     at all — Node's fetch cuts a call at its own 300 s headers timeout — is
+//     asked again, same id and same raw arguments, because the session answers a
+//     repeat from its memo. Bounded, and never on Stop's abort.
 // Run: node tests/tool-client.test.js
 "use strict";
 
@@ -47,6 +51,12 @@ function fakeSession() {
       }
       requests.push({ method: req.method, url: req.url, body, headers: req.headers });
       const a = answer(req, body);
+      if (a && a.destroy) {
+        // the request is cut without an answer: what undici's own 300 s headers
+        // timeout does to a call that is still running on the machine
+        res.destroy();
+        return;
+      }
       if (!a) {
         open.add(res); // a call still running: no answer, no close
         return;
@@ -303,7 +313,65 @@ async function main() {
   const stoppedWait = await waiting;
   check(stoppedWait !== null, "Stop ends the wait rather than polling a call nobody is reading");
 
-  // ---- 8. a client without a session has no address to fall back to --------
+  // ---- 8. a request that was never ANSWERED is asked again -----------------
+  // A call that runs longer than five minutes is cut by Node's fetch itself
+  // (undici's `headersTimeout`), not by this client: the session never said
+  // anything, and it is still running the command. Treating that silence as the
+  // turn's failure is what left a finished `trigger` unanswered on the log and
+  // its row in flight for ten hours. So the silence is asked again — same id,
+  // same raw arguments — and the repeat lands in the 409 wait above or in the
+  // memo, whichever the call has come to.
+  const cut = { ...CALL, id: "call_cut" };
+  let cutAsks = 0;
+  fake.setAnswer((req, body) => {
+    if (!body || body.tool_call_id !== "call_cut") return { status: 200, body: ANSWER };
+    cutAsks += 1;
+    if (cutAsks === 1) return { destroy: true }; // five minutes in: no status, no answer
+    if (cutAsks === 2) return { status: 409, body: { error: "a call with this tool_call_id is already in flight" } };
+    return { status: 200, body: { ...ANSWER, tool_call_id: "call_cut", content: "rc=0, 25:39.34 elapsed" } };
+  });
+  const cutClient = createToolClient({ base, mode: "work", inFlightPollMs: 5, execRetryMs: 5 });
+  const collected = await cutClient.run({ call: cut });
+  check(cutAsks === 3, "a cut request is asked again, and the call's answer is taken when it comes");
+  check(collected.content === "rc=0, 25:39.34 elapsed", "the result is the one the command produced, not a failed run");
+  const cutRepeats = fake.requests.filter((r) => r.url === "/api/exec" && r.body && r.body.tool_call_id === "call_cut");
+  check(cutRepeats.length === 3, "three asks: the one that was cut, then the wait, then the answer");
+  check(
+    cutRepeats.every((r) => r.body.arguments === cut.arguments && r.body.name === cut.name),
+    "every repeat is the same call — the memo's key, so the command is not run twice"
+  );
+
+  // ...but a session that is really gone must still end the turn, or the wait
+  // would outlive the session it is waiting on
+  fake.setAnswer(() => ({ destroy: true }));
+  const deadClient = createToolClient({ base, mode: "work", inFlightPollMs: 5, execRetryMs: 2, execRetryLimit: 2 });
+  const dead = await rejects(deadClient.run({ call: { ...CALL, id: "call_dead" } }));
+  check(dead !== null, "a request that is never answered ends the turn instead of hanging on it");
+  check(dead && !dead.status, "with the transport's own failure (no status: the session never answered anything)");
+  const deadAsks = fake.requests.filter((r) => r.url === "/api/exec" && r.body && r.body.tool_call_id === "call_dead");
+  check(deadAsks.length === 3, "three tries: the first and the two the caller allowed");
+
+  // ...and Stop still ends the wait rather than re-asking into a turn nobody is
+  // reading
+  fake.setAnswer(() => ({ destroy: true }));
+  const cutCtl = new AbortController();
+  const slow = createToolClient({ base, mode: "work", inFlightPollMs: 5, execRetryMs: 200, execRetryLimit: 9 });
+  const cutting = rejectCatcher(slow.run({ call: { ...CALL, id: "call_cutstop" }, signal: cutCtl.signal }));
+  check(
+    await waitFor(() => fake.requests.some((r) => r.body && r.body.tool_call_id === "call_cutstop")),
+    "the cut call is on the wire"
+  );
+  const cutAsksOf = () =>
+    fake.requests.filter((r) => r.url === "/api/exec" && r.body && r.body.tool_call_id === "call_cutstop").length;
+  const cutBefore = cutAsksOf();
+  cutCtl.abort();
+  const stoppedCut = await cutting;
+  await new Promise((r) => setTimeout(r, 80));
+  const cutAfter = cutAsksOf();
+  check(stoppedCut !== null, "Stop during the retry pause ends the call rather than answering it");
+  check(cutAfter === cutBefore, "and nothing is asked again after it");
+
+  // ---- 9. a client without a session has no address to fall back to --------
   let noBase = null;
   try {
     createToolClient({});

@@ -36,6 +36,21 @@
 // The exec request itself has no timeout: it can be blocked on a permission
 // prompt, and a prompt is answered by a person, not by a clock.
 //
+// ...and "no timeout" only holds for THIS file's controller. Node's fetch brings
+// its own clock — undici's `headersTimeout`, 300 s, counted from the moment the
+// request left and reachable by no option of ours. A `trigger` that runs a
+// 26-minute sweep is therefore cut on the client at five minutes while the
+// session keeps running it: the step rejects with a bare "fetch failed", the
+// durable `tool_call` stays unanswered, and the tab paints that call as still
+// running for as long as nobody drives the turn again — the field report of a
+// trigger "stuck for ten hours" whose command had finished nine and a half
+// hours earlier. The answer was never lost (the session memoized it when the
+// command ended, agent/api/exec.py); nobody asked again. So a request that was
+// never ANSWERED is asked again here, on the same one-id-one-side-effect
+// argument the 409 above rests on — the repeat gets either "in flight" or the
+// memo, never a second run of the tool. Only silence is retried: a status is the
+// session's verdict, an abort is the caller's Stop.
+//
 // The session is 127.0.0.1 on both sides of the SSH tunnel, so this keeps the
 // plain global fetch (ui/net-fetch.js says so).
 
@@ -43,6 +58,17 @@
 
 const CANCEL_TIMEOUT_MS = 10_000; // one tiny JSON call to the same machine
 const IN_FLIGHT_POLL_MS = 2_000; // how often to ask again while a call is still running
+// How a request that was never ANSWERED is retried, and how far. The first cut
+// comes from undici's own 300 s headers timeout (see the header), the next ones
+// may come from a hop that dropped an idle socket; the answer is memoized under
+// the call's id, so asking again can only ever collect it. The window is
+// bounded because a session that is really gone must end the turn (the page's
+// "could not reach the session"), and it is generous enough to outlast a long
+// call: after a cut the repeat lands in the 409 wait above, which has no bound
+// and polls every IN_FLIGHT_POLL_MS until the call ends.
+const EXEC_RETRY_MS = 2_000;
+const EXEC_RETRY_MAX_MS = 30_000;
+const EXEC_RETRY_LIMIT = 5; // consecutive unanswered requests, then the failure is the caller's
 const MODES = ["chat", "work"];
 
 /**
@@ -130,6 +156,21 @@ function alreadyInFlight(e: any) {
 }
 
 /**
+ * Whether this failure means the request was never answered at all — no HTTP
+ * status came back, and it was not the caller's own Stop. That is the one shape
+ * worth repeating: the session said nothing about the call, so the call may
+ * still be running with its answer waiting for the next ask (`exec_answered`),
+ * or it never landed and this is the ask. Both are the same request: same id,
+ * same name, same raw arguments.
+ *
+ * An abort is excluded on purpose: Stop must end the wait, not restart it.
+ */
+function unanswered(e: any, signal?: AbortSignal) {
+  if (signal && signal.aborted) return false;
+  return !(e && e.status);
+}
+
+/**
  * Wait before asking again — and give the wait up the moment the caller's Stop
  * arrives. A pause that ignored the abort would leave the turn open on a call
  * nobody is reading, which is the bug this file is fixing.
@@ -152,14 +193,23 @@ function pause(ms: number, signal?: AbortSignal) {
 }
 
 /**
- * @param {{ base?: string, mode?: string, cancelTimeoutMs?: number, inFlightPollMs?: number }} [opts]
+ * @param {{ base?: string, mode?: string, cancelTimeoutMs?: number, inFlightPollMs?: number, execRetryMs?: number, execRetryLimit?: number }} [opts]
  */
 function createToolClient({
   base,
   mode,
   cancelTimeoutMs = CANCEL_TIMEOUT_MS,
   inFlightPollMs = IN_FLIGHT_POLL_MS,
-}: { base?: string; mode?: string; cancelTimeoutMs?: number; inFlightPollMs?: number } = {}) {
+  execRetryMs = EXEC_RETRY_MS,
+  execRetryLimit = EXEC_RETRY_LIMIT,
+}: {
+  base?: string;
+  mode?: string;
+  cancelTimeoutMs?: number;
+  inFlightPollMs?: number;
+  execRetryMs?: number;
+  execRetryLimit?: number;
+} = {}) {
   const root = sessionBase(base);
   if (mode !== undefined && !MODES.includes(mode)) {
     throw new TypeError(`tool-client: mode is ${MODES.join(" or ")}`);
@@ -214,7 +264,12 @@ function createToolClient({
         // the turn over: it is this same call, running, with its answer coming.
         // Waiting is what keeps the turn honest — the tab stays running, the
         // command stays watched, and when it ends the memo hands the real
-        // result to this repeat instead of the tool running twice.
+        // result to this repeat instead of the tool running twice. The same is
+        // true of a request that came back with NOTHING (see `unanswered`): the
+        // call may be running with its answer waiting, so it is asked again
+        // rather than thrown away — up to EXEC_RETRY_LIMIT cuts in a row, past
+        // which the silence is the session's absence and the caller's to see.
+        let cuts = 0;
         for (;;) {
           try {
             answer = await call(`${root}/api/exec`, {
@@ -223,8 +278,18 @@ function createToolClient({
             });
             break;
           } catch (e) {
-            if (!alreadyInFlight(e)) throw e;
-            await pause(inFlightPollMs, signal);
+            if (alreadyInFlight(e)) {
+              await pause(inFlightPollMs, signal);
+              continue;
+            }
+            if (unanswered(e, signal) && cuts < execRetryLimit) {
+              cuts += 1;
+              // doubling, capped: the second ask is the one that lands in the
+              // 409 wait, so this only has to survive a hop's own hiccup
+              await pause(Math.min(execRetryMs * 2 ** (cuts - 1), EXEC_RETRY_MAX_MS), signal);
+              continue;
+            }
+            throw e;
           }
         }
       } finally {
