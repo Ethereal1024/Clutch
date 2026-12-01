@@ -33,10 +33,23 @@ app/src/main/
 ```bash
 # 本机（需 JDK 17 + Android SDK 34/NDK 26.3.11579264；libnode zip 已缓存秒过）
 scripts/build-android-apk.sh <pylibs-index-url> <版本> clutch-android.apk
-# 脚本内部 = 盖章(pylibs-index-url.txt) → fetch-android-libnode → sync →
-# 版本戳(assets/ui/version.js ← <版本>) → ./gradlew --no-daemon :app:assembleDebug
+# 脚本内部 = 检查盖章不老于 app（第 0 步，早于 JDK 检查）→ 盖章(pylibs-index-url.txt)
+# → fetch-android-libnode → sync → 版本戳(assets/ui/version.js 与
+# nodejs-project/ui/version.js ← <版本>) → ./gradlew --no-daemon :app:assembleDebug
 # -PAPP_VERSION=<版本> → 拷出 APK
 ```
+
+**盖章不能比 app 旧**：`<pylibs-index-url>` 里 `releases/download/v<X>/` 的 X 若比正在构建
+的版本旧，脚本**在第 0 步退出 2**（规则本身是 `scripts/check-pylibs-stamp.sh`，所以不需要
+构建机就能复现）。这不是洁癖：远端机器只在 payload 的哈希与索引对不上时才重传，一份
+v0.1.55 的索引会把老 agent 永久钉在那台机器上，而新窗口对着它就会报出这个版本早已不存在的
+错——空闲的 `.clc` 被答 "project is open in another window"（0.2.1 已删除该句）。debug 构
+建的 `<版本>` 是 run id，此时对照树里的 `VERSION`；`latest` 与局域网索引放行；确实要拿一
+份旧 payload 做测试，用 `SKIP_PYLIBS_STAMP_CHECK=1` 明说。
+
+索引缓存（`~/.clutch/bundles/pylibs-index-<urlhash>-<apphash>.json`）按 **URL + 本 app 自己
+的 build** 双键：`latest` 是会移动的，升级后的 app 不该沿用上一版缓存下来的"最新"，否则那
+台机器会一直停在旧 payload 上。
 
 设置里的 **About** 页读的就是那份 `assets/ui/version.js`：构建脚本用**传给 gradle 的同一个
 `<版本>`** 重写它（所以手机上看到的号 = `dumpsys package` 里的 `versionName`，包括 tag 构建
@@ -67,8 +80,8 @@ Gradle 8.7，AGP 8.5.2 的最低版本），所以 `cd android && ./gradlew :app
 ## M3：CI 出 APK + 前台服务 + 窄屏（代码+CI+脚本完成，真机验收待设备）
 
 1. **打包脚本**：`scripts/build-android-apk.sh <index-url> <version> <out.apk>`——
-   盖章（N3 的 `pylibs-index-url.txt`，sync 时打进 nodejs-project）→ libnode →
-   assets → `assembleDebug -PAPP_VERSION=…`。CI 只做薄壳。
+   检查盖章不比 app 旧 → 盖章（N3 的 `pylibs-index-url.txt`，sync 时打进 nodejs-project）
+   → libnode → assets → `assembleDebug -PAPP_VERSION=…`。CI 只做薄壳。
 2. **双 workflow**：`release.yml` 的 `android-apk` job（打 `v*` tag 触发，
    `needs: pylibs-index`——needs 到的是整个 job，含"tar+索引附到 Release"那步，
    所以盖章 URL 在 APK 开构时已可用；产物 `clutch-android-<tag>.apk` 附到同一
