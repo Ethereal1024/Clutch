@@ -410,11 +410,31 @@ export function onTabsPersist(cb: () => void) {
 // project file", which names neither the machine nor the way out — and for a tab
 // that already records its machine there is no other hint to repair from, so the
 // claim itself is what refuses.
-function noSessionThere(tab: Tab): string {
-  return (
-    `${tab.name || tab.path} lives on ${machineLabel(tab.machine)} — ` +
-    `no session there right now: connect to it in the file picker to open it`
-  );
+//
+// `why` is the HOST's own reason for the last refused claim (slotStatus().why,
+// host-core's slotRefusals). It used to be missing, and the sentence below then
+// guessed a cause — "connect to it in the file picker" told a user whose picker
+// WAS connected to that machine to go and do what they had already done. The
+// guess is still the fallback (an older host answers no `why`), but when the host
+// says what happened, that is what the tab shows.
+function noSessionThere(tab: Tab, why?: string): string {
+  const where = `${tab.name || tab.path} lives on ${machineLabel(tab.machine)}`;
+  if (why) return `${where} — no session there right now: ${why}`;
+  return `${where} — no session there right now: connect to it in the file picker to open it`;
+}
+
+// Why the host refused this slot's last claim, in its own words ("" when it did
+// not refuse, or when the host is one that does not say — an answer never thrown
+// away by a failing bridge: the sentence then falls back to its advice).
+async function claimRefusal(tab: Tab): Promise<string> {
+  if (!(window.clutchApi && window.clutchApi.slotStatus)) return "";
+  let st: any;
+  try {
+    st = await window.clutchApi.slotStatus(tab.id);
+  } catch (e) {
+    return "";
+  }
+  return st && typeof st.why === "string" ? st.why : "";
 }
 
 // Is the claim the host just made LOCAL over a file this machine does not have?
@@ -468,7 +488,8 @@ export async function claimTab(tab: Tab): Promise<string | null> {
       // that would not start one). For a tab whose file is on a machine that is
       // worth saying WITH the machine, so the panel can offer the door that
       // dials it — "the backend is not running" over a remote file is a dead end.
-      if (tab.machine) tab.unreachable = noSessionThere(tab);
+      // The host's own reason travels with it when it gave one.
+      if (tab.machine) tab.unreachable = noSessionThere(tab, await claimRefusal(tab));
       return null;
     }
     tab.unreachable = null;
@@ -478,7 +499,10 @@ export async function claimTab(tab: Tab): Promise<string | null> {
     // session released: the pane then names the machine and the door to it.
     if (tab.machine && (await localClaimHasNoFile(tab))) {
       await releaseTab(tab);
-      tab.unreachable = noSessionThere(tab);
+      tab.unreachable = noSessionThere(
+        tab,
+        "the session the host started is on this machine, and this machine does not have that folder"
+      );
       return null;
     }
     return tab.base;

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 327de20a76b3aadf1ff034379ec49d068eb193bda4ecf86fb3cccd292fbf6754
+// sources sha256: 950a138c0e7d81a5f19867920e19d96635bc0c478c947857b60a93881ca37aae
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -1021,8 +1021,20 @@
   function onTabsPersist(cb) {
     persistTabs = cb;
   }
-  function noSessionThere(tab) {
-    return `${tab.name || tab.path} lives on ${machineLabel(tab.machine)} \u2014 no session there right now: connect to it in the file picker to open it`;
+  function noSessionThere(tab, why) {
+    const where = `${tab.name || tab.path} lives on ${machineLabel(tab.machine)}`;
+    if (why) return `${where} \u2014 no session there right now: ${why}`;
+    return `${where} \u2014 no session there right now: connect to it in the file picker to open it`;
+  }
+  async function claimRefusal(tab) {
+    if (!(window.clutchApi && window.clutchApi.slotStatus)) return "";
+    let st;
+    try {
+      st = await window.clutchApi.slotStatus(tab.id);
+    } catch (e) {
+      return "";
+    }
+    return st && typeof st.why === "string" ? st.why : "";
   }
   async function localClaimHasNoFile(tab) {
     if (!(window.clutchApi && window.clutchApi.slotStatus)) return false;
@@ -1059,13 +1071,16 @@
       const base = await window.clutchApi.baseUrl(tab.id);
       tab.base = base ? String(base).replace(/\/+$/, "") : null;
       if (!tab.base) {
-        if (tab.machine) tab.unreachable = noSessionThere(tab);
+        if (tab.machine) tab.unreachable = noSessionThere(tab, await claimRefusal(tab));
         return null;
       }
       tab.unreachable = null;
       if (tab.machine && await localClaimHasNoFile(tab)) {
         await releaseTab(tab);
-        tab.unreachable = noSessionThere(tab);
+        tab.unreachable = noSessionThere(
+          tab,
+          "the session the host started is on this machine, and this machine does not have that folder"
+        );
         return null;
       }
       return tab.base;

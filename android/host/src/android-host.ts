@@ -28,6 +28,10 @@ function useUI(name) {
 
 // shared with the desktop shell — these are THE implementations, not copies
 const { createHostCore } = useUI("host-core.js");
+// the tunnel registry's own key builder and its lookup (no creation): a page names
+// machines ({host,user,port}) and this host turns one into the id the dial used,
+// exactly as ui/main.ts's endpointId does
+const { tunnelId, held } = useUI("tunnel-core.js");
 const {
   writeSettingsMirror,
   ensureSettingsMirror,
@@ -382,6 +386,17 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       ? { ok: false, error: "this window is already driving this turn", code: "run_active" }
       : null;
 
+  // Which hop a page's question is about: nothing = the window's own tunnel (the
+  // picker's, un-named); an object = a MACHINE ({host,user,port}), whose id is
+  // built here with the same tunnelId the dial used — the page holds hosts and
+  // never keys; a string = an id this host handed out.
+  function endpointId(what) {
+    if (!what) return null;
+    if (typeof what === "string") return what;
+    if (typeof what !== "object" || !what.host || !what.user) return null;
+    return tunnelId(what.host, what.user, what.port);
+  }
+
   // the bridge surface: ui/main.js's ipcMain handlers, one for one
   const handlers = {
     clutchApi: {
@@ -423,6 +438,37 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           await tunnel.stopTunnel();
         }
         return { ok: true };
+      },
+      // Pin the endpoint this slot's NEXT claim must use — the desktop's
+      // `slot:set-target` / `slot:get-target` IPC (ui/main.ts), which the phone's
+      // host never grew. The page's claim names the machine its file lives on
+      // (slots.ts pinSlot), and this host keeps no local supervisor to fall back
+      // to (N4): with the pin discarded, the claim followed the PRIMARY hop — so a
+      // window that had moved, or had re-dialled, claimed on an empty hop while
+      // the hop that really serves that machine was up, and the tab said "no
+      // session there right now" over a file the picker was listing.
+      setSlotTarget: async (slotId, target) => {
+        const slot = typeof slotId === "string" ? slotId : "";
+        try {
+          hostCore.setSlotTarget(window.id, slot, target || null);
+          return { ok: true };
+        } catch (err) {
+          return { ok: false, error: String((err && err.message) || err) };
+        }
+      },
+      getSlotTarget: async (slotId) =>
+        hostCore.getSlotTarget(window.id, typeof slotId === "string" ? slotId : ""),
+      // Settle a claim whose claiming window may be gone — the desktop's
+      // `claim:settle`: this device's own kernel answers for the pid it is asked
+      // about, and the request is relayed to the machine that holds the lock. The
+      // page never decides this, and every doubt is reported rather than thrown.
+      settleClaim: async (slotId, project, owner) => {
+        const slot = typeof slotId === "string" ? slotId : "";
+        try {
+          return await hostCore.settleClaim(window.id, slot, project, owner || null);
+        } catch (err) {
+          return { verdict: "doubt", why: String((err && err.message) || err) };
+        }
       },
     },
     clutchSettings: {
@@ -475,7 +521,22 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       // the ladder may redial on the next hop loss (ui/tunnel-ladder.js)
       connect: (cfg) =>
         ladder.userConnect(cfg, (stage) => bus.broadcast("tunnel:progress", stage)),
-      status: async () => tunnel.tunnelStatus(),
+      // A machine ({host,user,port}) or an id: the status of THAT hop, or of the
+      // window's own when nothing is named — the desktop's `tunnel:status`
+      // (ui/main.ts). The phone answered one hop only here, whatever the page
+      // asked about, and the page asks it PER TAB (slots.ts tunnelNow/hopUpFor,
+      // before every claim and before every cached-view decision): a tab whose own
+      // hop WAS up read as down (a needless re-dial) and a window that had moved
+      // read the tab's machine as up when nothing served it.
+      //
+      // LOOKUP ONLY for a named machine: nothing here may put a hop in the
+      // registry, or listTunnels() would offer the picker a device this phone is
+      // not on.
+      status: async (what) => {
+        const id = endpointId(what);
+        if (id && !held(id)) return { active: false, url: null, target: null, execBridge: null };
+        return id ? tunnel.statusOf(id) : tunnel.tunnelStatus();
+      },
       // WHICH hops are up, for the page's own record of them (slots.ts
       // refreshHopMirror): `hopUpFor` answers the cached-view question from that
       // mirror, so the page re-reads it after every hop end — including the one the

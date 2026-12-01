@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 5f45eae7480908a051c77b2c99660d759b924e4618943adeb6fe8d0977b1ce1b
+// source sha256: 0a5ef3a343b3cd1e49459beb106fb43555c651191612e7ee782b4c86651bfd41
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -48,18 +48,43 @@ function createHostCore(deps) {
     // acceptable answer for this slot: the claim is made on the endpoint the pin
     // names, or not at all.
     const slotTargets = new Map();
+    // The host's own words for the LAST refusal of a claim on this slot.
+    //
+    // A claim comes back with no base for five different reasons — no hop is
+    // serving the machine, the hop is up but its supervisor is not answering yet, a
+    // session that outlived its hop could not be re-bound, the far side refused to
+    // start one — and every one of them used to reach the page as a bare null. The
+    // page then had to guess a cause, and it guessed the wrong one in the field: a
+    // user was told to "connect to it in the file picker" while the picker WAS
+    // connected to that machine (the report this field exists for). So the refusal
+    // is recorded per slot, read back with slotStatus() (slot:status, the bridge's
+    // slotStatus), and cleared the moment a claim succeeds and when a new pin is
+    // set — a pin is a new question, not an old answer.
+    const slotRefusals = new Map(); // slotKey -> sentence
+    function refuse(key, why) {
+        slotRefusals.set(key, String(why || ""));
+        return null;
+    }
     // The endpoint this slot claims on, or null when there is none. `pinned` says
     // whether the slot named it — the difference between "this is where the file
     // is" (a failure is final) and "nothing said, so try the default" (a hop that
-    // cannot serve leaves this machine as the honest answer).
+    // cannot serve leaves this machine as the honest answer). `pin` is the record
+    // itself, for a refusal that has to name the machine the slot asked for.
     function slotExecutor(winId, slotId = "") {
         const pin = slotTargets.get(slotKey(winId, slotId));
         if (pin) {
             const id = executors.resolve(pin);
-            return { ex: id ? executors.get(id) : null, pinned: true };
+            return { ex: id ? executors.get(id) : null, pinned: true, pin };
         }
         const id = executors.defaultId();
-        return { ex: id ? executors.get(id) : null, pinned: false };
+        return { ex: id ? executors.get(id) : null, pinned: false, pin: null };
+    }
+    // How a pin is named in a sentence: the machine it names, or the endpoint id.
+    function pinLabel(pin) {
+        const t = pin && pin.target;
+        if (t && t.host)
+            return `${t.user ? t.user + "@" : ""}${t.host}:${Number(t.port) || 22}`;
+        return pin && pin.id ? String(pin.id) : "the machine this slot names";
     }
     // Set the endpoint for a specific slot. target is:
     //   { kind: "executor", target: {host,user,port} } — the machine the file is on
@@ -67,6 +92,8 @@ function createHostCore(deps) {
     //   null | undefined                               — clear (follow the default)
     function setSlotTarget(winId, slotId = "", target) {
         const key = slotKey(winId, slotId);
+        // a new pin is a new question: the last refusal answered the old one
+        slotRefusals.delete(key);
         if (target === null || target === undefined) {
             slotTargets.delete(key);
         }
@@ -372,7 +399,7 @@ function createHostCore(deps) {
     // because no other machine has the file).
     async function claimSlotBackend(wc, slotId = "", notify = false) {
         const key = slotKey(wc.id, slotId);
-        const { ex, pinned } = slotExecutor(wc.id, slotId);
+        const { ex, pinned, pin } = slotExecutor(wc.id, slotId);
         // What the slot already holds comes FIRST — asking a supervisor for a second
         // session while the first one is working is the failure this whole state
         // machine exists to avoid.
@@ -383,13 +410,16 @@ function createHostCore(deps) {
             // would point the window at a socket nobody serves — the EventSource then
             // errors into the phone's "lost the live stream" while the drop already
             // happened.
-            if (existing.url && existing.tunnelUrl === ex.base())
+            if (existing.url && existing.tunnelUrl === ex.base()) {
+                slotRefusals.delete(key);
                 return existing.url;
+            }
             // a different hop (or a claim whose forward went with the last one): the
             // session outlives every hop, so re-open its forward — never stop + start,
             // which is what killed runs in flight
             const kept = await rebindSessionBackend(wc, slotId, ex, existing);
             if (kept.verdict === "kept") {
+                slotRefusals.delete(key);
                 if (notify && !wc.isDestroyed())
                     notifyBase(wc, slotId, kept.url);
                 return kept.url;
@@ -398,7 +428,8 @@ function createHostCore(deps) {
                 // doubt: the session is not provably gone, so no second session may be
                 // started over its work — the window waits at "not running" for the next
                 // claim to re-bind it
-                return null;
+                return refuse(key, "the session already running there could not be re-bound over the current tunnel, " +
+                    "so a second one was not started");
             }
             await releaseSlot(wc.id, slotId); // the supervisor said it no longer holds it
         }
@@ -407,24 +438,27 @@ function createHostCore(deps) {
             // this host has no supervisor of its own (Android, N4). The renderer's
             // api:base placeholder shows "not running" — there is nothing to fall back to.
             log(`[backend] slot ${key} has no endpoint to claim on: no hop is serving it and this build has no local mode`);
-            return null;
+            return refuse(key, pinned
+                ? `no tunnel to ${pinLabel(pin)} is up`
+                : "no tunnel is serving this window and this build has no supervisor of its own");
         }
         if (!ex.capabilities().supervisor) {
             // The endpoint exists and cannot serve a claim: a hop that is up but between
             // forwards, or a far host whose server is not answering. Nothing is
             // retired for that — the session the slot may still hold out there is not
             // provably gone, and the next hop is the answer for it.
+            const up = !!(ex.status() || {}).active;
             if (pinned || ex.remote) {
                 // a session that will never start on the far side is a FAILURE of this
                 // claim, never a reason to pretend the file is here: a local session
                 // cannot have the path, and its answer — "not a .clc project file" —
                 // names neither the machine nor the way back
                 log(`[backend] slot ${key} is on a machine and the hop is not serving it; no local session for it`);
+                const where = pinned ? `the tunnel to ${pinLabel(pin)}` : "the tunnel";
+                return refuse(key, up ? `${where} is up but not serving its supervisor yet` : `${where} is not up`);
             }
-            else {
-                log(`[backend] slot ${key} has no supervisor to claim a session on`);
-            }
-            return null;
+            log(`[backend] slot ${key} has no supervisor to claim a session on`);
+            return refuse(key, "the supervisor on this machine is not answering");
         }
         if (existing) {
             // The slot is MOVING to another endpoint — a pin that names a different
@@ -438,35 +472,40 @@ function createHostCore(deps) {
                 const verdict = await rebindSessionBackend(wc, slotId, from, existing);
                 if (verdict.verdict !== "gone") {
                     log(`[backend] slot ${key} is moving off ${existing.executor} and its session is not provably gone; keeping the claim for the next hop`);
-                    return null;
+                    return refuse(key, `the session still running on ${existing.executor} could not be proven gone, ` +
+                        "so a second one was not started");
                 }
             }
             await releaseSlot(wc.id, slotId);
             const parked = windowBackends.get(key);
-            if (parked && parked.parked)
-                return null; // the release was not confirmed
+            if (parked && parked.parked) {
+                // the release was not confirmed
+                return refuse(key, "the previous session there could not be released, so it is kept for the next hop");
+            }
         }
         let attempt = await startSessionOn(wc, slotId, ex);
         if (attempt.error) {
+            const there = attempt.error; // the failure this fallback answers
             if (pinned) {
                 log(`[backend] slot ${key} is on a machine and no tunnel session could be started; not claiming a local session`);
-                return null;
+                return refuse(key, `${pinLabel(pin)} could not start a session there: ${there}`);
             }
             // The slot named no machine, so this machine is the honest fallback: a
             // window that named no host has no host to fail on, and one that cannot
             // work there can still work here.
             const local = executors.isLocal(ex.id) ? null : executors.get(LOCAL_ID);
             if (!local || !local.capabilities().supervisor) {
-                log(`[backend] slot ${key} session failed: ${attempt.error}`);
-                return null;
+                log(`[backend] slot ${key} session failed: ${there}`);
+                return refuse(key, `could not start a session: ${there}`);
             }
-            log(`[backend] slot ${key} could not get a session on ${ex.id} (${attempt.error}); falling back to a local session`);
+            log(`[backend] slot ${key} could not get a session on ${ex.id} (${there}); falling back to a local session`);
             attempt = await startSessionOn(wc, slotId, local);
             if (attempt.error) {
                 log(`[backend] slot ${key} local session failed: ${attempt.error}`);
-                return null;
+                return refuse(key, `no session could be started there (${there}) or here (${attempt.error})`);
             }
         }
+        slotRefusals.delete(key);
         if (notify && !wc.isDestroyed())
             notifyBase(wc, slotId, attempt.url);
         return attempt.url;
@@ -775,17 +814,22 @@ function createHostCore(deps) {
     // What the renderer needs to know about one slot without claiming it: whether
     // a session exists (a page reload re-attaches instead of spawning a second
     // one), which machine it runs on, where it is, and — for a tab that has to
-    // remember it across a restart — the machine record itself.
+    // remember it across a restart — the machine record itself. `why` is the host's
+    // own words for the last REFUSED claim on this slot ("" when none): the page
+    // shows it instead of guessing a cause it cannot see (see slotRefusals).
     function slotStatus(winId, slotId = "") {
-        const wb = windowBackends.get(slotKey(winId, slotId));
+        const key = slotKey(winId, slotId);
+        const wb = windowBackends.get(key);
+        const why = slotRefusals.get(key) || "";
         if (!wb)
-            return { claimed: false, executor: null, remote: false, url: null, target: null };
+            return { claimed: false, executor: null, remote: false, url: null, target: null, why };
         return {
             claimed: true,
             executor: wb.executor,
             remote: !!wb.remote,
             url: wb.url || null,
             target: wb.target || null,
+            why,
         };
     }
     return {

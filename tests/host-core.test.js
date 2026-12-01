@@ -600,13 +600,13 @@ async function main() {
       "a named slot's notification names the slot (a bare URL stays the default slot's shape)",
     );
     assert.deepStrictEqual(core.slotStatus(w.id, "tab-a"), {
-      claimed: true, executor: LOCAL_ID, remote: false, url: a, target: null,
+      claimed: true, executor: LOCAL_ID, remote: false, url: a, target: null, why: "",
     }, "a claim on this machine names the reserved local executor and no machine record");
     assert.strictEqual(await core.ensureSlotBackend(w, "tab-a"), a, "re-asking a slot reuses its session");
     assert.strictEqual(localStarts().length, 2, "no second child for the same tab");
     await core.releaseSlot(w.id, "tab-a");
     assert.deepStrictEqual(core.slotStatus(w.id, "tab-a"), {
-      claimed: false, executor: null, remote: false, url: null, target: null,
+      claimed: false, executor: null, remote: false, url: null, target: null, why: "",
     });
     assert.strictEqual(core.slotStatus(w.id, "tab-b").claimed, true, "the other tab is untouched");
     assert.strictEqual(localStops().length, 1, "only the released tab's child was stopped");
@@ -629,9 +629,12 @@ async function main() {
     assert.strictEqual(await core.ensureSlotBackend(w, "tab-far"), null,
       "no hop and a machine's file: no base (the pane then names the machine)");
     assert.strictEqual(localStarts().length, 0, "and no local session was ever started over that path");
+    // …and the slot reports the HOST's reason, not just "no": the renderer shows
+    // this sentence instead of guessing a cause (slotStatus().why)
     assert.deepStrictEqual(core.slotStatus(w.id, "tab-far"), {
       claimed: false, executor: null, remote: false, url: null, target: null,
-    });
+      why: "the tunnel to me@far.example:22 is not up",
+    }, "the refusal names the machine the slot is pinned to");
     assert(state.logs.some((l) => /slot .*tab-far.* is on a machine .*no local session/.test(l)),
       "the refusal is on the record: " + JSON.stringify(state.logs.filter((l) => /tab-far/.test(l))));
   }
@@ -673,6 +676,33 @@ async function main() {
       "and the log says which it was: " + JSON.stringify(state.logs.filter((l) => /tab-far/.test(l))));
     assert(!state.logs.some((l) => /falling back to a local session/.test(l)),
       "the old fallback line is not printed for this slot");
+    // …and the renderer gets that reason, not a bare "no session": the field
+    // report was a user told to connect in the picker while the picker WAS
+    // connected, because the page had to guess a cause it could not see
+    const why = core.slotStatus(w.id, "tab-far").why;
+    assert(/^me@far\.example:22 could not start a session there: no python on the far side$/.test(why || ""),
+      "the refusal carries the far side's own words: " + JSON.stringify(why));
+  }
+
+  // 25c-bis. the reason is per SLOT and it is cleared when the slot is answered:
+  // a stale sentence over a live session would be the same guess in a new place.
+  {
+    const ts = { active: false, url: null };
+    const { core } = makeCore({ tunnel: ts });
+    const w = fakeWin(25);
+    core.setSlotTarget(w.id, "tab-far", { kind: "executor", target: FAR });
+    assert.strictEqual(await core.ensureSlotBackend(w, "tab-far"), null);
+    assert(core.slotStatus(w.id, "tab-far").why, "a refused claim is explained");
+    assert.strictEqual(core.slotStatus(w.id, "tab-other").why, "", "another slot is not given this one's answer");
+    // the hop comes up: the next claim succeeds, and the explanation goes with it
+    ts.active = true;
+    ts.url = FAR_BASE;
+    const url = await core.ensureSlotBackend(w, "tab-far");
+    assert.ok(url, "the hop is up: the claim is answered");
+    assert.strictEqual(core.slotStatus(w.id, "tab-far").why, "", "a claim that succeeded is not still explained");
+    // …and a new pin is a new question: the old answer is not carried over
+    core.setSlotTarget(w.id, "tab-far", { kind: "executor", target: FAR });
+    assert.strictEqual(core.slotStatus(w.id, "tab-far").why, "", "setting a target clears the last refusal");
   }
 
   // 25d. control: the SAME window without the pin keeps its local fallback — a
