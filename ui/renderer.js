@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 9915b6ec29cacf84a222a8de889b4f3a1bd556acd672333b536a04b08b731584
+// sources sha256: 327de20a76b3aadf1ff034379ec49d068eb193bda4ecf86fb3cccd292fbf6754
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -4262,6 +4262,31 @@
     }
     return bits.length ? `Held by ${bits.join(" ")}.` : "";
   }
+  async function askBuild(base) {
+    if (!base) return null;
+    const ctl = new AbortController();
+    const timer2 = setTimeout(() => ctl.abort(), 1500);
+    try {
+      const r = await fetch(base + "/api/health", { signal: ctl.signal });
+      if (!r.ok) return null;
+      const d = await r.json().catch(() => null);
+      if (!d || typeof d !== "object") return null;
+      return typeof d.build === "string" ? d.build : "";
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer2);
+    }
+  }
+  async function openFailureText(e, tab, base) {
+    const where = tab && tab.machine ? ` (on ${machineLabel(tab.machine)})` : "";
+    const head = "Failed to open project: " + (e ? e.message : e) + where;
+    if (!e || e.code !== "project_open_conflict") return head;
+    const held = describeHolder(e.owner);
+    const build = await askBuild(base);
+    const which = build === null ? "asked, no answer" : build ? `build ${build}` : "no build named";
+    return head + (held ? " " + held : "") + " This app claims a project only while a run is in flight, never for being open \u2014 so the server that answered is an older build (" + which + "). Reconnect to that machine (the host picker's Connect) to put this app's build there; if it still refuses, this app itself predates that fix and needs the current release installed.";
+  }
   function dismissBlocked() {
     const state2 = currentPane();
     if (state2.view === "blocked") setPane({ ...state2, shown: false });
@@ -4465,11 +4490,9 @@
         }
       }
       console.error("[openProject] failed:", { api: state.apiBase, path, error: e && e.message });
-      return paneBlocked(
-        tab.id,
-        "Failed to open project: " + e.message + (tab.machine ? ` (on ${machineLabel(tab.machine)})` : ""),
-        tab.machine
-      );
+      const text = await openFailureText(e, tab, base);
+      if (isStale(seq)) return null;
+      return paneBlocked(tab.id, text, tab.machine);
     }
   }
   function placeRestored(tabId) {

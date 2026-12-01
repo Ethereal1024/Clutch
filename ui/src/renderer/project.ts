@@ -493,6 +493,62 @@ export function describeHolder(owner) {
   return bits.length ? `Held by ${bits.join(" ")}.` : "";
 }
 
+// Which build answers on this base, or null when it would not say. The session's
+// own /api/health names it (agent/api/routing.py): a session on a REMOTE machine
+// runs the pylibs payload the phone that installed it asked for, and that
+// install outlives the app that replaced it — so the two sides of one screen can
+// be different builds, and this is the only question that tells them apart.
+// Bounded: the open ALREADY failed, and a panel must not wait on a socket that
+// may be gone with it (a dead forward is one of the failures it explains).
+export async function askBuild(base): Promise<string | null> {
+  if (!base) return null;
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 1500);
+  try {
+    const r = await fetch(base + "/api/health", { signal: ctl.signal });
+    if (!r.ok) return null;
+    const d = await r.json().catch(() => null);
+    if (!d || typeof d !== "object") return null; // not a session's answer
+    // answered, but the field is absent: an older build, which is itself the
+    // fact worth reporting — never confused with "did not answer"
+    return typeof d.build === "string" ? d.build : "";
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The sentence a failed open paints on its pane. Most failures are the server's
+// own words plus the machine that said them. One is not: project_open_conflict.
+//
+// A .clc is claimed by the RUN, never by the window looking at it (0.2.1): an
+// idle project holds no claim, so opening one must never meet another window's.
+// A conflict on an OPEN is therefore not this app's behaviour at all — the
+// server that answered is an older build, most often on a remote machine that
+// kept the payload the phone which installed it asked for. Nothing on screen
+// used to say that: the panel repeated "open in another window" and left the
+// user with a project that is not open anywhere and a button that fails again.
+// So it now names the build that answered, and the one act that replaces it.
+export async function openFailureText(e, tab, base): Promise<string> {
+  const where = tab && tab.machine ? ` (on ${machineLabel(tab.machine)})` : "";
+  const head = "Failed to open project: " + (e ? e.message : e) + where;
+  if (!e || e.code !== "project_open_conflict") return head;
+  const held = describeHolder(e.owner);
+  const build = await askBuild(base);
+  const which = build === null
+    ? "asked, no answer"
+    : build
+      ? `build ${build}`
+      : "no build named";
+  return head + (held ? " " + held : "") +
+    " This app claims a project only while a run is in flight, never for being" +
+    " open — so the server that answered is an older build (" + which + ")." +
+    " Reconnect to that machine (the host picker's Connect) to put this app's" +
+    " build there; if it still refuses, this app itself predates that fix and" +
+    " needs the current release installed.";
+}
+
 // ---- a pane that has to explain itself --------------------------------------
 //
 // Opening a tab can fail in ways the user must READ: the file is on a machine
@@ -878,12 +934,12 @@ async function openInTab(tab, base, readOnly = false, seq = openSeq, retried = f
     console.error("[openProject] failed:", { api: state.apiBase, path, error: e && e.message });
     // Same medium as every other failed open: the panel, which stays. (A toast
     // here was gone in 8 s, and what it left behind was the blank pane.)
-    return paneBlocked(
-      tab.id,
-      "Failed to open project: " + e.message +
-        (tab.machine ? ` (on ${machineLabel(tab.machine)})` : ""),
-      tab.machine
-    );
+    // The text is built off a live /api/health when the conflict is one this
+    // build cannot produce (openFailureText): the open is over either way, but
+    // the panel has to name the build that answered.
+    const text = await openFailureText(e, tab, base);
+    if (isStale(seq)) return null; // the reader moved on while we asked
+    return paneBlocked(tab.id, text, tab.machine);
   }
 }
 

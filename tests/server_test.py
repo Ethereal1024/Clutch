@@ -215,6 +215,12 @@ def _health_and_cors(base_url) -> None:
     # 1. health + CORS + API-only routing (no static files)
     st, body = http_get(f"{base_url}/api/health")
     check(st == 200 and '"ok": true' in body, "health ok")
+    # the session names its own build, so a window that meets behaviour this
+    # build cannot produce can say WHICH build answered (a remote machine keeps
+    # the pylibs payload an older phone asked for)
+    health = json.loads(body)
+    check("build" in health and isinstance(health["build"], str),
+          "health names the build ('' when unknown)")
     req = urllib.request.Request(f"{base_url}/api/health")
     with urllib.request.urlopen(req, timeout=15) as r:
         check(r.headers.get("Access-Control-Allow-Origin") == "*", "CORS allow-origin present")

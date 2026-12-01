@@ -370,10 +370,11 @@ function twoTabs(ctx) {
   check(/return paneBlocked\(\s*tab\.id,\s*tab\.unreachable \|\|/.test(open) &&
         !/tab\.unreachable = null;\s*return;/.test(open),
     "a refused claim keeps its reason on the pane, not in a toast that hides itself in 8 s");
-  check(/return paneBlocked\([\s\S]{0,200}"Failed to open project: "/.test(open) &&
+  check(/const text = await openFailureText\(e, tab, base\);\s*\n\s*if \(isStale\(seq\)\) return null;[\s\S]{0,80}return paneBlocked\(tab\.id, text, tab\.machine\);/.test(open) &&
         !/notice\(\s*"Failed to open project/.test(open),
     "and every other failed open (a bad path, a dead forward) lands on the same panel, so the " +
-    "pane can never be blank with the reason gone");
+    "pane can never be blank with the reason gone (the words, and any build they name, come from " +
+    "openFailureText — tests/open-conflict-test.js drives that)");
 
   const activate = projectFn("activateTab");
   check(/return paneBlocked\(\s*tab\.id,\s*tab\.unreachable \|\|/.test(activate) &&

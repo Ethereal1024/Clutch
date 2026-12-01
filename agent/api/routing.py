@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from urllib.parse import parse_qs, urlparse
 
+from ..build import version as build_version
+
 
 class RoutingMixin:
     "Dispatch only: the URL table this API answers to."
@@ -25,7 +27,18 @@ class RoutingMixin:
             # in flight is the child's own liveness evidence, so a window that
             # went silent (a phone in the background, its timers frozen) must
             # not cost an in-flight run its session.
-            self._json({"ok": True, "in_flight": bool(self._state.busy)})
+            #
+            # build names the release this SESSION came from, the way the
+            # supervisor's own /api/health already does. A session on a remote
+            # machine is installed from a pylibs release the phone chose, so the
+            # two sides can be different builds — and a client that meets a
+            # behaviour this build cannot produce must be able to say WHICH build
+            # answered instead of guessing. "" when the build cannot be told.
+            self._json({
+                "ok": True,
+                "in_flight": bool(self._state.busy),
+                "build": build_version(),
+            })
         elif path == "/api/events":
             params = parse_qs(parsed.query)
             # since=<byte offset>: the highest .clc offset this window has already

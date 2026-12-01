@@ -34,7 +34,10 @@ Endpoints (all JSON except SSE/NDJSON):
   POST /api/channel {port, token, components}  the client's plugin declarations
   GET  /api/channel        what this session holds (never the token)
   DELETE /api/channel      forget them (the client went away)
-  GET  /api/health         {ok, in_flight}  in_flight: a run is live right now
+  GET  /api/health         {ok, in_flight, build}  in_flight: a run is live
+                          right now; build: the release this session came from
+                          ("" when it cannot be told) — a session on a remote
+                          machine may be an older install than the window
 
 A session can also be RELEASED from outside (the last window's exit,
 /api/shutdown, a reap that raced a run's start). A SIGTERM with a run in flight
