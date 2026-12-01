@@ -243,9 +243,13 @@ const ladder = ladderFor(null);
 // port) for nobody is exactly the leak this file's single `stopTunnel()` could
 // not see. Called after claims are released, never before: a tunnel with a
 // window still on it is a working one.
-async function stopIdleTunnels() {
+async function stopIdleTunnels(except = null) {
   for (const t of tunnel.listTunnels()) {
     if (!t.tunnelId || !t.active) continue;
+    // a hop this same turn has just PROVED and is about to hand to a window
+    // (`tunnel:switch`): it has no claim yet, so the question below would call it
+    // idle and reap the one connection the user just paid for
+    if (except && t.url === except) continue;
     if (hostCore.anyTunnelWindow(t.url)) continue;
     ladderFor(t.tunnelId).noteUserLeft();
     try {
@@ -254,6 +258,85 @@ async function stopIdleTunnels() {
       tunnelLog(`[tunnel] stopping ${t.tunnelId} failed: ${(e && e.message) || e}`);
     }
   }
+}
+
+// The picker's move, the one step that spends the window's own hop — and the one
+// step `tunnel:disconnect` and `tunnel:switch` (make-before-break) share, because
+// leaving a host means the same thing in both: this window's own claim ends, and
+// everything else on that wire is handed over rather than cut.
+//
+// THE PICKER'S MOVE — not the user leaving. Its callers are conn-flow's dropTunnel,
+// which runs when this window goes to ANOTHER machine (or back to local) and when a
+// dial that failed cleans up after itself, and `tunnel:switch`, which has already
+// proved the new hop and is only now giving up the old one. There is no Disconnect
+// button anywhere.
+//
+// A claim ends its SESSION here only when it is unambiguously this window's own to
+// end: the window's DEFAULT slot (slotId "") belonging to the window that asked.
+// That is the one claim the move itself replaces, and the window really is leaving
+// that machine.
+//
+// Every other claim is PARKED, not killed: a tab's claim (slotId) outlives the hop
+// by design — releaseTunnelBackends detaches the forward, leaving the session id
+// and port alive, so the tab's next claim re-binds the SAME session
+// (rebindSessionBackend) over whatever hop exists then. Another window's claim is
+// the same story: that window did not move.
+//
+// That premise has ONE hole, and it was the field's "switching the file browser to
+// local disconnects the tab I am looking at": a tab on the SAME machine as the
+// window's own tunnel has no hop of its own. `tunnelFor(id)` IS the primary state
+// once a dial named it (tunnel-core), so both sessions ride this one hop — and
+// after the move there is nothing left to re-bind over, because the ladder was told
+// the user left and no hop to that host exists any more. So a hop that still has
+// another slot working through it is HANDED OVER instead of closed
+// (tunnel.keepPrimaryHop): the wire stays, it answers for its host's id from here
+// on, the window's own claim is the only thing the move ends, and that tab's
+// forward, its URL and the run posting to it are untouched.
+//
+// `handover` asks for that hand-over even with nobody riding the hop, because it
+// has a second effect the switch path needs: the window's own role is left EMPTY
+// and UNNAMED, which is the one shape `adoptPrimary` accepts. `except` is the URL
+// of the hop the caller just proved — `stopIdleTunnels` must not reap it before the
+// window has claimed on it.
+async function leavePrimaryHop(winId, { handover = false, except = null } = {}) {
+  ladder.noteUserLeft();
+  const st = tunnel.tunnelStatus();
+  const url = st && st.url ? st.url : null;
+  const onHop = url ? hostCore.claimsOnTunnel(url) : [];
+  const mine = onHop.filter((s) => s.winId === winId && !s.slotId);
+  const riders = onHop.filter((s) => !(s.winId === winId && !s.slotId));
+  const keptId = handover || riders.length ? tunnel.keepPrimaryHop() : null;
+  if (keptId) {
+    // the move, and nothing else: this window's own default claim goes (its
+    // session is this window's to end), every tab on that machine keeps working
+    for (const s of mine) await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+    if (riders.length) {
+      tunnelLog(
+        `[disconnect] hop to ${keptId} kept: ${riders
+          .map((s) => `${s.winId}::${s.slotId || "(default)"}`)
+          .join(", ")} still working through it`
+      );
+    } else {
+      // nobody rides it: the hand-over was only there to empty the window's own
+      // role, so the wire it kept goes with it — this window was alone on it
+      const affected = url ? await hostCore.releaseTunnelBackends(url) : [];
+      for (const s of affected) await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+      await tunnel.stopTunnelOn(keptId);
+    }
+    await stopIdleTunnels(except);
+    return { keptId };
+  }
+  const affected = url ? await hostCore.releaseTunnelBackends(url) : [];
+  for (const s of affected) {
+    if (s.slotId) continue;
+    if (s.winId !== winId) continue;
+    await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+  }
+  await tunnel.stopTunnel();
+  // …and the hops tabs opened for their own machines, which `stopTunnel()`
+  // (the window's own tunnel) does not own
+  await stopIdleTunnels(except);
+  return { keptId: null };
 }
 
 // The plugin tab's backend: which machine is the target, what it holds, what
@@ -742,64 +825,91 @@ if (!app.requestSingleInstanceLock()) {
         if (st) await tunnel.stopTunnelOn(id);
         return { ok: true };
       }
-      // THE PICKER'S MOVE — not the user leaving. This call has exactly ONE caller
-      // in the page: conn-flow's dropTunnel, which runs when this window goes to
-      // ANOTHER machine (or back to local) and when a dial that failed cleans up
-      // after itself. There is no Disconnect button anywhere. `stopTunnel()` below
-      // drops the window's own hop.
-      //
-      // So a claim ends its SESSION here only when it is unambiguously this
-      // window's own to end: the window's DEFAULT slot (slotId "") belonging to the
-      // window that asked. That is the one claim the move itself replaces, and the
-      // window really is leaving that machine.
-      //
-      // Every other claim is PARKED, not killed: a tab's claim (slotId)
-      // outlives the hop by design — releaseTunnelBackends detaches the forward,
-      // leaving the session id and port alive, so the tab's next claim re-binds the
-      // SAME session (rebindSessionBackend) over whatever hop exists then. Another
-      // window's claim is the same story: that window did not move.
-      //
-      // That premise has ONE hole, and it was the field's "switching the file
-      // browser to local disconnects the tab I am looking at": a tab on the SAME
-      // machine as the window's own tunnel has no hop of its own. `tunnelFor(id)`
-      // IS the primary state once a dial named it (tunnel-core), so both sessions
-      // ride this one hop — and after the move there is nothing left to re-bind
-      // over, because the ladder was told the user left and no hop to that host
-      // exists any more. So a hop that still has another slot working through it is
-      // HANDED OVER instead of closed (tunnel.keepPrimaryHop): the wire stays, it
-      // answers for its host's id from here on, the window's own claim is the only
-      // thing the move ends, and that tab's forward, its URL and the run posting to
-      // it are untouched.
-      ladder.noteUserLeft();
-      const st = tunnel.tunnelStatus();
-      const url = st && st.url ? st.url : null;
-      const onHop = url ? hostCore.claimsOnTunnel(url) : [];
-      const mine = onHop.filter((s) => s.winId === e.sender.id && !s.slotId);
-      const riders = onHop.filter((s) => !(s.winId === e.sender.id && !s.slotId));
-      const keptId = riders.length ? tunnel.keepPrimaryHop() : null;
-      if (keptId) {
-        // the move, and nothing else: this window's own default claim goes (its
-        // session is this window's to end), every tab on that machine keeps working
-        for (const s of mine) await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
-        tunnelLog(
-          `[disconnect] hop to ${keptId} kept: ${riders
-            .map((s) => `${s.winId}::${s.slotId || "(default)"}`)
-            .join(", ")} still working through it`
+      // the move itself: leavePrimaryHop above owns every rule about what a hop
+      // that somebody still rides may and may not cost
+      const left = await leavePrimaryHop(e.sender.id);
+      return left.keptId ? { ok: true, kept: left.keptId } : { ok: true };
+    });
+
+    // MAKE-BEFORE-BREAK: the picker's move, PROVED before it is paid for.
+    //
+    // `tunnel:connect` on the window's own tunnel is itself a move: a dial for a
+    // different host resets the live hop before it dials (tunnel-connect's move
+    // branch), and the page drops the old hop before it asks (conn-flow's
+    // connSwitch). That order is what the field reported on 2026-12-02: choosing
+    // fanshu@124.220.181.109:6001 killed the working hop to
+    // ubuntu@124.220.181.109:22 the moment it was asked for, and then sat in
+    // "Connecting" — the user paid for the attempt before it had proved anything.
+    //
+    // So a move to a DIFFERENT host, while this window has a live hop, is two
+    // steps in THIS order: prove the target as its own hop (the same dial, the same
+    // bootstrap, the same stages, under the target's own id — exactly what a tab's
+    // dial does), and only then give up the old one. A proof that fails costs
+    // nothing: nothing was stopped, renamed or released, and the answer names the
+    // hop that is still standing (`kept`) so the page can say so instead of
+    // pretending the window moved.
+    //
+    // Nothing live, or the same host: the ordinary path, where there is nothing to
+    // lose (a hop that is already up is reused by the dial itself).
+    ipcMain.handle("tunnel:switch", async (e, cfg) => {
+      const host = cfg && cfg.host;
+      const user = cfg && cfg.user;
+      const port = Number((cfg && cfg.port) || 22);
+      if (!host || !user) return { ok: false, error: "host and user are required" };
+      const progress = (stage, frac, info) =>
+        e.sender.send(
+          "tunnel:progress",
+          typeof frac === "number"
+            ? {
+                stage,
+                frac,
+                bps: info && typeof info.bps === "number" ? info.bps : 0,
+                eta: info && typeof info.eta === "number" ? info.eta : 0,
+              }
+            : stage
         );
-        await stopIdleTunnels();
-        return { ok: true, kept: keptId };
+      const st = tunnel.tunnelStatus();
+      const hereId =
+        st && st.active && st.target
+          ? tunnelId(st.target.host, st.target.user, st.target.port)
+          : null;
+      const wantId = tunnelId(host, user, port);
+      if (!hereId || hereId === wantId) return ladderFor(null).userConnect(cfg, progress);
+      // 1. the target, on its own key, while the old hop is untouched
+      let proof = null;
+      try {
+        proof = await tunnel.connectTunnelOn(
+          wantId,
+          { host, user, port, password: cfg && cfg.password },
+          progress
+        );
+      } catch (err) {
+        proof = { ok: false, error: (err && err.message) || String(err) };
       }
-      const affected = url ? await hostCore.releaseTunnelBackends(url) : [];
-      for (const s of affected) {
-        if (s.slotId) continue;
-        if (s.winId !== e.sender.id) continue;
-        await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+      if (!proof || !proof.ok) {
+        const error = (proof && proof.error) || "could not connect";
+        tunnelLog(`[switch] ${wantId} did not come up (${error}); ${hereId} left exactly as it was`);
+        return { ok: false, error, kept: hereId };
       }
-      await tunnel.stopTunnel();
-      // …and the hops tabs opened for their own machines, which `stopTunnel()`
-      // (the window's own tunnel) does not own
-      await stopIdleTunnels();
-      return { ok: true };
+      // 2. it answered: give up the old hop (a tab still on it keeps the wire)
+      const left = await leavePrimaryHop(e.sender.id, { handover: true, except: proof.url });
+      // 3. …and the window's own role moves onto the proven hop
+      const adopted = tunnel.adoptPrimary(wantId);
+      if (!adopted) {
+        await tunnel.stopTunnelOn(wantId);
+        const error = `the hop to ${host}:${port} came up but could not take this window's place`;
+        tunnelLog("[switch] " + error);
+        return { ok: false, error, kept: left.keptId };
+      }
+      // this hop is the WINDOW's own now, not a tab's endpoint: its own ladder must
+      // not redial it beside the window's, and the window's ladder takes over the
+      // standing intent for the host the user just moved to
+      ladderFor(wantId).noteUserLeft();
+      ladderFor(null).noteConnected({ host, user, port });
+      tunnelLog(
+        `[switch] moved ${hereId} -> ${adopted}; the old hop was spent only after the new one answered`
+      );
+      return { ok: true, url: proof.url, from: hereId, kept: left.keptId };
     });
 
     // ONE window leaving its session (the conn-lost dialog's Cancel): release

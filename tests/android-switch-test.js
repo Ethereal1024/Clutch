@@ -1,0 +1,313 @@
+"use strict";
+
+// Regression test for the field report of 2026-12-02:
+//
+//   实测通过ssh命令连接可以连接上fanshu@124.220.181.109:6001，但Clutch连接时会持续
+//   卡在Connecting提示部分，且连接时会挤掉Clutch对ubuntu@124.220.181.109:22的连接
+//
+// Two facts, one order. `ssh -p 6001 fanshu@…` works from the user's shell, and the
+// hop Clutch already had (ubuntu@…:22) went down the moment the move to
+// fanshu@…:6001 was ASKED for. That is the picker's move spending before proving:
+// the old hop was dropped/renamed first, and the new dial — over a port that has
+// not answered yet — then had nothing to fall back on and the page sat in
+// "Connecting" with the working connection already gone.
+//
+// The fix is make-before-break: a move to a DIFFERENT host while a hop is live is
+//   (1) prove the target as its own hop (`connectTunnelOn`, under its own id —
+//       exactly what a tab's dial does), and only if that answered
+//   (2) give up the old hop (`leaveHop`/`leavePrimaryHop`), and
+//   (3) adopt the proven hop as the window's own.
+// A proof that fails stops nothing, releases nothing and renames nothing — and it
+// says which hop is still standing (`kept`) instead of pretending the window moved.
+//
+// This runner drives the REAL Android host against a fake tunnel and records the
+// order of the calls, because the order IS the fix: an outcome-only test passes on
+// the drop-first code too, as long as the dial eventually answers.
+//
+// Run: node tests/android-switch-test.js
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+
+// The host writes its wake marker under os.homedir() the moment the ladder's
+// standing intent changes (tunnel-ladder's onState), and a switch disarms the old
+// intent and arms the new one — so this runner drives exactly that write. Point
+// HOME at a scratch dir BEFORE the host is required: the marker lands in the
+// test's own tree instead of the user's home.
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), "clutch-android-switch-"));
+process.env.HOME = HOME;
+
+const { check, summary, uiSource, slicer } = require("./harness.js");
+
+const ROOT = path.join(__dirname, "..");
+const { createAndroidHost } = require(path.join(ROOT, "android", "host", "android-host.js"));
+const { tunnelId } = require(path.join(ROOT, "ui", "tunnel-core.js"));
+
+// The two machines of the report: the one the window was working on (and that the
+// report says was kicked out) and the one it moved to (the port that answers for
+// the user's shell but sat in "Connecting" in Clutch).
+const HERE = { host: "124.220.181.109", user: "ubuntu", port: 22 };
+const HERE_ID = "ubuntu@124.220.181.109:22";
+const HERE_URL = "http://127.0.0.1:8891";
+const WANT = { host: "124.220.181.109", user: "fanshu", port: 6001 };
+const WANT_ID = "fanshu@124.220.181.109:6001";
+const WANT_URL = "http://127.0.0.1:8892";
+// what `keepPrimaryHop()` answers: the old wire, still up, under its own id
+const KEPT_ID = "fanshu@124.220.181.209:6001";
+
+// A tunnel module as the host uses it. Only the primary/"own" hop is modelled in
+// state (that is all `tunnelStatus()` reads here); every mutation is RECORDED, so
+// the test can assert both that the proof came first and which verbs were never
+// reached when it failed.
+function fakeTunnel(proof, primary) {
+  const calls = [];
+  const state = { primary: primary || { active: true, url: HERE_URL, target: { ...HERE } } };
+  const fake = {
+    calls,
+    state,
+    proof,
+    plain: { ok: true, url: "http://127.0.0.1:8893" },
+    tunnelStatus: () => state.primary,
+    connectTunnelOn: async (id, cfg, progress) => {
+      calls.push(["connectTunnelOn", id]);
+      if (typeof progress === "function") progress("handshake", 0.4);
+      return fake.proof;
+    },
+    connectTunnel: async (cfg, progress) => {
+      calls.push(["connectTunnel", tunnelId(cfg.host, cfg.user, cfg.port)]);
+      if (typeof progress === "function") progress("handshake", 0.4);
+      return fake.plain;
+    },
+    keepPrimaryHop: () => {
+      calls.push(["keepPrimaryHop"]);
+      return KEPT_ID;
+    },
+    stopTunnelOn: async (id) => {
+      calls.push(["stopTunnelOn", id]);
+    },
+    stopTunnel: async () => {
+      calls.push(["stopTunnel"]);
+    },
+    adoptPrimary: (id) => {
+      calls.push(["adoptPrimary", id]);
+      state.primary = { active: true, url: WANT_URL, target: { ...WANT } };
+      return id;
+    },
+    listTunnels: () => [],
+    statusOf: () => state.primary,
+    primaryTunnel: () => ({ tunnelId: "me@own.example:22" }),
+    tunnelFor: () => null,
+    restartRemoteServer: async () => true,
+    openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
+    onTunnelEnd: () => {},
+    tunnelLog: () => {},
+  };
+  return fake;
+}
+
+function fakeSessions() {
+  let seq = 0;
+  return {
+    supervisorSessionStart: async () => ({ sessionId: "s" + ++seq, port: 30000 + seq }),
+    supervisorSessionStop: async () => {},
+    startSupervisorHeartbeat: () => ({ stop: () => {} }),
+    supervisorShutdown: async () => {},
+  };
+}
+
+function makeHost(tunnel) {
+  const logs = [];
+  const host = createAndroidHost({
+    tunnel,
+    sessions: fakeSessions(),
+    log: (...a) => logs.push(a.join(" ")),
+  });
+  return { host, logs, switchTo: host.handlers.clutchTunnel.switchTo };
+}
+
+const names = (calls) => calls.map((c) => c[0]);
+
+async function main() {
+  // ---- 1. a proof that FAILS costs the working hop nothing ----
+  {
+    const tunnel = fakeTunnel({ ok: false, error: "SSH handshake timed out (6001)" });
+    const { switchTo } = makeHost(tunnel);
+    const res = await switchTo({ ...WANT });
+    check(res && res.ok === false, "a dial that never answered is a failed move");
+    check(res.kept === HERE_ID, `and it names the hop that is still standing (got ${res.kept})`);
+    check(/timed out/.test(res.error || ""), `with the dial's own reason (got ${JSON.stringify(res.error)})`);
+    check(
+      JSON.stringify(names(tunnel.calls)) === JSON.stringify(["connectTunnelOn"]),
+      `nothing else was touched: one proof attempt and no teardown (got ${JSON.stringify(tunnel.calls)})`
+    );
+    check(
+      tunnel.calls[0][1] === WANT_ID,
+      `the proof was dialled under the TARGET's own id, not the old hop's (got ${tunnel.calls[0][1]})`
+    );
+    const st = tunnel.tunnelStatus();
+    check(
+      st.active === true && st.url === HERE_URL && st.target && st.target.user === HERE.user,
+      `the old hop is exactly as it was (got ${JSON.stringify(st)})`
+    );
+  }
+
+  // ---- 2. a proof that ANSWERS is adopted, and the old hop is spent after it ----
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL });
+    const { switchTo } = makeHost(tunnel);
+    const res = await switchTo({ ...WANT });
+    check(res && res.ok === true, `a proven hop completes the move (got ${JSON.stringify(res)})`);
+    check(res.from === HERE_ID && res.url === WANT_URL,
+      `and the answer says which hop it came from and what came up (got ${JSON.stringify(res)})`);
+    check(res.kept === KEPT_ID, `the old wire was handed over, not cut (got ${res.kept})`);
+    const order = names(tunnel.calls);
+    check(
+      order.join(" ") === ["connectTunnelOn", "keepPrimaryHop", "stopTunnelOn", "adoptPrimary"].join(" "),
+      `the order is prove -> hand over -> stop the old -> adopt (got ${JSON.stringify(tunnel.calls)})`
+    );
+    check(
+      tunnel.calls[0][1] === WANT_ID && tunnel.calls[3][1] === WANT_ID,
+      "the hop that was proved is the hop this window ends up on"
+    );
+    check(tunnel.calls[2][1] === KEPT_ID, "and the hop that was stopped is the hand-over's, not the target's");
+    check(
+      tunnel.tunnelStatus().target && tunnel.tunnelStatus().target.user === WANT.user,
+      "the primary now answers for the machine the user moved to"
+    );
+  }
+
+  // ---- 3. nothing to lose (no live hop, or the same one): the ordinary path ----
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL }, { active: false, url: null, target: null });
+    const { switchTo } = makeHost(tunnel);
+    const res = await switchTo({ ...WANT });
+    check(res && res.ok === true, "with no hop up the switch is just a connect");
+    check(
+      names(tunnel.calls).join(" ") === "connectTunnel",
+      `and it uses the ordinary dial, with no teardown (got ${JSON.stringify(tunnel.calls)})`
+    );
+  }
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL }, { active: true, url: WANT_URL, target: { ...WANT } });
+    const { switchTo } = makeHost(tunnel);
+    const res = await switchTo({ ...WANT });
+    check(res && res.ok === true, "asking for the hop that is already up is not a move either");
+    check(
+      names(tunnel.calls).join(" ") === "connectTunnel",
+      `the dial's own reuse gate answers it (got ${JSON.stringify(tunnel.calls)})`
+    );
+  }
+
+  // ---- 4. disconnect is the same step as the switch's second half ----
+  // (one implementation, so the wire is handed over before it is stopped on BOTH
+  // paths — the second half of "leaving a host means the same thing")
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL });
+    const { host } = makeHost(tunnel);
+    const res = await host.handlers.clutchTunnel.disconnect();
+    check(res && res.ok === true, "disconnect answers ok");
+    check(
+      names(tunnel.calls).join(" ") === "keepPrimaryHop stopTunnelOn",
+      `it hands the wire over first and stops it second (got ${JSON.stringify(tunnel.calls)})`
+    );
+    check(tunnel.calls[1][1] === KEPT_ID, "the id it stops is the one the hand-over named");
+  }
+
+  // ---- 5. the desktop shell makes the same move, in the same order ----
+  // (source-level: the Electron handler needs a window, an ipcMain and a real ssh
+  // client — the phone's runner above proves the behaviour, and these lines keep
+  // the desktop's copy from drifting back to drop-first.)
+  {
+    const HOSTSRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "main.ts"), "utf8");
+    const open = HOSTSRC.indexOf('ipcMain.handle("tunnel:switch"');
+    check(open > 0, "the desktop shell has a tunnel:switch handler");
+    const body = slicer(HOSTSRC).bodyEnd(HOSTSRC.indexOf("{", open));
+    const handler = HOSTSRC.slice(open, body);
+    const prove = handler.indexOf("tunnel.connectTunnelOn(");
+    const spend = handler.indexOf("leavePrimaryHop(e.sender.id");
+    const adopt = handler.indexOf("tunnel.adoptPrimary(");
+    check(prove > 0, "it proves the target as its own hop");
+    check(
+      prove < spend && spend < adopt,
+      `in the order prove -> spend -> adopt (prove ${prove}, spend ${spend}, adopt ${adopt})`
+    );
+    check(
+      /if \(!proof \|\| !proof\.ok\) \{[\s\S]*?return \{ ok: false, error, kept: hereId \};/.test(handler),
+      "a failed proof answers with the hop that is still standing"
+    );
+    const beforeSpend = handler.slice(0, spend);
+    check(
+      !/stopTunnelOn\(|stopTunnel\(|keepPrimaryHop\(|adoptPrimary\(/.test(beforeSpend),
+      "and nothing is stopped, kept or renamed before the proof has answered"
+    );
+    check(
+      /async function stopIdleTunnels\(except = null\) \{/.test(HOSTSRC) &&
+        /if \(except && t\.url === except\) continue;/.test(HOSTSRC),
+      "the idle reaper is told which just-proved hop not to reap"
+    );
+    check(
+      /leavePrimaryHop\(e\.sender\.id, \{ handover: true, except: proof\.url \}\)/.test(handler),
+      "the switch asks for the hand-over explicitly, leaving the proven hop alone"
+    );
+    check(
+      /ipcMain\.handle\("tunnel:disconnect", async \(e, what\) => \{[\s\S]*?const left = await leavePrimaryHop\(e\.sender\.id\);/.test(HOSTSRC),
+      "tunnel:disconnect is the same step, so both paths hand over before they stop"
+    );
+  }
+
+  // ---- 6. the page asks for the move, and does not spend it first ----
+  {
+    const APP = uiSource();
+    check(
+      /const dial = typeof opts\.dial === "function" \? opts\.dial : \(cfg\) => window\.clutchTunnel\.connect\(cfg\);/.test(APP),
+      "handleSshConnect takes the dial from its caller (one attempt, either kind of move)"
+    );
+    check(
+      /if \(door === "bar"\) lastConn = \{ host, user, port, statusEl, dial \};/.test(APP),
+      "the bar's Retry remembers WHICH move it was"
+    );
+    check(
+      /#conn-retry"\)\.addEventListener\("click", \(\) => \{\s*if \(lastConn\)\s*handleSshConnect\(lastConn\.host, lastConn\.user, lastConn\.port, lastConn\.statusEl, \{\s*dial: lastConn\.dial,\s*\}\);/.test(APP),
+      "so a Retry repeats the same make-before-break move"
+    );
+    const open = APP.indexOf("export async function connSwitch(");
+    check(open > 0, "connSwitch is the picker's move");
+    const body = APP.slice(open, APP.indexOf("\n}\n", open));
+    const switchBranch = body.indexOf('typeof window.clutchTunnel.switchTo === "function"');
+    const drop = body.indexOf("await dropTunnel();");
+    check(switchBranch > 0, "the renderer prefers the shell's switch (prove first)");
+    check(
+      switchBranch < drop,
+      `and reaches for it before any drop-first path (switch ${switchBranch}, drop ${drop})`
+    );
+    check(
+      /dial: \(cfg\) => window\.clutchTunnel\.switchTo\(cfg\)/.test(body),
+      "the move it makes IS the switch, not a connect that spends the old hop"
+    );
+    const move = body.indexOf("const ok = await handleSshConnect(");
+    const mirror = body.indexOf("await refreshHopMirror();");
+    check(
+      move > switchBranch && mirror > move,
+      `and it re-reads which hops are up afterwards: the shell stopped one without announcing it (move ${move}, mirror ${mirror})`
+    );
+    const upToSwitch = body.slice(body.indexOf("const leaving ="), switchBranch);
+    check(
+      upToSwitch.indexOf("localStorage.removeItem") < 0 && upToSwitch.indexOf("dropTunnel(") < 0,
+      "and the standing intent is not cleared (nor the hop dropped) on the way to it"
+    );
+  }
+
+  fs.rmSync(HOME, { recursive: true, force: true });
+  summary("android-switch");
+}
+
+main().catch((e) => {
+  try {
+    fs.rmSync(HOME, { recursive: true, force: true });
+  } catch (_e) {
+    /* the assertion output matters more than the scratch dir */
+  }
+  console.error("FAILED:", e && e.stack ? e.stack : e);
+  process.exit(1);
+});

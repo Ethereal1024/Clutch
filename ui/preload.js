@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/preload.ts and run `npm run build:host`.
-// source sha256: 00c46b4e5ed13ed9f7782ccb9aaf72c98cab7ecb0c8ddd272260b8f2f16b4bc4
+// source sha256: baa933de65f0cc98f7dcc104b9370f4f2c5b30daa9497fe208727417a91a15d8
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -94,6 +94,11 @@ contextBridge.exposeInMainWorld("clutchTunnel", {
     // A page never sends an id: ids are the shell's bookkeeping, and a page that
     // could name one could address a hop it is not on.
     connect: (cfg) => ipcRenderer.invoke("tunnel:connect", cfg),
+    // MAKE-BEFORE-BREAK: the picker's move. Same cfg as connect; the difference is
+    // the ORDER inside the shell — the target is proved as its own hop first, and
+    // the hop this window is on is only given up once the new one has answered, so a
+    // move that fails costs the connection the user already had (ui/main.ts).
+    switchTo: (cfg) => ipcRenderer.invoke("tunnel:switch", cfg),
     // `where` is that same machine ({host,user,port}) — or nothing, for the
     // window's own tunnel. Never a key.
     status: (where) => ipcRenderer.invoke("tunnel:status", where),

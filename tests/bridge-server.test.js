@@ -42,6 +42,13 @@ function fakeTunnel() {
     progress: null,
     endCbs: [],
     logs: [],
+    // the make-before-break move (2026-12-02): what the next proof answers, what
+    // the hand-over keeps, and every id either of them was asked about
+    proof: null,
+    proofs: [],
+    keep: null,
+    adopted: [],
+    stoppedOn: [],
   };
   const lifecycle = {
     // a live hop always names the machine it is open to: the default endpoint
@@ -68,6 +75,25 @@ function fakeTunnel() {
       state.progress = onProgress;
       return { ok: true, url: state.status.url };
     },
+    // the two steps a MOVE to another machine is made of: the proof (its own hop,
+    // its own id) and, only after it answered, the hand-over + adoption
+    connectTunnelOn: async (id, cfg, onProgress) => {
+      state.proofs.push({ id, cfg });
+      if (typeof onProgress === "function") {
+        onProgress("auth");
+        onProgress("probe");
+      }
+      return state.proof || { ok: true, url: state.status.url };
+    },
+    keepPrimaryHop: () => state.keep,
+    stopTunnelOn: async (id) => {
+      state.stoppedOn.push(id);
+    },
+    adoptPrimary: (id) => {
+      state.adopted.push(id);
+      return id;
+    },
+    statusOf: () => lifecycle.tunnelStatus(),
     stopTunnel: async () => {
       state.stopped += 1;
     },
@@ -612,6 +638,52 @@ async function main() {
       tunnel.state.status = { active: true, url: "http://127.0.0.1:8891" };
       await sup.close();
     }
+  }
+
+  // 10. the phone's MOVE, over the bridge and end to end (2026-12-02):
+  //     实测通过ssh命令连接可以连接上 fanshu@124.220.181.109:6001，但 Clutch 连接时会
+  //     持续卡在 Connecting，且连接时会挤掉对 ubuntu@124.220.181.109:22 的连接。
+  //     The second half is this runner's business: the page asks for the move
+  //     (`clutchTunnel.switchTo`), the host PROVES the target as its own hop, and
+  //     the working hop is spent only once that proof has answered — so a dial
+  //     that never answers costs nothing at all.
+  {
+    const HERE = { host: "124.220.181.109", user: "ubuntu", port: 22 };
+    const WANT = { host: "124.220.181.109", user: "fanshu", port: 6001 };
+    const HERE_ID = "ubuntu@124.220.181.109:22";
+    const WANT_ID = "fanshu@124.220.181.109:6001";
+    const KEPT = "fanshu@124.220.181.209:6001"; // a tab still working through the old wire
+    tunnel.state.status = { active: true, url: "http://127.0.0.1:8891", target: HERE };
+    const stopsBefore = tunnel.state.stopped;
+
+    // 10a. the port that answers for the user's shell but not (yet) for Clutch
+    tunnel.state.proof = { ok: false, error: "SSH handshake timed out (6001)" };
+    const failed = await globalThis.clutchTunnel.switchTo(WANT);
+    assert.deepStrictEqual(
+      failed,
+      { ok: false, error: "SSH handshake timed out (6001)", kept: HERE_ID },
+      "a proof that never answered answers with the hop that is still standing"
+    );
+    assert.deepStrictEqual(tunnel.state.proofs, [{ id: WANT_ID, cfg: { ...WANT, password: undefined } }],
+      "and it was made under the TARGET's own id, exactly as a tab's dial would be");
+    assert.deepStrictEqual(tunnel.state.adopted, [], "nothing was adopted");
+    assert.deepStrictEqual(tunnel.state.stoppedOn, [], "nothing was stopped");
+    assert.strictEqual(tunnel.state.stopped, stopsBefore,
+      "and the working hop was not torn down: a failed move costs the user nothing");
+
+    // 10b. the same move where the proof answers
+    tunnel.state.proof = { ok: true, url: "http://127.0.0.1:8892" };
+    tunnel.state.keep = KEPT;
+    const moved = await globalThis.clutchTunnel.switchTo(WANT);
+    assert.deepStrictEqual(moved, { ok: true, url: "http://127.0.0.1:8892", from: HERE_ID, kept: KEPT },
+      "a proven hop completes the move and names both wires");
+    assert.deepStrictEqual(tunnel.state.adopted, [WANT_ID], "the proven hop is the window's own from here on");
+    assert.deepStrictEqual(tunnel.state.stoppedOn, [KEPT],
+      "the old wire was handed over and stopped — and only after the new one had answered");
+    await eventually(() =>
+      assert.deepStrictEqual(got.progress.slice(-2), ["auth", "probe"],
+        "the proof's own stages reach the page over the bridge's SSE (no silent dial)")
+    );
   }
 
   await server.close();

@@ -63,7 +63,7 @@ export function closePasswordPrompt() {
   state.passResolve = null;
 }
 
-export let lastConn = null;  // { host, user, port, statusEl } of the last BAR attempt (Retry)
+export let lastConn = null; // { host, user, port, statusEl, dial } of the last BAR attempt (Retry)
 
 // Monotonic token for the file listing (loadDir in fs-browser.ts): a listing
 // that comes back after the user asked for something else — another directory, a
@@ -406,11 +406,18 @@ function sshTargetOf(v) {
   return { user, host, port: port || "22" };
 }
 
-export async function handleSshConnect(host, user, port, statusEl) {
+export async function handleSshConnect(host, user, port, statusEl, opts: any = {}) {
   // same door as connConnect, reached from the picker's New-connection popup, the
   // bar's Retry and the outage redial (conn-lost.ts): every one of them is an
   // attempt to BE on a host, so the exit's note is spent before it is made
   connLostExitClear();
+  // WHICH call into the shell makes the attempt. The default is a plain connect
+  // (`tunnel:connect`), which on a window that already has a hop is a MOVE the
+  // shell pays for before it dials. A shell that can prove the new hop first
+  // offers `switchTo` instead, and connSwitch hands it in here — one attempt, the
+  // same stages, the same prompt, the same verdict; only the order inside the
+  // shell differs (make-before-break, ui/main.ts).
+  const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
   if (!window.clutchTunnel) {
     statusEl.textContent = "SSH requires the desktop app (Electron).";
     return;
@@ -426,21 +433,23 @@ export async function handleSshConnect(host, user, port, statusEl) {
   // which door this attempt belongs to, read once: everything below acts for it
   const door = doorOf(statusEl);
   // the bar's Retry re-uses the last attempt made FROM THE BAR: a popup attempt is
-  // the popup's own press (its Connect is that retry), so it does not claim it
-  if (door === "bar") lastConn = { host, user, port, statusEl };
+  // the popup's own press (its Connect is that retry), so it does not claim it.
+  // The DIAL travels with it: a Retry of a make-before-break move must be the same
+  // move (proved first), not the drop-first one it replaced.
+  if (door === "bar") lastConn = { host, user, port, statusEl, dial };
   setConnBusy(true); // no second attempt can start while this one is in flight
   setFsConnecting(host, statusEl, door); // status text + progress bar, on that door's chrome
   try {
     // try keys/agent first (plus any secret the tunnel has cached for this
     // host); only prompt when auth still fails
-    let res = await window.clutchTunnel.connect({ host, user, port: Number(port) });
+    let res = await dial({ host, user, port: Number(port) });
     if (!res.ok && res.error && /authentication/i.test(res.error)) {
       const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
       if (!pw) {
         setFsConnectError("connection cancelled", statusEl, door);
         return;
       }
-      res = await window.clutchTunnel.connect({ host, user, port: Number(port), password: pw });
+      res = await dial({ host, user, port: Number(port), password: pw });
     }
     // The loser of a race is not a failed connect (see hopLandedFor): a concurrent
     // attempt can reset this one and then come up, and the hop the user asked for
@@ -566,20 +575,22 @@ export async function connectTabMachine(machine): Promise<string> {
 
 
 // and the new-connection popup's Connect — are attempts to BE on that host, and a
-// window is on one host at a time: the standing intent (and the tunnel that
-// carried it) is spent BEFORE the new attempt, exactly as the list's choice always
-// did. The popup used not to do this, so an attempt for a new host was made ON TOP
-// of the live tunnel: the engine reused the hop it still held and reported the new
-// host as connected while the bytes never left the old one (the picker ticked the
-// new host over the previous host's file system).
+// window is on one host at a time. The ORDER of the two halves is the whole of
+// connSwitch below, and the field moved it (report 2026-12-02): choosing
+// fanshu@124.220.181.109:6001 while the window was working on
+// ubuntu@124.220.181.109:22 killed the working hop FIRST and then sat in
+// "Connecting" — the move was paid for before it had proved anything, and a dial
+// that never answered took a connection that was fine with it.
 //
-// A move that fails must also leave no claim behind. The tunnel it dropped is
-// gone, so the base and the listing that described it are dead: saying "connected"
-// over them is the same lie in the other direction, and it kept the old host
-// marked as the place the window already was — selecting it could not dial it
-// again (connConnect refuses to "connect" where it believes it already is). So a
-// failed move drops the stale base and redraws the picker: no ✓, no old listing,
-// and the host it left is a choice that can be dialled again.
+// So a move no longer spends anything up front. The shell is asked to prove the
+// target as its own hop (`clutchTunnel.switchTo`, the same dial and bootstrap as
+// any connect) and gives up the old hop only once the new one has answered. The
+// standing intent, the base, the listing, the ✓ and the working hop all survive a
+// move that fails — which is why that failure no longer drops a stale base: there
+// is nothing stale to drop, because nothing was spent.
+//
+// A shell that cannot do that still gets the drop-first move below, and for IT a
+// failed move must leave no claim behind.
 // The MOVE's one call into the shell, and the one thing it must do after it. The
 // picker has no Disconnect button: this runs when the window goes to ANOTHER
 // machine (or back to local), which the host treats as exactly that — one move,
@@ -609,6 +620,22 @@ export async function connSwitch(host, user, port, statusEl) {
     return await handleSshConnect(host, user, port, statusEl);
   }
   const leaving = Boolean(localStorage.getItem("clutch_ssh_connected"));
+  // MAKE-BEFORE-BREAK (see above). The intent is deliberately NOT cleared here: it
+  // names the host this window is on, and that is still true until the move lands.
+  // handleSshConnect writes it again from the claim behind the new hop — so a move
+  // that fails leaves the picker's ✓, its listing and the working session alone.
+  if (leaving && typeof window.clutchTunnel.switchTo === "function") {
+    const ok = await handleSshConnect(host, user, port, statusEl, {
+      dial: (cfg) => window.clutchTunnel.switchTo(cfg),
+    });
+    // WHICH hops are up is only known to the shell (`switchTo` stops the old one on
+    // success, notifies nobody — tunnel-lifecycle's caller-managed teardown), and
+    // the page answers `hopUpFor` from its own mirror of them: ask. Without this a
+    // tab on the machine the window just left still reads "up" there and paints its
+    // cached picture over a hop nobody serves (dropTunnel's note below).
+    await refreshHopMirror();
+    return ok;
+  }
   if (leaving) {
     // the intent goes FIRST, so the teardown below is the user leaving on purpose
     // and is not announced as a lost session (backend-lifecycle.ts)
@@ -733,7 +760,10 @@ connNewHost.addEventListener("keydown", (e) => {
   if (e.key === "Enter") $("#conn-new-connect").click();
 });
 $("#conn-retry").addEventListener("click", () => {
-  if (lastConn) handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl);
+  if (lastConn)
+    handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, {
+      dial: lastConn.dial,
+    });
 });
 $("#conn-cancel").addEventListener("click", async () => {
   localStorage.removeItem("clutch_ssh_connected");

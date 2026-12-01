@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 3d5240c29ab5a83b7e5481071038ee3a7aca6dc275db44bada8bf55586df82ae
+// source sha256: 38e1fe5a8a0213913bff511647f29bfc9507c50066a1d9b120187ba6891f362f
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -296,6 +296,39 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
             flushSlot(id);
         writeRunMarker(false);
     }
+    // The one step that SPENDS this device's hop — shared by `disconnect` and by the
+    // switch's second half, because leaving a host means the same thing in both.
+    //
+    // It stops window backends first, while the tunnel/bridge is still alive, and it
+    // captures which hop that was BEFORE the hand-over clears it. The hand-over
+    // itself (`keepPrimaryHop`): the wire stays up and answers for its own id from
+    // here on, and the window's own role is left EMPTY and UNNAMED — which is both
+    // what `adoptPrimary` accepts and what the next dial names. On this shell nothing
+    // rides a hop but this window (`flushAllRuns()` above ends every slot's run as
+    // part of the move, so a kept hop would outlive exactly the runs it was kept for),
+    // which is why the wire then goes with it. A phone that ever stops flushing runs
+    // per move needs the desktop's rule (ui/main.ts leavePrimaryHop), not this one.
+    async function leaveHop() {
+        ladder.noteUserLeft(); // the user leaving: the standing intent goes with them
+        // the sessions this client served are told below, while the hop is still up, so
+        // these DELETEs are a courtesy the far side may never read — not awaited, or one
+        // quiet session would hold the disconnect for its own timeout (ui/plugin-link.js)
+        pluginLink.stop();
+        flushAllRuns();
+        const st = tunnel.tunnelStatus();
+        const url = st && st.url ? st.url : null;
+        const keptId = tunnel.keepPrimaryHop();
+        // …and the sessions those forwards carried, told while their hop is still up:
+        // releaseTunnelBackends drops the local half only
+        const affected = url ? await hostCore.releaseTunnelBackends(url) : await hostCore.releaseTunnelBackends();
+        for (const s of affected)
+            await hostCore.releaseSlot(s.winId, s.slotId);
+        if (keptId)
+            await tunnel.stopTunnelOn(keptId);
+        else
+            await tunnel.stopTunnel();
+        return { keptId };
+    }
     // Stop flush: same logic as ui/main.js stopAndFlush — write the aborted final
     // before the loop is abandoned, so a cold restart sees a closed turn.
     async function stopAndFlush(run) {
@@ -531,31 +564,69 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
             // leaves the page remembering the machine it just left, and every tab on it
             // paints its cached picture over a hop nobody serves.
             list: async () => tunnel.listTunnels(),
-            disconnect: async () => {
-                // stop window backends first, while the tunnel/bridge is still alive
-                ladder.noteUserLeft(); // the user leaving: the standing intent goes with them
-                // the sessions this client served are told below, while the hop is still
-                // up, so these DELETEs are a courtesy the far side may never read — not
-                // awaited, or one quiet session would hold the disconnect for its own
-                // timeout (ui/plugin-link.js)
-                pluginLink.stop();
-                flushAllRuns();
-                // ONE hop, named by itself. The desktop's move goes one step further: it
-                // asks who is riding the hop (host-core claimsOnTunnel) and HANDS IT OVER
-                // when a tab still works through it (tunnel-core keepPrimaryHop), because
-                // there a tab on the window's own machine has no hop of its own and closing
-                // that one killed the run in flight ("fetch failed"). This shell is one hop
-                // and one window, and `flushAllRuns()` above ends every slot's run as part
-                // of the move whatever happens to the wire — so a kept hop would outlive
-                // exactly the runs it was kept for. A phone that ever stops flushing runs
-                // per move needs the desktop's rule, not this one.
+            // MAKE-BEFORE-BREAK: the picker's move, proved BEFORE it is paid for.
+            //
+            // `connect` below is a move on this shell by construction (one hop, one
+            // window: tunnel-connect renames the primary, or resets it, for a different
+            // host), and the page drops the standing intent before it asks (conn-flow's
+            // connSwitch). That order is what the field reported on 2026-12-02: choosing
+            // fanshu@124.220.181.109:6001 cost the working hop to
+            // ubuntu@124.220.181.109:22 at the moment it was asked for, and then sat in
+            // "Connecting" — paid for before it had proved anything.
+            //
+            // So a move to a DIFFERENT host while this device holds a live hop is two
+            // steps in THIS order: prove the target as its own hop (the same dial, the
+            // same bootstrap, the same stages, under the target's own id — exactly what a
+            // tab's dial does), and only then spend the old one. A proof that fails costs
+            // nothing: nothing was stopped, renamed or released, and the answer names the
+            // hop that is still standing (`kept`).
+            //
+            // Nothing live, or the same host: the ordinary path, where there is nothing
+            // to lose (a hop that is already up is reused by the dial itself).
+            switchTo: async (cfg) => {
+                const host = cfg && cfg.host;
+                const user = cfg && cfg.user;
+                const port = Number((cfg && cfg.port) || 22);
+                if (!host || !user)
+                    return { ok: false, error: "host and user are required" };
+                const progress = (stage) => bus.broadcast("tunnel:progress", stage);
                 const st = tunnel.tunnelStatus();
-                const affected = st && st.url ? await hostCore.releaseTunnelBackends(st.url) : await hostCore.releaseTunnelBackends();
-                // …and the sessions those forwards carried, told while their hop is still
-                // up: releaseTunnelBackends drops the local half only
-                for (const s of affected)
-                    await hostCore.releaseSlot(s.winId, s.slotId);
-                await tunnel.stopTunnel();
+                const hereId = st && st.active && st.target
+                    ? tunnelId(st.target.host, st.target.user, st.target.port)
+                    : null;
+                const wantId = tunnelId(host, user, port);
+                if (!hereId || hereId === wantId)
+                    return ladder.userConnect(cfg, progress);
+                // 1. the target, on its own key, while the old hop is untouched
+                let proof = null;
+                try {
+                    proof = await tunnel.connectTunnelOn(wantId, { host, user, port, password: cfg && cfg.password }, progress);
+                }
+                catch (e) {
+                    proof = { ok: false, error: String((e && e.message) || e) };
+                }
+                if (!proof || !proof.ok) {
+                    const error = (proof && proof.error) || "could not connect";
+                    log(`[switch] ${wantId} did not come up (${error}); ${hereId} left exactly as it was`);
+                    return { ok: false, error, kept: hereId };
+                }
+                // 2. it answered: spend the old hop, and hand it over first so the wire
+                //    outlives the releases that still have to be said over it
+                const left = await leaveHop();
+                // 3. …and the window's own role moves onto the proven hop
+                const adopted = tunnel.adoptPrimary(wantId);
+                if (!adopted) {
+                    await tunnel.stopTunnelOn(wantId);
+                    const error = `the hop to ${host}:${port} came up but could not take this window's place`;
+                    log("[switch] " + error);
+                    return { ok: false, error, kept: left.keptId };
+                }
+                ladder.noteConnected({ host, user, port });
+                log(`[switch] moved ${hereId} -> ${adopted}; the old hop was spent only after the new one answered`);
+                return { ok: true, url: proof.url, from: hereId, kept: left.keptId };
+            },
+            disconnect: async () => {
+                await leaveHop();
                 return { ok: true };
             },
         },

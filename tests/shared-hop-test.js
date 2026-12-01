@@ -297,21 +297,35 @@ function sharedHopCore(sessions) {
       "a claim whose release was not confirmed is PARKED: still named for the next hop, but not a reason to keep this one alive (anyTunnelWindow's rule)");
   }
 
-  // ---- 8) the shell's handler: keep when ridden, tear down otherwise ----
-  const at = MAIN.indexOf('ipcMain.handle("tunnel:disconnect"');
-  const end = at < 0 ? -1 : MAIN.indexOf('ipcMain.handle("session:release"', at);
-  const handler = at < 0 || end < at ? "" : MAIN.slice(at, end);
-  check(/const onHop = url \? hostCore\.claimsOnTunnel\(url\) : \[\]/.test(handler) &&
-    /const riders = onHop\.filter\(/.test(handler) &&
-    /const keptId = riders\.length \? tunnel\.keepPrimaryHop\(\) : null/.test(handler),
+  // ---- 8) the shell's step: keep when ridden, tear down otherwise ----
+  // The rules live in ONE function now (`leavePrimaryHop`, ui/src/host/main.ts),
+  // because the picker's move and the make-before-break switch spend the old hop
+  // the same way — the handlers are two-line calls into it.
+  const fnAt = MAIN.indexOf("async function leavePrimaryHop(");
+  const fnEnd = fnAt < 0 ? -1 : MAIN.indexOf("// The plugin tab's backend:", fnAt);
+  const leave = fnAt < 0 || fnEnd < fnAt ? "" : MAIN.slice(fnAt, fnEnd);
+  const hanAt = MAIN.indexOf('ipcMain.handle("tunnel:disconnect"');
+  const hanEnd = hanAt < 0 ? -1 : MAIN.indexOf('ipcMain.handle("session:release"', hanAt);
+  const handler = hanAt < 0 || hanEnd < hanAt ? "" : MAIN.slice(hanAt, hanEnd);
+  check(/const onHop = url \? hostCore\.claimsOnTunnel\(url\) : \[\]/.test(leave) &&
+    /const riders = onHop\.filter\(/.test(leave) &&
+    /const keptId = handover \|\| riders\.length \? tunnel\.keepPrimaryHop\(\) : null/.test(leave),
     "the picker's move asks who is riding the hop before it may close it, and hands the hop over when somebody is");
-  check(/if \(keptId\) \{[\s\S]{0,400}await hostCore\.releaseSlot\(s\.winId, s\.slotId, \{ leaving: true \}\);[\s\S]{0,600}return \{ ok: true, kept: keptId \}/.test(handler),
+  check(/if \(keptId\) \{[\s\S]{0,500}for \(const s of mine\)\s*await hostCore\.releaseSlot\(s\.winId, s\.slotId, \{ leaving: true \}\);/.test(leave) &&
+    /left\.keptId \? \{ ok: true, kept: left\.keptId \} : \{ ok: true \}/.test(handler),
     "…releasing ONLY the asking window's own claim, and answering with the hop it kept");
-  const keptAt = handler.indexOf("if (keptId) {");
-  const stopAt = handler.indexOf("await tunnel.stopTunnel()");
-  check(keptAt > 0 && stopAt > keptAt && !/await tunnel\.stopTunnel\(\)/.test(handler.slice(keptAt, handler.indexOf("return { ok: true, kept: keptId }"))),
-    "…and nothing in that branch closes the wire: the hop the tab is working through outlives the move");
-  check(/\[disconnect\] hop to \$\{keptId\} kept/.test(handler),
+  // the hand-over has two shapes: somebody still rides the wire (it stays), or
+  // nobody does and it was only there to empty this window's own role (it goes)
+  const ridersAt = leave.indexOf("if (riders.length) {");
+  const afterRiders = ridersAt < 0 ? "" : leave.slice(ridersAt);
+  const elseIn = afterRiders.search(/\n\s*else \{/);
+  const ridden = elseIn < 0 ? afterRiders : afterRiders.slice(0, elseIn);
+  const alone = elseIn < 0 ? "" : afterRiders.slice(elseIn, afterRiders.indexOf("return { keptId }", elseIn));
+  check(ridden && !/await tunnel\.stopTunnel\(\)/.test(ridden) && !/stopTunnelOn\(/.test(ridden) && !/releaseTunnelBackends/.test(ridden),
+    "…and the branch a rider keeps open closes nothing: the hop the tab is working through outlives the move");
+  check(alone && /await tunnel\.stopTunnelOn\(keptId\)/.test(alone),
+    "a hand-over with nobody on it only empties this window's role, so its wire goes with it");
+  check(/\[disconnect\] hop to \$\{keptId\} kept/.test(leave),
     "the log says which host's hop was kept and for whom — tunnel.log is the only record after the fact");
 
   srv.close();

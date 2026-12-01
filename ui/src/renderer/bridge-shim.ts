@@ -192,6 +192,10 @@
 
   expose("clutchTunnel", {
     connect: (cfg) => call("clutchTunnel", "connect", [cfg]),
+    // MAKE-BEFORE-BREAK: the picker's move (same cfg as connect). The host proves
+    // the target as its own hop before it gives up the one this window is on, so a
+    // move that fails leaves the user on the connection they already had.
+    switchTo: (cfg) => call("clutchTunnel", "switchTo", [cfg]),
     // `where` is a {host,user,port} MACHINE — the hop a tab's session runs on —
     // and never a tunnel key: the page knows its hosts, not this process's ids.
     // Omitted means the window's own tunnel. `argsOf` drops a trailing

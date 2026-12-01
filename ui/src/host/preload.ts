@@ -98,6 +98,11 @@ contextBridge.exposeInMainWorld("clutchTunnel", {
   // A page never sends an id: ids are the shell's bookkeeping, and a page that
   // could name one could address a hop it is not on.
   connect: (cfg) => ipcRenderer.invoke("tunnel:connect", cfg),
+  // MAKE-BEFORE-BREAK: the picker's move. Same cfg as connect; the difference is
+  // the ORDER inside the shell — the target is proved as its own hop first, and
+  // the hop this window is on is only given up once the new one has answered, so a
+  // move that fails costs the connection the user already had (ui/main.ts).
+  switchTo: (cfg) => ipcRenderer.invoke("tunnel:switch", cfg),
   // `where` is that same machine ({host,user,port}) — or nothing, for the
   // window's own tunnel. Never a key.
   status: (where) => ipcRenderer.invoke("tunnel:status", where),

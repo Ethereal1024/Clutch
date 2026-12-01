@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 950a138c0e7d81a5f19867920e19d96635bc0c478c947857b60a93881ca37aae
+// sources sha256: b605e52f98182608d4a401b531a12cb04b5685e151bbed0c4c3973afd30e0086
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -139,6 +139,10 @@
     });
     expose("clutchTunnel", {
       connect: (cfg) => call("clutchTunnel", "connect", [cfg]),
+      // MAKE-BEFORE-BREAK: the picker's move (same cfg as connect). The host proves
+      // the target as its own hop before it gives up the one this window is on, so a
+      // move that fails leaves the user on the connection they already had.
+      switchTo: (cfg) => call("clutchTunnel", "switchTo", [cfg]),
       // `where` is a {host,user,port} MACHINE — the hop a tab's session runs on —
       // and never a tunnel key: the page knows its hosts, not this process's ids.
       // Omitted means the window's own tunnel. `argsOf` drops a trailing
@@ -6348,8 +6352,9 @@
     if (!host) return null;
     return { user, host, port: port || "22" };
   }
-  async function handleSshConnect(host, user, port, statusEl) {
+  async function handleSshConnect(host, user, port, statusEl, opts = {}) {
     connLostExitClear();
+    const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
     if (!window.clutchTunnel) {
       statusEl.textContent = "SSH requires the desktop app (Electron).";
       return;
@@ -6363,18 +6368,18 @@
       return;
     }
     const door = doorOf(statusEl);
-    if (door === "bar") lastConn = { host, user, port, statusEl };
+    if (door === "bar") lastConn = { host, user, port, statusEl, dial };
     setConnBusy(true);
     setFsConnecting(host, statusEl, door);
     try {
-      let res = await window.clutchTunnel.connect({ host, user, port: Number(port) });
+      let res = await dial({ host, user, port: Number(port) });
       if (!res.ok && res.error && /authentication/i.test(res.error)) {
         const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
         if (!pw) {
           setFsConnectError("connection cancelled", statusEl, door);
           return;
         }
-        res = await window.clutchTunnel.connect({ host, user, port: Number(port), password: pw });
+        res = await dial({ host, user, port: Number(port), password: pw });
       }
       if (!res.ok && await hopLandedFor(host, user, port)) res = { ok: true, url: null };
       if (res.ok) {
@@ -6448,6 +6453,13 @@
       return await handleSshConnect(host, user, port, statusEl);
     }
     const leaving = Boolean(localStorage.getItem("clutch_ssh_connected"));
+    if (leaving && typeof window.clutchTunnel.switchTo === "function") {
+      const ok2 = await handleSshConnect(host, user, port, statusEl, {
+        dial: (cfg) => window.clutchTunnel.switchTo(cfg)
+      });
+      await refreshHopMirror();
+      return ok2;
+    }
     if (leaving) {
       localStorage.removeItem("clutch_ssh_connected");
       await dropTunnel();
@@ -6520,7 +6532,10 @@
     if (e.key === "Enter") $("#conn-new-connect").click();
   });
   $("#conn-retry").addEventListener("click", () => {
-    if (lastConn) handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl);
+    if (lastConn)
+      handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, {
+        dial: lastConn.dial
+      });
   });
   $("#conn-cancel").addEventListener("click", async () => {
     localStorage.removeItem("clutch_ssh_connected");
