@@ -132,7 +132,7 @@ _DECLARATIONS: tuple[Declaration, ...] = (
                         "type": "number",
                         "description": "required: how many seconds the loop waits for the command, "
                         "counted from the call. At that deadline the command is killed and you are "
-                        "woken with a trigger timeout (at most 21600 — six hours)",
+                        "woken with a trigger timeout (at most 600 — ten minutes)",
                     },
                 },
                 "required": ["command", "timeout"],
@@ -231,7 +231,7 @@ _CLIENT_NATIVE_DECLARATIONS: tuple[Declaration, ...] = (
                 "properties": {
                     "seconds": {
                         "type": "number",
-                        "description": "how long to suspend the loop, in seconds (at most 3600; "
+                        "description": "how long to suspend the loop, in seconds (at most 600; "
                         "0 is refused — use start_tick for a heartbeat)",
                     },
                 },
@@ -260,7 +260,7 @@ _CLIENT_NATIVE_DECLARATIONS: tuple[Declaration, ...] = (
                 "properties": {
                     "seconds": {
                         "type": "number",
-                        "description": "seconds between ticks (at least 1)",
+                        "description": "seconds between ticks (at least 1, at most 600)",
                     },
                 },
                 "required": ["seconds"],

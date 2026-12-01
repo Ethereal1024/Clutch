@@ -46,11 +46,15 @@ type ClientToolContext = {
 };
 
 const NAMES = ["sleep", "start_tick", "end_tick"];
-// The longest a single tool call may suspend or tick, in seconds: one hour is
-// longer than any wait the loop has a reason to sit through, and a model that
-// asks for more is asking for a clock it cannot use (Stop is the way out of a
-// wait, and a tick this long would never fire inside a session).
-const MAX_SECONDS = 3600;
+// The longest a single tool call may suspend or tick, in seconds: ten minutes.
+// One number for every wait the loop can put itself through — `sleep`'s length,
+// a ticker's interval, and `trigger`'s ceiling (agent/tools/shell.py:
+// TRIGGER_TIMEOUT_S = 600) — so "how long may the loop sit still for one call"
+// has one answer wherever the model asks it. A model that asks for more is
+// asking for a clock it cannot use: a call that blocks for an hour is the loop
+// being dead for an hour, and a tick this long would never fire inside a
+// session. Longer work goes out detached and gets polled instead.
+const MAX_SECONDS = 600;
 
 function ok(content: string): ToolResult {
   return { content, isError: false, diff: "" };
@@ -138,7 +142,7 @@ function createClientTools(context: ClientToolContext) {
   /**
    * sleep(seconds): suspend the loop for N seconds. Stop (the step's own abort
    * signal) ends it early, so the turn closes as aborted instead of the user
-   * waiting out an hour-long timer they cancelled.
+   * waiting out a ten-minute timer they cancelled.
    */
   async function sleep(args: any, signal?: AbortSignal): Promise<ToolResult> {
     const seconds = Number(args && args.seconds);
@@ -149,7 +153,7 @@ function createClientTools(context: ClientToolContext) {
       );
     }
     if (seconds > MAX_SECONDS) {
-      return fail(`sleep: max duration is ${MAX_SECONDS} seconds (1 hour)`);
+      return fail(`sleep: max duration is ${MAX_SECONDS} seconds (10 minutes)`);
     }
     const full = await wait(seconds * 1000, signal);
     if (!full) return fail(`sleep interrupted after ${seconds}s: the user stopped this run`);
@@ -163,7 +167,7 @@ function createClientTools(context: ClientToolContext) {
       return fail(`start_tick: seconds must be at least 1, got ${JSON.stringify(args && args.seconds)}`);
     }
     if (seconds > MAX_SECONDS) {
-      return fail(`start_tick: max interval is ${MAX_SECONDS} seconds (1 hour)`);
+      return fail(`start_tick: max interval is ${MAX_SECONDS} seconds (10 minutes)`);
     }
     if (!ctx.log || typeof ctx.log.append !== "function") {
       return fail("start_tick: this host has no log to write the tick to");

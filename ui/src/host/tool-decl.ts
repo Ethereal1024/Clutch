@@ -132,7 +132,7 @@ const HOST_DECLARATIONS: any[] = [
           description:
             "required: how many seconds the loop waits for the command, counted from the call. " +
             "At that deadline the command is killed and you are woken with a trigger timeout " +
-            "(at most 21600 — six hours)",
+            "(at most 600 — ten minutes)",
         },
       },
       required: ["command", "timeout"],
@@ -215,7 +215,7 @@ const CLIENT_NATIVE_DECLARATIONS: any[] = [
         seconds: {
           type: "number",
           description:
-            "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)",
+            "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)",
         },
       },
       required: ["seconds"],
@@ -236,7 +236,7 @@ const CLIENT_NATIVE_DECLARATIONS: any[] = [
   {
     name: "start_tick",
     parameters: {
-      properties: { seconds: { type: "number", description: "seconds between ticks (at least 1)" } },
+      properties: { seconds: { type: "number", description: "seconds between ticks (at least 1, at most 600)" } },
       required: ["seconds"],
     },
     access: "",

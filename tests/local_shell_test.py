@@ -160,8 +160,8 @@ def test_trigger_deadline() -> None:
         t = shell_mod.run_trigger(ws, cfg, slow, 10)
         check(not t.error and "done" in t.content, "trigger: the same command outlives command_timeout")
         check(
-            shell_mod.TRIGGER_TIMEOUT_S >= 3600,
-            "and trigger's ceiling is measured in hours, not the session's seconds",
+            shell_mod.TRIGGER_TIMEOUT_S == 600,
+            "and trigger's ceiling is ten minutes — one wait, one number, the same as sleep's",
         )
 
         # the deadline the call gave is the one that wakes the loop: the command

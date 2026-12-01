@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/client-tools.ts and run `npm run build:host`.
-// source sha256: 74a9b6cd2ecd1e06c41dbe43ee75f0ef9a9ba6df163e8e4b5b42f80c26c2877f
+// source sha256: 3d1b1d05386098627f82b1a6fbfe993a068aaf25f8a56ed0f44f54f3f9940811
 
 // Client-native tools: sleep, start_tick, end_tick — the loop's own clocks.
 //
@@ -28,11 +28,15 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 const NAMES = ["sleep", "start_tick", "end_tick"];
-// The longest a single tool call may suspend or tick, in seconds: one hour is
-// longer than any wait the loop has a reason to sit through, and a model that
-// asks for more is asking for a clock it cannot use (Stop is the way out of a
-// wait, and a tick this long would never fire inside a session).
-const MAX_SECONDS = 3600;
+// The longest a single tool call may suspend or tick, in seconds: ten minutes.
+// One number for every wait the loop can put itself through — `sleep`'s length,
+// a ticker's interval, and `trigger`'s ceiling (agent/tools/shell.py:
+// TRIGGER_TIMEOUT_S = 600) — so "how long may the loop sit still for one call"
+// has one answer wherever the model asks it. A model that asks for more is
+// asking for a clock it cannot use: a call that blocks for an hour is the loop
+// being dead for an hour, and a tick this long would never fire inside a
+// session. Longer work goes out detached and gets polled instead.
+const MAX_SECONDS = 600;
 function ok(content) {
     return { content, isError: false, diff: "" };
 }
@@ -120,7 +124,7 @@ function createClientTools(context) {
     /**
      * sleep(seconds): suspend the loop for N seconds. Stop (the step's own abort
      * signal) ends it early, so the turn closes as aborted instead of the user
-     * waiting out an hour-long timer they cancelled.
+     * waiting out a ten-minute timer they cancelled.
      */
     async function sleep(args, signal) {
         const seconds = Number(args && args.seconds);
@@ -129,7 +133,7 @@ function createClientTools(context) {
                 "use start_tick for a periodic wakeup");
         }
         if (seconds > MAX_SECONDS) {
-            return fail(`sleep: max duration is ${MAX_SECONDS} seconds (1 hour)`);
+            return fail(`sleep: max duration is ${MAX_SECONDS} seconds (10 minutes)`);
         }
         const full = await wait(seconds * 1000, signal);
         if (!full)
@@ -143,7 +147,7 @@ function createClientTools(context) {
             return fail(`start_tick: seconds must be at least 1, got ${JSON.stringify(args && args.seconds)}`);
         }
         if (seconds > MAX_SECONDS) {
-            return fail(`start_tick: max interval is ${MAX_SECONDS} seconds (1 hour)`);
+            return fail(`start_tick: max interval is ${MAX_SECONDS} seconds (10 minutes)`);
         }
         if (!ctx.log || typeof ctx.log.append !== "function") {
             return fail("start_tick: this host has no log to write the tick to");

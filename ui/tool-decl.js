@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tool-decl.ts and run `npm run build:host`.
-// source sha256: 9ed9426a3b4044068fe9bb95074eb21ae79a5a336423350d971622cafa2b49a9
+// source sha256: 09793ed7066e9df8de6dc7120672d4ae49a9effa0910993e3c342d248f16b72f
 
 "use strict";
 // The model-facing tool surface, derived HERE (host side), from declarations.
@@ -127,7 +127,7 @@ const HOST_DECLARATIONS = [
                     type: "number",
                     description: "required: how many seconds the loop waits for the command, counted from the call. " +
                         "At that deadline the command is killed and you are woken with a trigger timeout " +
-                        "(at most 21600 — six hours)",
+                        "(at most 600 — ten minutes)",
                 },
             },
             required: ["command", "timeout"],
@@ -209,7 +209,7 @@ const CLIENT_NATIVE_DECLARATIONS = [
             properties: {
                 seconds: {
                     type: "number",
-                    description: "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)",
+                    description: "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)",
                 },
             },
             required: ["seconds"],
@@ -230,7 +230,7 @@ const CLIENT_NATIVE_DECLARATIONS = [
     {
         name: "start_tick",
         parameters: {
-            properties: { seconds: { type: "number", description: "seconds between ticks (at least 1)" } },
+            properties: { seconds: { type: "number", description: "seconds between ticks (at least 1, at most 600)" } },
             required: ["seconds"],
         },
         access: "",

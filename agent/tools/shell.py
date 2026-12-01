@@ -220,11 +220,19 @@ def classify_command(command: str, posix: bool = True) -> tuple[str, str]:
 # A ceiling rather than "unbounded", for three reasons that are all mechanical:
 # the transport computes a deadline (workspace.run), the remote one sends it in
 # milliseconds (int(timeout * 1000), so inf would raise), and a session must
-# never be wedged forever by a command that never ends. Six hours is a long build
-# and a short eternity; Stop is the way out of a real hang, and this is the
-# backstop. An ask above it is REFUSED, never clamped: a deadline that differs
-# from the one the model asked for is the whole bug this constant guards against.
-TRIGGER_TIMEOUT_S = 6 * 60 * 60.0
+# never be wedged forever by a command that never ends. Stop is the way out of
+# a real hang, and this is the backstop.
+#
+# Ten minutes, not hours: ONE wait — `sleep`'s, a ticker's interval, this one —
+# is capped at the same number (600 s), so "how long may the loop sit still for
+# one call" has a single answer wherever the model asks it. Work that really
+# takes longer is started detached (nohup … &, its output in a file) and polled,
+# which keeps the loop free to be asked something else meanwhile; a single
+# blocked call for an hour is the loop being dead for an hour, whatever the
+# command is doing. An ask above the ceiling is REFUSED, never clamped: a
+# deadline that differs from the one the model asked for is the whole bug this
+# constant guards against.
+TRIGGER_TIMEOUT_S = 600.0
 
 
 def run_command(workspace: Workspace, config: Config, command: str, cancel: threading.Event | None = None) -> Envelope:
@@ -247,7 +255,8 @@ def run_trigger(
     this layer's policy exactly like any other. What is its own is the clock, and
     the clock is the CALL's: `timeout` is required (the declaration marks it so,
     and this signature refuses a call without it), because only the model knows
-    whether the thing it is starting is a minute of tests or an hour of build.
+    whether the thing it is starting is a minute of tests or ten minutes of
+    build.
 
     This call does not answer until the command has, so the loop makes no model
     call while it runs — the wait is suspended time, not spent turns. What ends
@@ -274,14 +283,14 @@ def _trigger_seconds(timeout: object) -> tuple[float, Envelope | None]:
 
     There is no default and nothing is rounded: the argument IS the wait, so a
     call that does not say it is refused by name rather than answered with a
-    guessed clock, and an ask above the ceiling is refused too — silencing a
-    twelve-hour ask down to six would be the same lie in a friendlier shape. The
-    ceiling is spelled out where the model reads the refusal, because that is the
-    number it has to change.
+    guessed clock, and an ask above the ceiling is refused too — silencing an
+    hour-long ask down to ten minutes would be the same lie in a friendlier
+    shape. The ceiling is spelled out where the model reads the refusal, because
+    that is the number it has to change.
     """
     # both spellings: the model asks in seconds, and the promise it reads back
     # should be the number it has to change
-    ceiling = f"{TRIGGER_TIMEOUT_S:g} s (six hours)"
+    ceiling = f"{TRIGGER_TIMEOUT_S:g} s (ten minutes)"
     detail: str
     if timeout is None:
         detail = "the call did not give one"

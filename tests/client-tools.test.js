@@ -72,8 +72,17 @@ async function main() {
       check(!r.diff, "and a rejection changes no file");
     }
     const big = await tools.run("sleep", { seconds: MAX_SECONDS + 1 });
-    check(big.isError && big.content.includes(`${MAX_SECONDS}`), "sleep longer than an hour is rejected, and says the cap");
-    check(MAX_SECONDS === 3600, "the cap is one hour");
+    check(big.isError && big.content.includes(`${MAX_SECONDS}`), "sleep longer than ten minutes is rejected, and says the cap");
+    check(MAX_SECONDS === 600, "the cap is ten minutes");
+    // the same ceiling as the execution layer's trigger (agent/tools/shell.py):
+    // one number for every wait the loop can sit through, not one per tool
+    check(big.content.includes("10 minutes"), "and the cap is spelled out in minutes too");
+    // the cap ITSELF is a legal wait: an already-aborted signal answers at once,
+    // so the boundary can be checked without sitting through ten minutes
+    const ctl = new AbortController();
+    ctl.abort();
+    const at = await tools.run("sleep", { seconds: MAX_SECONDS }, ctl.signal);
+    check(!/max duration/.test(at.content), "the cap itself is allowed — only an ask above it is refused");
     tools.dispose();
   }
 
@@ -136,7 +145,7 @@ async function main() {
     const zero = await tools.run("start_tick", { seconds: 0 });
     check(zero.isError && /at least 1/.test(zero.content), "a tick faster than a second is rejected");
     const big = await tools.run("start_tick", { seconds: MAX_SECONDS + 1 });
-    check(big.isError && big.content.includes(`${MAX_SECONDS}`), "and one longer than an hour is rejected");
+    check(big.isError && big.content.includes(`${MAX_SECONDS}`), "and one longer than ten minutes is rejected");
     check(log.events.length === 0, "neither wrote anything");
     tools.dispose();
   }
