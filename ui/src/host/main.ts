@@ -48,6 +48,17 @@ function tunnelLog(...args) {
   tunnel.tunnelLog(...args);
 }
 
+// The stage a dial is IN, in the same log its failure would be read from.
+// `~/.clutch/tunnel.log` already records ssh2's handshake step-by-step and every
+// connect's verdict, but not the page's stage — and a stall had to be guessed at
+// from a frozen "Connecting…" label the user could only describe. One line per
+// stage turns the next report into a timeline: "[stage] auth" with nothing after
+// it is a handshake that never answered, "[stage] forward" is a wire that came up
+// and a session that did not.
+function stageLog(stage, frac) {
+  tunnelLog(`[stage] ${stage}${typeof frac === "number" ? " " + Math.round(frac * 100) + "%" : ""}`);
+}
+
 // no base placeholder: the machine-wide supervisor port (8890) answers the
 // session lifecycle, not a window API, so handing it to the renderer as a
 // "fallback" would only point it at a port that fails every request. A window
@@ -785,7 +796,8 @@ if (!app.requestSingleInstanceLock()) {
       // then hold two hops. Every other dial is the window's own tunnel (the
       // picker's), which keeps its MOVE: one host for the window.
       const id = cfg && cfg.endpoint ? tunnelId(cfg.host, cfg.user, cfg.port) : null;
-      return ladderFor(id).userConnect(cfg, (stage, frac, info) =>
+      return ladderFor(id).userConnect(cfg, (stage, frac, info) => {
+        stageLog(stage, frac);
         e.sender.send(
           "tunnel:progress",
           typeof frac === "number"
@@ -796,8 +808,8 @@ if (!app.requestSingleInstanceLock()) {
                 eta: info && typeof info.eta === "number" ? info.eta : 0,
               }
             : stage
-        )
-      );
+        );
+      });
     });
 
     // A machine ({host, user, port}) or an id: the status of THAT tunnel, or of
@@ -856,7 +868,8 @@ if (!app.requestSingleInstanceLock()) {
       const user = cfg && cfg.user;
       const port = Number((cfg && cfg.port) || 22);
       if (!host || !user) return { ok: false, error: "host and user are required" };
-      const progress = (stage, frac, info) =>
+      const progress = (stage, frac, info) => {
+        stageLog(stage, frac); // the log's timeline, before the page's bar
         e.sender.send(
           "tunnel:progress",
           typeof frac === "number"
@@ -868,6 +881,7 @@ if (!app.requestSingleInstanceLock()) {
               }
             : stage
         );
+      };
       const st = tunnel.tunnelStatus();
       const hereId =
         st && st.active && st.target

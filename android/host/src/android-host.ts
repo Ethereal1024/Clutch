@@ -551,7 +551,10 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       // (nothing dials behind it) and a connect that WINS is the standing intent
       // the ladder may redial on the next hop loss (ui/tunnel-ladder.js)
       connect: (cfg) =>
-        ladder.userConnect(cfg, (stage) => bus.broadcast("tunnel:progress", stage)),
+        ladder.userConnect(cfg, (stage) => {
+          log(`[stage] ${stage}`); // see progress in switchTo: the log's timeline
+          bus.broadcast("tunnel:progress", stage);
+        }),
       // A machine ({host,user,port}) or an id: the status of THAT hop, or of the
       // window's own when nothing is named — the desktop's `tunnel:status`
       // (ui/main.ts). The phone answered one hop only here, whatever the page
@@ -599,7 +602,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
         const user = cfg && cfg.user;
         const port = Number((cfg && cfg.port) || 22);
         if (!host || !user) return { ok: false, error: "host and user are required" };
-        const progress = (stage) => bus.broadcast("tunnel:progress", stage);
+        const progress = (stage) => {
+          // the log's own timeline, before the page's bar — a stall otherwise
+          // reaches a report as a frozen "Connecting…" label and nothing else
+          log(`[stage] ${stage}`);
+          bus.broadcast("tunnel:progress", stage);
+        };
         const st = tunnel.tunnelStatus();
         const hereId =
           st && st.active && st.target

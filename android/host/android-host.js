@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 38e1fe5a8a0213913bff511647f29bfc9507c50066a1d9b120187ba6891f362f
+// source sha256: 043561a0014c7869bfbb6cc5ef726785aaac35e5cb1a771cf283a8d0b8bf96a6
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -539,7 +539,10 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
             // every connect goes through the ladder: the user's own act owns the wire
             // (nothing dials behind it) and a connect that WINS is the standing intent
             // the ladder may redial on the next hop loss (ui/tunnel-ladder.js)
-            connect: (cfg) => ladder.userConnect(cfg, (stage) => bus.broadcast("tunnel:progress", stage)),
+            connect: (cfg) => ladder.userConnect(cfg, (stage) => {
+                log(`[stage] ${stage}`); // see progress in switchTo: the log's timeline
+                bus.broadcast("tunnel:progress", stage);
+            }),
             // A machine ({host,user,port}) or an id: the status of THAT hop, or of the
             // window's own when nothing is named — the desktop's `tunnel:status`
             // (ui/main.ts). The phone answered one hop only here, whatever the page
@@ -589,7 +592,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                 const port = Number((cfg && cfg.port) || 22);
                 if (!host || !user)
                     return { ok: false, error: "host and user are required" };
-                const progress = (stage) => bus.broadcast("tunnel:progress", stage);
+                const progress = (stage) => {
+                    // the log's own timeline, before the page's bar — a stall otherwise
+                    // reaches a report as a frozen "Connecting…" label and nothing else
+                    log(`[stage] ${stage}`);
+                    bus.broadcast("tunnel:progress", stage);
+                };
                 const st = tunnel.tunnelStatus();
                 const hereId = st && st.active && st.target
                     ? tunnelId(st.target.host, st.target.user, st.target.port)
