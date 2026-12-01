@@ -356,9 +356,11 @@ function makePane(opts) {
     check(guardAt > 0 && javaAt > guardAt,
       "…before the JDK check, so the refusal is testable (and reaches a user) without a build machine");
 
-    const old = runCheck(STAMP_URL + "0.1.55" + TAIL, "0.2.3");
-    check(old.status === 2, "an APK at 0.2.3 stamped with the v0.1.55 payload is refused (exit " + old.status + ")");
-    check(/OLDER than the app being built/.test(old.stderr) && /v0\.1\.55/.test(old.stderr) && /0\.2\.3/.test(old.stderr),
+    // "this app" is the tree's own number, read from VERSION: a release bump
+    // must not leave this case testing a version two releases old
+    const old = runCheck(STAMP_URL + "0.1.55" + TAIL, VERSION);
+    check(old.status === 2, "an APK at " + VERSION + " stamped with the v0.1.55 payload is refused (exit " + old.status + ")");
+    check(/OLDER than the app being built/.test(old.stderr) && /v0\.1\.55/.test(old.stderr) && old.stderr.includes(VERSION),
       "and the refusal names both numbers, not just the url");
     check(/keeps it|behaviour of a v0\.1\.55 server/.test(old.stderr),
       "it says the CONSEQUENCE (a machine keeps the old payload), which is the part a reader cannot see");
@@ -369,14 +371,14 @@ function makePane(opts) {
     check(debugOld.status === 2, "a debug build (versionName a run id) is refused too, against the tree's VERSION");
 
     for (const [url, version, label] of [
-      ["https://github.com/o/r/releases/latest/download/pylibs-index.json", "0.2.3", "latest — what an untagged build should carry"],
+      ["https://github.com/o/r/releases/latest/download/pylibs-index.json", VERSION, "latest — what an untagged build should carry"],
       [STAMP_URL + VERSION + TAIL, VERSION, "the tree's own release (a tag build)"],
       [STAMP_URL + VERSION + TAIL, "debug-12-abc1234", "the tree's own release, stamped into a debug build"],
-      ["http://192.168.1.5:8000/pylibs-index.json", "0.2.3", "a LAN index (android/README.md §2B)"],
+      ["http://192.168.1.5:8000/pylibs-index.json", VERSION, "a LAN index (android/README.md §2B)"],
     ]) {
       check(runCheck(url, version).status === 0, "passes: " + label);
     }
-    const skip = runCheck(STAMP_URL + "0.1.55" + TAIL, "0.2.3", { SKIP_PYLIBS_STAMP_CHECK: "1" });
+    const skip = runCheck(STAMP_URL + "0.1.55" + TAIL, VERSION, { SKIP_PYLIBS_STAMP_CHECK: "1" });
     check(skip.status === 0 && /SKIPPED/.test(skip.stderr),
       "SKIP_PYLIBS_STAMP_CHECK=1 still builds (testing an old payload is a decision, said out loud)");
 
