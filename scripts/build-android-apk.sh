@@ -8,6 +8,10 @@
 #   <pylibs-index-url>  N3 stamp: where the phone downloads pylibs from. The
 #                       release CI passes the tag's own release asset URL;
 #                       android-debug.yml passes its `pylibs_index_url` input.
+#                       The payload it names is what the far side RUNS, so a
+#                       release older than <version> is refused here — see
+#                       scripts/check-pylibs-stamp.sh for the field report that
+#                       rule comes from.
 #   <version>           becomes versionName (gradle -PAPP_VERSION), e.g. the
 #                       tag `v1.2.3` or a debug build id.
 #   <out.apk>           where to put the finished APK.
@@ -36,6 +40,12 @@ OUT=$3
 : "${VERSION:?version must not be empty}"
 : "${OUT:?out apk path must not be empty}"
 
+# 0. the payload may not be OLDER than the app (before the JDK check, so this
+#    refusal is testable without a build machine): a phone whose stamp is behind
+#    its app runs a new window against an old server, and reports behaviour this
+#    tree removed — that is how an idle .clc answered "open in another window".
+bash scripts/check-pylibs-stamp.sh "$INDEX_URL" "$VERSION"
+
 command -v java >/dev/null || {
   echo "build-android-apk: no java on PATH — this build needs a JDK 17 (set JAVA_HOME)" >&2
   exit 1
@@ -60,6 +70,13 @@ bash scripts/sync-android-host.sh
 #    the tree said something else (a tag build, a debug build id).
 printf '// stamped by scripts/build-android-apk.sh: the versionName gradle was given\nwindow.CLUTCH_VERSION = "%s";\n' "$VERSION" \
   > android/app/src/main/assets/ui/version.js
+# ...and the SAME number into the host's copy (sync-android-host.sh put the
+# source tree's one there). The host is what decides whether a cached release
+# index may be honoured, so if it kept reading the tree's number an APK built
+# from a tag would still cache under "0.2.3" and an app update would inherit the
+# previous release's catalogue — the trap that paired a new window with an old
+# server.
+cp android/app/src/main/assets/ui/version.js android/app/src/main/assets/nodejs-project/ui/version.js
 
 # 4. gradle: --no-daemon keeps CI memory flat and leaves no stray JVM behind
 ( cd android && ./gradlew --no-daemon :app:assembleDebug -PAPP_VERSION="$VERSION" )

@@ -26,6 +26,10 @@
 //   2. pylibs-index-url.txt next to this file — stamped by the release CI
 //      with THIS APK's own tag (…/download/<tag>/pylibs-index.json)
 //   3. releases/latest/download of THIS repo (dev APKs: best effort)
+// `latest` (2's fallback and 3) is a MOVING target, which is why the cached
+// catalogue is keyed by this app's own build as well as by the URL: a phone
+// updated over an older app must not keep honouring the release that was latest
+// when the OLD app cached it (indexCachePath).
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -156,19 +160,52 @@ async function fetchJson(url) {
   return JSON.parse((await fetchBuf(url)).toString("utf-8"));
 }
 
-// One cached index per index URL — the URL carries the tag an APK is stamped
-// with (or "latest" for a dev build), so a cached copy can only ever describe
-// the release this app was built from.
+// This APP's own build — the number its About row shows (ui/version.js), which
+// sync-android-host.sh copies beside this file. The host knows nothing else
+// about its own release (android-host.ts: the page's stamp is the authority),
+// and the index cache needs exactly that one fact: see indexCachePath.
+//
+// CLUTCH_APP_VERSION names it explicitly for a run that has no stamp beside it
+// (the tests, a dev run from the checkout), the same env-first shape as the
+// index URL itself. "" when nothing says — never a guess.
+function appBuild() {
+  const fromEnv = (process.env.CLUTCH_APP_VERSION || "").trim();
+  if (fromEnv) return fromEnv;
+  const local = path.join(__dirname, "ui", "version.js");
+  const file = fs.existsSync(local) ? local : path.join(__dirname, "..", "..", "ui", "version.js");
+  try {
+    const m = fs.readFileSync(file, "utf-8").match(/CLUTCH_VERSION\s*=\s*"([^"]*)"/);
+    return (m && m[1]) || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+// One cached index per index URL AND per app build — the URL carries the tag an
+// APK is stamped with (or "latest" for a dev build), so a cache written for an
+// exact tag can only ever describe the release this app was built from.
+//
+// "latest" is not exact: it moves. A phone that updated from 0.2.0 to 0.2.3
+// with github.com unreachable kept honouring the catalogue the OLD app cached,
+// the remote already ran that payload, the gate (`installedVERSION === version`)
+// called it installed — and a NEW window talked to an OLD agent that answered an
+// idle .clc with "project is open in another window", a sentence 0.2.1 removed.
+// Keying the cache by the app's own build makes an app update start from a fresh
+// catalogue instead of inheriting the previous release's idea of "latest"; an
+// unnamed build ("") keeps one cache of its own rather than sharing.
 function indexCachePath(indexUrl) {
   const stamp = crypto.createHash("sha256").update(indexUrl).digest("hex").slice(0, 12);
-  return path.join(cacheDir(), `pylibs-index-${stamp}.json`);
+  const app = crypto.createHash("sha256").update(appBuild()).digest("hex").slice(0, 8);
+  return path.join(cacheDir(), `pylibs-index-${stamp}-${app}.json`);
 }
 
 function readCachedIndex(indexUrl) {
   try {
     const parsed = JSON.parse(fs.readFileSync(indexCachePath(indexUrl), "utf-8"));
-    // the URL is stored inside: a cache written for another release is not ours
-    return parsed && parsed.url === indexUrl && parsed.index ? parsed.index : null;
+    // the URL and the app build are stored inside: a cache written for another
+    // release, or by another app, is not ours
+    const app = appBuild();
+    return parsed && parsed.url === indexUrl && parsed.app === app && parsed.index ? parsed.index : null;
   } catch (e) {
     return null;
   }
@@ -178,7 +215,7 @@ function writeCachedIndex(indexUrl, index) {
   try {
     const out = indexCachePath(indexUrl);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out + ".tmp", JSON.stringify({ url: indexUrl, index }));
+    fs.writeFileSync(out + ".tmp", JSON.stringify({ url: indexUrl, app: appBuild(), index }));
     fs.renameSync(out + ".tmp", out);
   } catch (e) {
     /* an index we cannot cache is not a failed connect */

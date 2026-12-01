@@ -269,6 +269,10 @@ function makePane(opts) {
     /cp ui\/version\.js "\$UI_ASSETS\/"/.test(syncSh),
     "sync-android-host.sh copies the stamp into assets/ui, so a tree built by hand still ships one"
   );
+  check(
+    /cp ui\/version\.js "\$NODEJS_PROJECT\/ui\/"/.test(syncSh),
+    "…and beside the host (nodejs-project/ui), whose artifact provider keys its cached release index by this app's own build"
+  );
 
   const stampLine = buildSh.match(/printf[^\n]*window\.CLUTCH_VERSION = "%s";[\s\S]{0,200}?android\/app\/src\/main\/assets\/ui\/version\.js/);
   check(Boolean(stampLine), "build-android-apk.sh rewrites assets/ui/version.js itself, with a printf of its own version");
@@ -282,6 +286,9 @@ function makePane(opts) {
   const gradleAt = buildSh.indexOf(":app:assembleDebug");
   check(syncAt > 0 && stampAt > syncAt, "the stamp comes AFTER the sync, which would otherwise copy the source tree's number over it");
   check(stampAt < gradleAt, "and BEFORE gradle, which packs the assets: a stamp written afterwards would not be in the APK at all");
+  const hostStampAt = buildSh.indexOf("android/app/src/main/assets/nodejs-project/ui/version.js");
+  check(hostStampAt > stampAt && hostStampAt < gradleAt,
+    "the HOST's copy is re-stamped too (after the sync overwrote it, before gradle packs it): if it kept the tree's number, every APK would cache its release index under the same key");
   check(
     /-PAPP_VERSION="\$VERSION"/.test(buildSh),
     "and it is the same $VERSION gradle puts on the APK's versionName — one number in the artifact and on screen, or a report that cannot be trusted"
@@ -315,6 +322,88 @@ function makePane(opts) {
   );
   for (const token of ["--fs-lg", "--fs-sm", "--fs-xs", "--font-mono", "--s2", "--s4"]) {
     check(css.includes(token + ":") || css.includes(token + " :"), "the sheet still declares " + token + ", which the pane's rules read");
+  }
+}
+
+// ---- 7. the payload a build ships may not be older than the build ----
+//
+// versionName is what a reporter says; the agent's behaviour is what the phone
+// DOWNLOADED from the stamp. The stamp is per-build machine state
+// (android/.gitignore), so a local build could inherit the URL a previous one left
+// there — and it sat at v0.1.55 through 0.2.x, so every locally built APK paired
+// a new window with an old server: a phone opening an IDLE .clc was answered
+// "project is open in another window", a sentence 0.2.1 removed.
+// scripts/check-pylibs-stamp.sh is the rule that keeps those two numbers from
+// parting again; this section drives it.
+{
+  const { spawnSync } = require("child_process");
+  const STAMP_URL = "https://github.com/o/r/releases/download/v";
+  const TAIL = "/pylibs-index.json";
+  const runCheck = (url, version, env) =>
+    spawnSync("bash", [path.join(ROOT, "scripts", "check-pylibs-stamp.sh"), url, version], {
+      cwd: ROOT,
+      encoding: "utf8",
+      env: Object.assign({}, process.env, env || {}),
+    });
+
+  if (process.platform === "win32") {
+    check(true, "the stamp rule is a shell script: nothing to drive on Windows");
+  } else {
+    check(/check-pylibs-stamp\.sh "\$INDEX_URL" "\$VERSION"/.test(buildSh),
+      "build-android-apk.sh asks the rule before it builds");
+    const guardAt = buildSh.indexOf("scripts/check-pylibs-stamp.sh");
+    const javaAt = buildSh.indexOf("command -v java");
+    check(guardAt > 0 && javaAt > guardAt,
+      "…before the JDK check, so the refusal is testable (and reaches a user) without a build machine");
+
+    const old = runCheck(STAMP_URL + "0.1.55" + TAIL, "0.2.3");
+    check(old.status === 2, "an APK at 0.2.3 stamped with the v0.1.55 payload is refused (exit " + old.status + ")");
+    check(/OLDER than the app being built/.test(old.stderr) && /v0\.1\.55/.test(old.stderr) && /0\.2\.3/.test(old.stderr),
+      "and the refusal names both numbers, not just the url");
+    check(/keeps it|behaviour of a v0\.1\.55 server/.test(old.stderr),
+      "it says the CONSEQUENCE (a machine keeps the old payload), which is the part a reader cannot see");
+
+    // the case that actually shipped: a debug build's versionName is a run id,
+    // so the rule must compare against the tree's own VERSION instead of passing
+    const debugOld = runCheck(STAMP_URL + "0.1.55" + TAIL, "debug-12-abc1234");
+    check(debugOld.status === 2, "a debug build (versionName a run id) is refused too, against the tree's VERSION");
+
+    for (const [url, version, label] of [
+      ["https://github.com/o/r/releases/latest/download/pylibs-index.json", "0.2.3", "latest — what an untagged build should carry"],
+      [STAMP_URL + VERSION + TAIL, VERSION, "the tree's own release (a tag build)"],
+      [STAMP_URL + VERSION + TAIL, "debug-12-abc1234", "the tree's own release, stamped into a debug build"],
+      ["http://192.168.1.5:8000/pylibs-index.json", "0.2.3", "a LAN index (android/README.md §2B)"],
+    ]) {
+      check(runCheck(url, version).status === 0, "passes: " + label);
+    }
+    const skip = runCheck(STAMP_URL + "0.1.55" + TAIL, "0.2.3", { SKIP_PYLIBS_STAMP_CHECK: "1" });
+    check(skip.status === 0 && /SKIPPED/.test(skip.stderr),
+      "SKIP_PYLIBS_STAMP_CHECK=1 still builds (testing an old payload is a decision, said out loud)");
+
+    // The stamp file is per-build machine state (android/.gitignore:19), so a
+    // clean checkout has none and a tagged build legitimately writes a tag. What
+    // must hold either way is the ORDER: the stamp is written before the sync
+    // copies it into the phone tree, so an APK can never carry the URL a previous
+    // local build left behind (v0.1.55 rode into 0.2.x APKs exactly that way).
+    const writeAt = buildSh.indexOf("> android/host/pylibs-index-url.txt");
+    const syncAt = buildSh.indexOf("bash scripts/sync-android-host.sh");
+    check(writeAt > 0, "build-android-apk.sh writes the stamp itself (the file is gitignored, never committed)");
+    check(syncAt > writeAt,
+      "…before sync-android-host.sh copies it into assets, so a leftover URL cannot ride into a new APK");
+
+    // and the tree's own copy, when this machine has one, satisfies the rule
+    const stampPath = path.join(ROOT, "android", "host", "pylibs-index-url.txt");
+    if (fs.existsSync(stampPath)) {
+      const stamp = read(ROOT, "android", "host", "pylibs-index-url.txt").trim();
+      const committed = spawnSync("bash", [path.join(ROOT, "scripts", "check-pylibs-stamp.sh"), stamp, VERSION], {
+        cwd: ROOT,
+        encoding: "utf8",
+      });
+      check(committed.status === 0,
+        "the stamp on this machine is not older than this tree (" + stamp + ") — the trap this rule exists for");
+    } else {
+      check(true, "no stamp on this machine: nothing to check (the build writes it)");
+    }
   }
 }
 

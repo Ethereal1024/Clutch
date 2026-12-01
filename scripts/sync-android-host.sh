@@ -58,6 +58,11 @@ for f in $UI_NODE; do cp "ui/$f" "$NODEJS_PROJECT/ui/"; done
 # directory: ui/prompts/ is the only copy of the loop's words now — agent/prompts/
 # keeps the machine's own text (its error answers and the tool prose)
 cp -r ui/prompts "$NODEJS_PROJECT/ui/"
+# the build stamp the host reads for ITS OWN identity (artifact-provider-android
+# keys the cached release index by it, so an app update cannot keep honouring the
+# previous release's idea of "latest"). Not in UI_NODE: the page's copy lives in
+# assets/ui, and this one is read by __dirname, not by a require().
+cp ui/version.js "$NODEJS_PROJECT/ui/"
 (cd "$NODEJS_PROJECT" && npm install --omit=dev --no-audit --no-fund)
 
 # 2. assets/ui = exactly what ui/index.html pulls (styles/scripts/vendor)

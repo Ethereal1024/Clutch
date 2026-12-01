@@ -23,6 +23,12 @@ const { fileHash } = require("../ui/server-bundle"); // the desktop gate, for pa
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 const CACHE = path.join(HOME, ".clutch", "bundles");
 
+// This APP's build, pinned before the first provider exists: every cache entry
+// the provider writes is keyed by it, and section 8b changes it to prove an app
+// update stops honouring the previous release's catalogue. On a real phone the
+// value comes from the stamped ui/version.js beside the host.
+process.env.CLUTCH_APP_VERSION = "0.2.3";
+
 function serveArtifacts(tars) {
   // tars: Map<filename, Buffer>; the index is generated from it. Serialized
   // per request so the test can tamper with entries between calls.
@@ -301,6 +307,35 @@ async function main() {
       }).ensurePyLibsTar({ os: "linux", arch: "x86_64", libc: "glibc" }),
     /offline/,
     "a cached index for another release URL is not reused"
+  );
+
+  // ...nor one cached by a DIFFERENT BUILD OF THIS APP. An untagged build is
+  // stamped "latest", which moves: a phone updated 0.2.0 -> 0.2.3 while the
+  // release host was unreachable kept honouring the catalogue the OLD app had
+  // cached, the remote already ran that payload, the gate (`installedVERSION ===
+  // version`) called it installed — and a new window talked to an old agent,
+  // which answered an idle .clc with "project is open in another window", a
+  // sentence 0.2.1 removed. Keying the cache by the app's own build makes an
+  // update start from a fresh catalogue instead of inheriting that idea.
+  const appBefore = process.env.CLUTCH_APP_VERSION;
+  process.env.CLUTCH_APP_VERSION = "0.2.4";
+  await assert.rejects(
+    () =>
+      createAndroidArtifactProvider({
+        indexUrl: srv.url,
+        fetchIndex: () => Promise.reject(new Error("offline")),
+      }).ensurePyLibsTar({ os: "linux", arch: "x86_64", libc: "glibc" }),
+    /offline/,
+    "a cached index written by the PREVIOUS app build is not honoured by this one"
+  );
+  process.env.CLUTCH_APP_VERSION = appBefore;
+  assert.strictEqual(
+    await createAndroidArtifactProvider({
+      indexUrl: srv.url,
+      fetchIndex: () => Promise.reject(new Error("offline")),
+    }).resolvePyLibsVersion({ os: "linux", arch: "x86_64", libc: "glibc" }),
+    goodHash16,
+    "…while the build that wrote it still does (the cache is per app build, not global)"
   );
 
   // 9. a stalled transfer is capped: without a socket timeout a hung fetch
