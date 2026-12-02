@@ -531,15 +531,11 @@ export async function releaseTab(tab: Tab): Promise<void> {
 // Point the ACTIVE projection at a tab's session without opening a stream: the
 // caller's open connects at the right moment, with the right project and
 // watermark. (switchBackend is for a session that MOVED under a page already
-// showing it.) The window's sessionStorage key is the active tab's base.
+// showing it.) The base on screen (state.apiBase) IS the active tab's session;
+// there is no stored copy of it (backend-lifecycle.ts switchBackend says why).
 export function adoptBase(base: string | null) {
   const clean = base ? String(base).replace(/\/+$/, "") : "";
   state.apiBase = clean || null;
-  try {
-    if (clean) sessionStorage.setItem("clutch_api_url", clean);
-  } catch (e) {
-    /* the page may forbid storage; the in-memory base is what matters */
-  }
   document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: state.apiBase }));
 }
 

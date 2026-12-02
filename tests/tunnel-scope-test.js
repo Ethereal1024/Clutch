@@ -178,12 +178,16 @@ check(!/\.disconnect\(\)/.test(FLOW.replace(drop, "")),
 check(/import \{[^}]*refreshHopMirror[^}]*\} from "\.\/slots"/.test(FLOW),
   "the list it re-reads is the mirror slots.ts answers hopUpFor from — one record, not a second opinion");
 
-// ---- 4. the session URL is remembered per window ----
-check(/sessionStorage\.setItem\("clutch_api_url"/.test(APP) &&
-  /sessionStorage\.removeItem\("clutch_api_url"\)/.test(APP) &&
-  /sessionStorage\.getItem\("clutch_api_url"\)/.test(APP) &&
-  !/localStorage\.(get|set|remove)Item\("clutch_api_url"\)/.test(APP),
-  "every reader and writer of this window's session URL uses sessionStorage: one window's base is never the next window's remembered value");
+// ---- 4. the session URL is held in ONE place ----
+// A window's base is `state.apiBase` (and, per tab, `tab.base` in slots.ts). There
+// is no stored copy of it: the page used to keep one in sessionStorage "for a
+// reload", but a reload re-asks the host (app.ts resolveApiBase), and a copy that
+// can be stale is exactly what a reader must not be handed — the picker's
+// reconcile compared against it instead of against the base it was browsing
+// (backend-reconcile-test.js section 2b). No storage key of that name is written,
+// read or cleared, in either store.
+check(!/clutch_api_url/.test(APP),
+  "this window's session URL is not kept in storage at all: the base on screen is the record, so there is no copy to go stale");
 
 // ---- 5. driven: the host's verdict, and what each window does with it ----
 function fakeWin(id) {

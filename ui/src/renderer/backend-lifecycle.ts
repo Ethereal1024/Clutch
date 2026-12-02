@@ -42,11 +42,14 @@ export function switchBackend(url) {
   // cannot slip the badge from running to idle without a word.
   if (busy && clean !== state.apiBase) state.sseRunAtRisk = true;
   state.apiBase = clean;
-  // sessionStorage, not localStorage: an API URL names THIS window's session, and
-  // localStorage is shared by every window in the process (one Electron instance,
-  // one profile) — a global key here made one window's base the next window's
-  // remembered value. It survives a reload with the page, which is all it is for.
-  sessionStorage.setItem("clutch_api_url", state.apiBase);
+  // The base is held ONCE: `state.apiBase` is the session this window is on, and
+  // `tab.base` (slots.ts) is a background tab's own. There is deliberately no
+  // storage copy beside them. The page used to keep one in sessionStorage "so it
+  // survives a reload" — but nothing that reads it can be right: a page that
+  // forbids storage, a value another code path wrote, a key shared by the active
+  // tab while the reader asks about a background one. A reload re-asks the host
+  // (app.ts resolveApiBase), and the host is the only thing that knows which
+  // session this window has.
   // notify status-bar.ts
   document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: state.apiBase }));
   // The base moved; the LOG did not. This heals the stream onto the new session —
@@ -147,6 +150,28 @@ export async function refreshBrowsedMachine(slot = activeSlotId()) {
   noteBrowsedOn(base, machine);
 }
 
+// What THIS window already holds for a slot — the question "is there anything to
+// adopt?" is about a session, and the holders are the page's own two: the base on
+// screen (state.apiBase, which every switch and adopt moves) and a background
+// tab's (slots.ts tab.base, kept per tab). A named slot that is not the visible
+// tab is answered by ITS tab; the window's own "" slot, and any slot with no tab,
+// by the base on screen.
+//
+// Nothing here is read from storage. A remembered string is a copy, and a copy is
+// precisely what cannot answer "am I already there": the reconcile compared the
+// host's answer against the last value somebody had written into sessionStorage,
+// so it skipped a base this window did not hold (a reload, a storage-less page)
+// and adopted one it already had.
+function heldBase(slot = "") {
+  const clean = (v) => (v ? String(v).replace(/\/+$/, "") : "");
+  const id = slot || "";
+  if (id && id !== state.activeTabId) {
+    const tab = tabForSlot(id);
+    return clean(tab && tab.base);
+  }
+  return clean(state.apiBase);
+}
+
 // reconcile the stored URL with the tunnel's real state; a live tunnel is
 // authoritative, and a dead-tunnel leftover falls back to the local backend only
 // for a slot whose own claim is not remote — the flag alone says where this window
@@ -166,12 +191,12 @@ export async function reconciledBackendUrl(slot = "") {
   // guard only refuses the claim (fs-browser.ts reaches here without a boot too).
   if (connLostExitPending()) return null;
   const s = await window.clutchTunnel.status();
-  const override = sessionStorage.getItem("clutch_api_url");
+  const held = heldBase(slot);
   const flag = localStorage.getItem("clutch_ssh_connected");
   if (s.active) {
     // live tunnel: the main process owns this window's session URL — ask it
     const target = await hostSessionUrl(slot);
-    if (target && override !== target) {
+    if (target && held !== target) {
       // The standing intent is written only for a claim that really is the
       // tunnel's: a slot that fell back to a session on THIS machine is working
       // here, and marking it SSH-connected is how the picker came to offer a host
@@ -197,7 +222,7 @@ export async function reconciledBackendUrl(slot = "") {
     // the session to browse and the intent is still true — keep the flag.
     if (await claimedByTunnel(slot)) {
       const target = await hostSessionUrl(slot);
-      return target && override !== target ? target : null;
+      return target && held !== target ? target : null;
     }
     if (IS_ANDROID) {
       // device report #2: "fall back to the local backend" is not a fallback on
@@ -235,7 +260,6 @@ export function dropStaleBackend() {
   // serves it.
   if (busy && eventsEl) eventsEl.dispatchEvent(new CustomEvent("clutch:turn-interrupted"));
   state.apiBase = null;
-  sessionStorage.removeItem("clutch_api_url");
   // The dead socket ends here and the SCOPE stays: no base is not "no log". The
   // session URL the host announces next (switchBackend -> reconnectSSE) brings the
   // same read back, which is exactly what a tunnel redial has to do.

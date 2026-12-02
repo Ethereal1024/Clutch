@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 72b84bf6d053a7b430f793e21cc7caf770eb4c924df43ca9caa6780b00f7f2ec
+// sources sha256: a9edcb44e4a5fcf4ec1613e87cfaf829a64545aab9bfb2f768cc3d7ac0d8025a
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -1185,10 +1185,6 @@
   function adoptBase(base) {
     const clean = base ? String(base).replace(/\/+$/, "") : "";
     state.apiBase = clean || null;
-    try {
-      if (clean) sessionStorage.setItem("clutch_api_url", clean);
-    } catch (e) {
-    }
     document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: state.apiBase }));
   }
   var mementos = /* @__PURE__ */ new Map();
@@ -4365,10 +4361,6 @@
     currentProject = "";
     enterWorkspace("");
     state.apiBase = null;
-    try {
-      sessionStorage.removeItem("clutch_api_url");
-    } catch (e) {
-    }
     closeSSE();
     apply(paneWelcome());
     setReadOnly(false);
@@ -6735,7 +6727,6 @@
     }
     if (busy && clean !== state.apiBase) state.sseRunAtRisk = true;
     state.apiBase = clean;
-    sessionStorage.setItem("clutch_api_url", state.apiBase);
     document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: state.apiBase }));
     reconnectSSE();
     return true;
@@ -6792,15 +6783,24 @@
     }
     noteBrowsedOn(base, machine);
   }
+  function heldBase(slot = "") {
+    const clean = (v) => v ? String(v).replace(/\/+$/, "") : "";
+    const id = slot || "";
+    if (id && id !== state.activeTabId) {
+      const tab = tabForSlot(id);
+      return clean(tab && tab.base);
+    }
+    return clean(state.apiBase);
+  }
   async function reconciledBackendUrl(slot = "") {
     if (!window.clutchTunnel) return null;
     if (connLostExitPending()) return null;
     const s = await window.clutchTunnel.status();
-    const override = sessionStorage.getItem("clutch_api_url");
+    const held = heldBase(slot);
     const flag = localStorage.getItem("clutch_ssh_connected");
     if (s.active) {
       const target = await hostSessionUrl(slot);
-      if (target && override !== target) {
+      if (target && held !== target) {
         if (await claimedByTunnel(slot)) localStorage.setItem("clutch_ssh_connected", "1");
         return target;
       }
@@ -6809,7 +6809,7 @@
     if (flag) {
       if (await claimedByTunnel(slot)) {
         const target = await hostSessionUrl(slot);
-        return target && override !== target ? target : null;
+        return target && held !== target ? target : null;
       }
       if (IS_ANDROID) {
         return null;
@@ -6824,7 +6824,6 @@
     if (busy) state.sseRunAtRisk = true;
     if (busy && eventsEl) eventsEl.dispatchEvent(new CustomEvent("clutch:turn-interrupted"));
     state.apiBase = null;
-    sessionStorage.removeItem("clutch_api_url");
     reconnectSSE();
   }
   if (window.clutchTunnel) {

@@ -88,8 +88,8 @@ check(global.switchBackend("http://127.0.0.1:8890") === false,
   "the supervisor's lifecycle port is refused as a base");
 check(global.state.apiBase === "http://127.0.0.1:31001",
   "a refused URL leaves the live session base untouched");
-check(session.get("clutch_api_url") !== "http://127.0.0.1:8890",
-  "and it is not persisted as this window's backend");
+check(!session.has("clutch_api_url") && !store.has("clutch_api_url"),
+  "and nothing was written down for it anywhere: the base on screen is the record");
 check(reconnects === 0, "no stream is opened against the lifecycle port");
 
 check(global.switchBackend("") === false && global.switchBackend(null) === false,
@@ -99,15 +99,13 @@ check(global.switchBackend("http://127.0.0.1:31002/") === true,
   "a real session URL still switches (trailing slash trimmed)");
 check(global.state.apiBase === "http://127.0.0.1:31002" && reconnects === 1,
   "the live stream is re-scoped to it");
-check(session.get("clutch_api_url") === "http://127.0.0.1:31002" && store.get("clutch_api_url") === undefined,
-  "and the URL is remembered for THIS window's page life, never in the shared storage");
+check(!session.has("clutch_api_url") && !store.has("clutch_api_url"),
+  "and the base is held in exactly one place — the base on screen — with no stored copy of it to go stale");
 
 // dropStaleBackend: the dead forwarded port stops being talked to
-session.set("clutch_api_url", "http://127.0.0.1:31002");
-store.set("clutch_api_url", "http://127.0.0.1:31002"); // a stale global leftover: not this window's
+store.set("clutch_api_url", "http://127.0.0.1:31002"); // a leftover an older build wrote
 global.dropStaleBackend();
 check(global.state.apiBase === null, "a dropped remote leaves no base behind");
-check(session.get("clutch_api_url") === undefined, "the stale URL is forgotten");
 check(store.get("clutch_api_url") === "http://127.0.0.1:31002",
   "and the shared storage is not this window's to write: another window's value is left alone");
 check(reconnects === 2, "the dead stream is closed (connect bails on a null base)");

@@ -465,9 +465,9 @@ function page({ held = [], heldError = null, listError = null, target = LOCAL, e
         delete store[k];
       },
     },
-    // the session URL names THIS window's session, so every reader of it uses
-    // sessionStorage (js/backend-lifecycle.js): the panel's ✓ is about the window
-    // the panel is drawn in, not about the machine the profile remembers (⑤)
+    // the session URL is not in storage at all any more (the base on screen is the
+    // record), so this page cannot read a second window's session: the harness keeps
+    // the stub to prove the panel asks storage for nothing
     sessionStorage: { getItem: (k) => (k in session ? session[k] : null), setItem() {}, removeItem() {} },
     askConfirm: async (opts) => { world.confirms.push(opts); return world.answer; },
     // WHICH tab is open (ui/src/renderer/slots.ts activeSlotId): the pane names it
@@ -714,7 +714,7 @@ const CODE = mod ? rendererScript("components-panel") : "";
   // describing the window it lived in instead of where the bytes go.
   {
     const remote = { clutch_ssh_host: "10.0.0.5", clutch_ssh_user: "ubuntu", clutch_ssh_port: "22" };
-    const p = page({ store: { ...remote, clutch_ssh_connected: "1" }, session: { clutch_api_url: "http://127.0.0.1:7788" }, target: REMOTE });
+    const p = page({ store: { ...remote, clutch_ssh_connected: "1" }, target: REMOTE });
     await p.open();
     check(p.el("plug-target") === undefined && p.el("plug-base") === undefined, "the header has no target element to fill in");
     check(!/10\.0\.0\.5|ubuntu@|this machine|Local \(/.test(p.text()), "and nothing in the pane names a machine or an ssh address");

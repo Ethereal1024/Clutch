@@ -32,13 +32,26 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource } = require("./harness.js");
+const { check, summary, slicer, uiSource, runnableSnippet } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const APP = uiSource(); // the renderer, every module in page load order
 const HTML = fs.readFileSync(path.join(ROOT, "ui", "index.html"), "utf8");
 const CONN_LOST = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "conn-lost.ts"), "utf8");
 const { fnBody } = slicer(APP);
+// slots.ts is imported by the page, not a step of its load order (uiModules lists
+// the side-effect chain), so the tab holder the reconcile reads is taken from the
+// tree directly
+const SLOTS = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "slots.ts"), "utf8");
+const { fnBody: slotFn } = slicer(SLOTS);
+// The reconcile asks the HOLDERS what this window already has — the base on
+// screen and a background tab's own (backend-lifecycle.ts heldBase) — so each
+// scope that drives it needs both, and the ask downstream of them.
+const loadReconcile = () => {
+  (0, eval)(fnBody("heldBase"));
+  (0, eval)(runnableSnippet(slotFn("tabForSlot")));
+  (0, eval)(fnBody("reconciledBackendUrl"));
+};
 const { fnBody: connFn } = slicer(CONN_LOST);
 
 // ---- 1. the dialog has no accidental exit ----
@@ -155,6 +168,11 @@ global.sessionStorage = {
 // app.js's own sentinel (the supervisor's lifecycle port — never a session base):
 // the one ask is driven here, so the constant it refuses has to exist
 global.SUPERVISOR_BASE = "http://127.0.0.1:8890";
+// the page's state leaf (ui/src/renderer/state.ts): the base on screen is the ONLY
+// record of this window's session, so a reconcile compares against it
+// (backend-lifecycle.ts heldBase) and needs it to exist — null here is a window
+// with no session, which is what the reload in this runner comes back to
+global.state = { apiBase: null, activeTabId: null, tabs: [] };
 
 let clock = 1000000;
 Date.now = () => clock;
@@ -746,7 +764,7 @@ async function main() {
 
   // the page that comes back: boot asks reconciledBackendUrl (js/boot.js), and with
   // the tunnel down and the intent gone there is nothing for it to dial
-  (0, eval)(fnBody("reconciledBackendUrl"));
+  loadReconcile();
   check(!store.has("clutch_ssh_connected"),
   "the standing intent — the one thing that would re-dial the remote — is gone by the time the page reloads");
   check((await reconciledBackendUrl()) === null,
@@ -886,7 +904,7 @@ async function main() {
   // of the teardown a reload can beat
   (0, eval)(fnBody("hostSessionUrl"));
   (0, eval)(fnBody("resolveApiBase"));
-  (0, eval)(fnBody("reconciledBackendUrl"));
+  loadReconcile();
   let asks = 0;
   // the SAME object the release verb lives on: a boot that asks the host for a
   // session must not lose the teardown's own door (one stub, two facts)

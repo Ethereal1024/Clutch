@@ -55,7 +55,7 @@ async function main() {
     setItem: (k, v) => session.set(k, String(v)),
     removeItem: (k) => session.delete(k),
   };
-  global.state = { apiBase: null };
+  global.state = { apiBase: null, activeTabId: null, tabs: [] };
   global.SUPERVISOR_BASE = "http://127.0.0.1:8890";
   global.IS_ANDROID = false;
 
@@ -91,6 +91,8 @@ async function main() {
 
   (0, eval)(fnBody("hostSessionUrl"));
   (0, eval)(fnBody("claimedByTunnel"));
+  (0, eval)(fnBody("heldBase"));
+  (0, eval)(runnableSnippet(fnBody("tabForSlot")));
   (0, eval)(fnBody("reconciledBackendUrl"));
 
   const reset = () => {
@@ -100,6 +102,10 @@ async function main() {
     switches = 0;
     note = false;
     claim = { claimed: true, remote: true, url: "http://127.0.0.1:40555", target: null };
+    // the two holders a reconcile may compare against: the base on screen, and a
+    // background tab's own (backend-lifecycle.ts heldBase). Storage is NOT one.
+    global.state.apiBase = null;
+    global.state.tabs = [];
     global.window.clutchApi.slotStatus = async (slotId) => {
       asks.push("status:" + (slotId === undefined ? "<undefined>" : String(slotId)));
       return { claimed: claim.claimed, remote: claim.remote, url: claim.url, target: claim.target };
@@ -124,7 +130,7 @@ async function main() {
 
   // ---- 2) a reconcile asks that same slot, and adopts only what it is handed ----
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999"); // this window is somewhere else
+  global.state.apiBase = "http://127.0.0.1:39999"; // this window is on another session
   const target = await reconciledBackendUrl("tab-7");
   check(target === "http://127.0.0.1:40555",
     `the reconcile hands back the host's answer for that slot (got ${JSON.stringify(target)})`);
@@ -133,15 +139,40 @@ async function main() {
   check(asks.every((a) => !a.endsWith("<undefined>")),
     "nothing in it is asked without a slot: an unnamed ask is the window's default session, which is the one that gets claimed");
 
+  // ---- 2b) "is there anything to adopt?" is answered by the HOLDER ----
+  // The comparison that decides this used to be against the last value written
+  // into sessionStorage. A remembered string is a copy, and a copy gives the
+  // wrong answer in both directions: it skips a base the window does not hold
+  // (a reload, a page that forbids storage) and adopts one it already has. The
+  // holders are state.apiBase and the tab's own base; storage is never asked.
+  reset();
+  global.state.tabs = [{ id: "tab-7", base: "http://127.0.0.1:40555" }];
+  session.set("clutch_api_url", "http://127.0.0.1:39999"); // a stale copy, naming another base
+  check((await reconciledBackendUrl("tab-7")) === null,
+    "a tab already on the host's answer is not moved — and its own base is what says so, not the copy");
+
+  reset();
+  global.state.tabs = [{ id: "tab-7", base: "http://127.0.0.1:39999" }];
+  session.set("clutch_api_url", "http://127.0.0.1:40555"); // the copy names the answer
+  check((await reconciledBackendUrl("tab-7")) === "http://127.0.0.1:40555",
+    "and a base the copy already named is still adopted: a stored string is not the window being there");
+
+  reset();
+  global.state.activeTabId = "tab-7";
+  global.state.apiBase = "http://127.0.0.1:40555"; // the ACTIVE tab: the base on screen is its own
+  check((await reconciledBackendUrl("tab-7")) === null,
+    "the visible tab is answered by the base on screen (state.apiBase), which every switch moves");
+  global.state.activeTabId = null;
+
   // ---- 3) the standing intent is written only for a claim that IS the tunnel's ----
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   await reconciledBackendUrl("tab-7");
   check(store.get("clutch_ssh_connected") === "1",
     "a claim the host says is the tunnel's is the connection the picker may show");
 
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   claim.remote = false; // the fallback: a session on THIS machine, tunnel still up
   const local = await reconciledBackendUrl("tab-7");
   check(local === "http://127.0.0.1:40555",
@@ -153,7 +184,7 @@ async function main() {
     "and a local claim is not treated as a stale remote either: this branch neither dials nor falls back");
 
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   claim.claimed = false; // nothing claimed for that slot
   await reconciledBackendUrl("tab-7");
   check(!store.has("clutch_ssh_connected"),
@@ -161,14 +192,14 @@ async function main() {
 
   // ---- 4) a host that cannot be asked is not a host to claim ----
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   delete global.window.clutchApi.slotStatus;
   const noStatus = await reconciledBackendUrl("tab-7");
   check(noStatus === "http://127.0.0.1:40555" && !store.has("clutch_ssh_connected"),
     `a build with no slot:status still gets its base, and writes no intent it cannot check (got ${JSON.stringify(noStatus)})`);
 
   reset();
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   global.window.clutchApi.slotStatus = async () => {
     throw new Error("ipc went away");
   };
@@ -228,7 +259,7 @@ async function main() {
     target: { host: "region-46.seetacloud.com", user: "root", port: 31943 },
   };
   store.set("clutch_ssh_connected", "1"); // ...but the standing intent still names a host
-  session.set("clutch_api_url", "http://127.0.0.1:39999");
+  global.state.apiBase = "http://127.0.0.1:39999";
   const kept = await reconciledBackendUrl("tab-7");
   check(kept === "http://127.0.0.1:40555",
     `the reconcile hands back the TAB's own live remote session instead of claiming another (got ${JSON.stringify(kept)})`);
@@ -242,7 +273,7 @@ async function main() {
   reset();
   tunnel = { active: false, url: "" };
   store.set("clutch_ssh_connected", "1");
-  session.set("clutch_api_url", "http://127.0.0.1:40555");
+  global.state.tabs = [{ id: "tab-7", base: "http://127.0.0.1:40555" }]; // the tab already holds it
   check((await reconciledBackendUrl("tab-7")) === null && switches === 0,
     "a slot whose live claim is already the base is not moved at all");
 

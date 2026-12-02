@@ -286,12 +286,10 @@ async function main() {
     store.clear();
     session.clear();
     if (hosts) store.set("clutch_ssh_connections", JSON.stringify(hosts));
-    for (const [k, v] of Object.entries(extra || {})) {
-      // the session URL is this window's, and it is remembered per window: every
-      // writer of it (js/backend-lifecycle.js, js/conn-lost.js) uses sessionStorage,
-      // so the fixture has to put it where the picker looks for it
-      (k === "clutch_api_url" ? session : store).set(k, v);
-    }
+    // saved hosts and the standing intent are the PAGE's records (localStorage);
+    // the session URL is not a record at all — it is `state.apiBase`, which the
+    // sections that need one set directly (backend-lifecycle.ts switchBackend)
+    for (const [k, v] of Object.entries(extra || {})) store.set(k, v);
     connSelect.opts.length = 0;
     connSelect.value = "";
     connSelect.disabled = false;
@@ -321,7 +319,6 @@ async function main() {
     clutch_ssh_user: "me",
     clutch_ssh_port: "22",
   };
-  const SESSION = { ...INTENT, clutch_api_url: "http://127.0.0.1:31001" };
 
   // ---- 1) an empty list is DISABLED, and carries no placeholder entry ----
   seed(null, {});
@@ -354,7 +351,7 @@ async function main() {
 
   // ---- 3) choosing a host in the list IS the connection ----
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   // ...and the host says the session it is browsing runs on the saved host
   global.browsedOn = { base: "http://127.0.0.1:31001", machine: { host: "new.example.com", user: "me", port: "22" } };
   renderConnSelector();
@@ -390,7 +387,7 @@ async function main() {
   // spends what it leaves (connSwitch) and, when it fails, leaves NOTHING of itself
   // — no intent, no base, no ✓, and the host it left is a choice again.
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   global.browsedOn = { base: "http://127.0.0.1:31001", machine: { host: "new.example.com", user: "me", port: "22" } };
   renderConnSelector();
   check(connOnValue === "ssh:me@new.example.com:22" && connSelect.value === connOnValue,
@@ -425,7 +422,7 @@ async function main() {
   // error stays on the line, with Retry/Cancel under it) — what connSwitch redraws
   // is the store's half, under that verdict
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   renderConnSelector();
   const realRender = renderConnSelector;
   let renders = 0;
@@ -453,7 +450,7 @@ async function main() {
   // that record. So the picker draws the host's word about the session it browses:
   // this machine means no saved host is ticked, and the remembered host is a choice.
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION); // the record still says new.example.com is connected
+  seed(HOSTS, INTENT); // the record still says new.example.com is connected
   global.browsedOn = { base: "http://127.0.0.1:31001", machine: null }; // ...the host says: this machine
   renderConnSelector();
   check(!connSelect.opts.some((o) => o.mark),
@@ -470,7 +467,7 @@ async function main() {
 
   // an answer about ANOTHER session says nothing about what is browsed now
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   global.browsedOn = { base: "http://127.0.0.1:31002", machine: { host: "new.example.com", user: "me", port: "22" } };
   renderConnSelector();
   check(!connSelect.opts.some((o) => o.mark) && connOnValue === "",
@@ -479,7 +476,7 @@ async function main() {
   // a machine the saved list does not hold is still named — by the host's word about
   // the session, never by the record of where this profile last connected
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   global.browsedOn = { base: "http://127.0.0.1:31001", machine: { host: "10.221.31.227", user: "qianli", port: "22" } };
   renderConnSelector();
   const synth = connSelect.opts.find((o) => o.value === "ssh:__connected__");
@@ -492,8 +489,9 @@ async function main() {
   // ---- 3b) a session URL in the SHARED storage is not this window's session ----
   // one profile, several windows: the URL of the session one window is on used to sit
   // in localStorage, so the next window read it as its own and the picker claimed
-  // "Connected: <the other window's URL>" over a session it never had (⑤). The URL is
-  // read from sessionStorage now, so a global copy is inert data here.
+  // "Connected: <the other window's URL>" over a session it never had (⑤). The URL
+  // is not stored anywhere now — the base on screen is the record — so a global copy is
+  // inert data here, and nothing even migrates it into a per-window key.
   global.state.apiBase = "http://127.0.0.1:31001";
   seed(HOSTS, INTENT);
   store.set("clutch_api_url", "http://127.0.0.1:31001"); // what an older build wrote
@@ -505,7 +503,7 @@ async function main() {
   check(connSelect.value === "ssh:me@new.example.com:22",
     `the list still opens on the host it was last on, as a choice and nothing more (got ${JSON.stringify(connSelect.value)})`);
   check(session.get("clutch_api_url") === undefined,
-    "with the shared copy left where it was: nothing here adopts it, either");
+    "with the shared copy left where it was: nothing here adopts it, or copies it to this window");
   global.state.apiBase = null;
 
   // ---- 4) a list with nothing in it offers nothing to choose, and nothing to dial ----
@@ -1145,7 +1143,7 @@ async function main() {
   // still there is not a dial, anywhere else is.
   global.IS_ANDROID = true;
   global.state.apiBase = "http://127.0.0.1:31001";
-  seed(HOSTS, SESSION);
+  seed(HOSTS, INTENT);
   global.browsedOn = { base: "http://127.0.0.1:31001", machine: { host: "new.example.com", user: "me", port: "22" } };
   renderConnSelector();
   check(connOnValue === "ssh:me@new.example.com:22",

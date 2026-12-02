@@ -458,11 +458,6 @@ export function showWelcome() {
   // no tab, no workspace: the tree goes with the project it belonged to
   enterWorkspace("");
   state.apiBase = null;
-  try {
-    sessionStorage.removeItem("clutch_api_url");
-  } catch (e) {
-    /* file:// restrictions: the base is gone either way */
-  }
   // The stream goes with the panels: closing it DROPS THE SCOPE too (sse-stream.ts),
   // so the welcome page holds no log — and nothing that heals a socket on its own
   // can bring a stream back until an open adopts one again.
