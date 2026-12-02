@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 0a5ef3a343b3cd1e49459beb106fb43555c651191612e7ee782b4c86651bfd41
+// source sha256: 1e13edd3e118972d2c646329dcb0192e7fc487736109ae66407bdbe5e9da56fa
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -149,6 +149,71 @@ function createHostCore(deps) {
         windowBackends.set(key, wb);
         log(`[backend] slot ${key} session ${wb.sessionId} release was not confirmed; keeping the claim for the next hop`);
     }
+    // A claim this slot had to walk away from because the machine holding it could
+    // not be asked whether the session is still there.
+    //
+    // Silence is not proof: the session id + port name a process on that machine
+    // that may still be working, so the claim is not retired (retiring it is how a
+    // second session gets started over the first one's project, which the far host
+    // answers with "Already open elsewhere — open it read-only?"). But it may not
+    // stay in the slot's way either: the old answer to this was a refusal, and
+    // nothing could ever lift it — every later claim for the slot, on ANY machine,
+    // was compared against that same row and failed until the app was restarted.
+    // That is the field report ("一次连接失败之后，任何连接都失败，除非退出重进").
+    //
+    // So the row is parked ASIDE instead of in the slot: keyed by the slot AND the
+    // machine it belongs to, out of windowBackends, and therefore invisible to
+    // anything that asks "is a window still working through this hop"
+    // (anyTunnelWindow / claimsOnTunnel / releaseTunnelBackends treat it as nobody's
+    // — which it is: its forward and heartbeat died with the hop). The next claim
+    // for that very machine takes it back (adoptStranded below) and the ordinary
+    // re-bind path answers for it, so its session is still re-opened rather than
+    // re-started.
+    const strandedBackends = new Map(); // `${slotKey}\n${executorId}` -> wb
+    const strandKey = (key, executor) => `${key}\n${executor}`;
+    function strandClaim(key, wb, why) {
+        if (!wb)
+            return;
+        if (typeof wb.detach === "function")
+            wb.detach(); // its local half died with the hop
+        wb.parked = true; // nobody is watching this session any more
+        wb.stranded = true; // ...and it is not this slot's current claim either
+        if (windowBackends.get(key) === wb)
+            windowBackends.delete(key);
+        strandedBackends.set(strandKey(key, wb.executor), wb);
+        log(`[backend] slot ${key} session ${wb.sessionId} on ${wb.executor} cannot be reached (${why}); ` +
+            "kept aside for the next claim on that machine");
+    }
+    // Take a stranded claim back, because the slot is claiming on the machine it
+    // belongs to again. It goes back into windowBackends FIRST: everything below
+    // (the same-endpoint branch, rebindSessionBackend with its supersede guard)
+    // then answers for it exactly as it would for any claim whose hop came back.
+    function adoptStranded(key, executor) {
+        if (!executor)
+            return null;
+        const sk = strandKey(key, executor);
+        const wb = strandedBackends.get(sk);
+        if (!wb)
+            return null;
+        strandedBackends.delete(sk);
+        windowBackends.set(key, wb);
+        log(`[backend] slot ${key} taking back its session ${wb.sessionId} on ${executor}`);
+        return wb;
+    }
+    // Forget a parked-aside claim WITHOUT asking anyone: the machine it belongs to is
+    // unreachable by definition, so there is no supervisor to tell. A released slot
+    // has no session of its own any more — a row parked aside must not become the
+    // next claim's surprise — and a closed window's rows must not outlive the window.
+    // (The far process is the far machine's reaper's business, exactly as for a
+    // `parked` row: nobody is watching it.)
+    function dropStranded(match) {
+        for (const [sk, wb] of [...strandedBackends]) {
+            if (!match(sk, wb))
+                continue;
+            strandedBackends.delete(sk);
+            log(`[backend] slot ${sk.split("\n")[0]} forgets its parked session ${wb.sessionId} on ${wb.executor}`);
+        }
+    }
     // Drop one claim. `opts.leaving` says the APP is quitting (not just this
     // slot): the release then tells the supervisor to stop the session through
     // its SIGTERM ladder, so a `released` final is written. Awaitable so the quit
@@ -156,6 +221,14 @@ function createHostCore(deps) {
     async function releaseSlot(winId, slotId = "", opts = {}) {
         const key = slotKey(winId, slotId);
         const wb = windowBackends.get(key);
+        // The slot's session is over as far as this window is concerned, so a claim it
+        // parked aside (strandClaim) goes with it: no row may sit waiting for a machine
+        // nobody is going back to. `opts.keepStranded` is the one exception — a release
+        // that is a step INSIDE a claim (a move to another endpoint, a beat's
+        // re-establish) is not the slot giving up its sessions, and the parked row is
+        // exactly what that claim is about to take back.
+        if (!opts.keepStranded)
+            dropStranded((sk) => sk.startsWith(key + "\n"));
         if (!wb)
             return;
         windowBackends.delete(key);
@@ -171,6 +244,7 @@ function createHostCore(deps) {
     // every slot the window claimed (window close, window crash). A window's slots
     // are independent sessions; one leaving must not touch another window's.
     async function releaseWindowBackends(winId, opts = {}) {
+        dropStranded((sk, wb) => wb.winId === winId); // a closed window's parked rows go too
         for (const [key, wb] of [...windowBackends]) {
             if (wb.winId !== winId)
                 continue;
@@ -205,7 +279,7 @@ function createHostCore(deps) {
                     // failed means that supervisor stopped answering, and the session went
                     // with it. There is nothing out there to re-bind — release and claim
                     // again, which wakes the supervisor and starts a fresh session.
-                    await releaseSlot(wc.id, slotId);
+                    await releaseSlot(wc.id, slotId, { keepStranded: true });
                     const url = await ensureSlotBackend(wc, slotId);
                     if (!wc.isDestroyed())
                         notifyBase(wc, slotId, url);
@@ -231,7 +305,7 @@ function createHostCore(deps) {
                     log(`[backend] slot ${key} session ${sessionId} not provably gone; keeping the claim for the next hop`);
                     return;
                 }
-                await releaseSlot(wc.id, slotId);
+                await releaseSlot(wc.id, slotId, { keepStranded: true });
                 const url = await ensureSlotBackend(wc, slotId);
                 if (!wc.isDestroyed())
                     notifyBase(wc, slotId, url);
@@ -347,7 +421,16 @@ function createHostCore(deps) {
     //                              answer could not be acted on (no route to the
     //                              supervisor, a forward that would not open, a
     //                              claim that changed hands mid-ask): the claim
-    //                              is kept, detached, for the next hop
+    //                              is kept, detached, for the next hop. `why` says
+    //                              WHICH of those it is, because they are not the
+    //                              same fact: "no-route" and "unreachable" are
+    //                              silence (nothing was answered, so nothing is
+    //                              known), while "no-forward" is a session that
+    //                              PROVED it is alive and an endpoint that cannot
+    //                              carry it — and "superseded" means the row is not
+    //                              this claim's any more. A move to another machine
+    //                              may park a silent claim aside (strandClaim) but
+    //                              never a proven-alive one.
     async function rebindSessionBackend(wc, slotId, ex, existing) {
         if (!existing || !existing.sessionId || !existing.sessionPort) {
             return { verdict: "gone" };
@@ -356,7 +439,7 @@ function createHostCore(deps) {
         // the question can only be asked through a supervisor, and a claim whose
         // endpoint cannot name one is not one this client may replace on a guess
         if (!supBase)
-            return { verdict: "doubt" };
+            return { verdict: "doubt", why: "no-route" };
         if (typeof existing.detach === "function")
             existing.detach(); // the old forward/heartbeat are dead weight
         // the supervisor is the authority on "is the session still there", and the
@@ -364,7 +447,7 @@ function createHostCore(deps) {
         // judges staleness by
         const alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId);
         if (alive == null)
-            return { verdict: "doubt" }; // unreachable is not gone
+            return { verdict: "doubt", why: "unreachable" }; // unreachable is not gone
         if (!alive)
             return { verdict: "gone" };
         let fwd;
@@ -375,7 +458,7 @@ function createHostCore(deps) {
             log(`[backend] session ${existing.sessionId} forward failed: ${(e && e.message) || e}`);
             // the session PROVED itself alive above; a forward that will not open is
             // this endpoint's failing, not the session's — keep the claim and try again
-            return { verdict: "doubt" };
+            return { verdict: "doubt", why: "no-forward" };
         }
         const hb = sessions.startSupervisorHeartbeat(supBase, existing.sessionId, claimOnFail(wc, slotId, ex, existing.sessionId));
         const wb = sessionClaim(wc, slotId, ex, supBase, existing.sessionId, existing.sessionPort, fwd, hb);
@@ -384,7 +467,7 @@ function createHostCore(deps) {
             // what we opened serves nobody, and what changed hands is not replaced
             // behind the new holder's back
             wb.detach();
-            return { verdict: "doubt" };
+            return { verdict: "doubt", why: "superseded" };
         }
         windowBackends.set(slotKey(wc.id, slotId), wb);
         return { verdict: "kept", url: wb.url };
@@ -431,7 +514,7 @@ function createHostCore(deps) {
                 return refuse(key, "the session already running there could not be re-bound over the current tunnel, " +
                     "so a second one was not started");
             }
-            await releaseSlot(wc.id, slotId); // the supervisor said it no longer holds it
+            await releaseSlot(wc.id, slotId, { keepStranded: true }); // the supervisor said it no longer holds it
         }
         if (!ex) {
             // Nothing to claim on: the slot named no machine, no hop is serving, and
@@ -467,21 +550,63 @@ function createHostCore(deps) {
             // THIS machine while a far-side session is not provably gone starts a second
             // window over work the far host still holds ("Already open elsewhere — open
             // it read-only?"), which is the reported read-only offer after a reconnect.
+            //
+            // But a question that cannot be ASKED has no answer, and refusing on it made
+            // the slot's claim permanent: the row was compared against a machine that
+            // was never coming back, so every later claim for this slot — on any other
+            // machine, and on this one — was refused too, until the app was restarted
+            // (the field report). Silence is still not proof, so the session is neither
+            // retired nor left in the slot's way: it is parked aside with its id and
+            // port intact (strandClaim), the claim on the machine the user is asking for
+            // goes ahead, and the next claim on the old machine takes the session back
+            // for the ordinary re-bind (adoptStranded).
+            let parkedAside = false;
             if (existing.remote) {
                 const from = executors.get(existing.executor);
-                const verdict = await rebindSessionBackend(wc, slotId, from, existing);
-                if (verdict.verdict !== "gone") {
-                    log(`[backend] slot ${key} is moving off ${existing.executor} and its session is not provably gone; keeping the claim for the next hop`);
-                    return refuse(key, `the session still running on ${existing.executor} could not be proven gone, ` +
-                        "so a second one was not started");
+                if (existing.stranded || !(from && from.base())) {
+                    // no hop to it, or it is not one of this host's endpoints at all: there
+                    // is nobody to ask, now or later, so a refusal here could never lift
+                    strandClaim(key, existing, from ? "no hop to that machine is serving" : "it is not an endpoint of this host any more");
+                    parkedAside = true;
+                }
+                else {
+                    const verdict = await rebindSessionBackend(wc, slotId, from, existing);
+                    if (verdict.verdict === "doubt" &&
+                        (verdict.why === "no-route" || verdict.why === "unreachable") &&
+                        windowBackends.get(key) === existing) {
+                        // asked and not answered: the hop went away mid-question, or its
+                        // supervisor has stopped speaking. Silence either way — park it aside
+                        // rather than refuse the machine the user is asking for.
+                        strandClaim(key, existing, verdict.why === "no-route"
+                            ? "the hop to that machine went away while it was being asked"
+                            : "its supervisor is not answering any more");
+                        parkedAside = true;
+                    }
+                    else if (verdict.verdict !== "gone") {
+                        log(`[backend] slot ${key} is moving off ${existing.executor} and its session is not provably gone; keeping the claim for the next hop`);
+                        return refuse(key, `the session still running on ${existing.executor} could not be proven gone, ` +
+                            "so a second one was not started");
+                    }
                 }
             }
-            await releaseSlot(wc.id, slotId);
-            const parked = windowBackends.get(key);
-            if (parked && parked.parked) {
-                // the release was not confirmed
-                return refuse(key, "the previous session there could not be released, so it is kept for the next hop");
+            if (!parkedAside) {
+                await releaseSlot(wc.id, slotId, { keepStranded: true });
+                const parked = windowBackends.get(key);
+                if (parked && parked.parked) {
+                    // the release was not confirmed
+                    return refuse(key, "the previous session there could not be released, so it is kept for the next hop");
+                }
             }
+        }
+        // Nothing claims on this endpoint yet — and a session this slot PARKED ASIDE
+        // when this very machine stopped answering is still this slot's session
+        // (strandClaim). Take it back now that the slot is free, and let the ordinary
+        // paths answer for it: the claim re-binds the same session through the live hop
+        // (rebindSessionBackend), releases it when the supervisor says it is gone, or
+        // asks again — never a second session over work that may still be running
+        // there.
+        if (!windowBackends.has(key) && adoptStranded(key, ex.id)) {
+            return await claimSlotBackend(wc, slotId, notify);
         }
         let attempt = await startSessionOn(wc, slotId, ex);
         if (attempt.error) {
@@ -542,6 +667,9 @@ function createHostCore(deps) {
     // because one of them pressed Cancel is how a disconnect in one window used to
     // take the other windows' work down with it.
     async function releaseAllBackends(opts = {}) {
+        // a claim parked aside is nobody's any more (its machine is unreachable — that
+        // is why it was parked): the app is leaving, so the memory of it goes too
+        dropStranded(() => true);
         for (const [key, wb] of [...windowBackends]) {
             windowBackends.delete(key);
             try {
@@ -847,6 +975,10 @@ function createHostCore(deps) {
         slotStatus,
         // how many live claims this host holds (diagnostics and tests)
         backendCount: () => windowBackends.size,
+        // ...and how many sessions are parked aside because their machine stopped
+        // answering (strandClaim): they belong to no slot until that machine is claimed
+        // on again, which is exactly why they are counted separately
+        strandedCount: () => strandedBackends.size,
         supervisorBaseFor,
         settleClaim,
         setSlotTarget,

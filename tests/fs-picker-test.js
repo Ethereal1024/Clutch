@@ -589,13 +589,34 @@ async function main() {
   check(dial.indexOf("upsertConn(") < dial.indexOf("switchBackendResolved("),
     "the host joins the list when the dial lands — before the claim, which is the attempt's next step");
   check(
-    /const claimed = await switchBackendResolved\(\);\s*\n?\s*if \(claimed\) localStorage\.setItem\("clutch_ssh_connected", "1"\);\s*\n?\s*else localStorage\.removeItem\("clutch_ssh_connected"\);/.test(
+    /const (\w+) = await switchBackendResolved\(\);\s*if \(\1\) \{\s*localStorage\.setItem\("clutch_ssh_connected", "1"\);/.test(
       dial
     ),
     "the standing intent is written after the claim resolved, and only when it did"
   );
   check((dial.match(/"clutch_ssh_connected"/g) || []).length === 2,
     "…and nowhere else in the attempt: there is no write of it before the ask");
+  // 7c) A hop is not a session. `res.ok` says the ssh hop came up; whether this
+  // window got a session behind it is the CLAIM's answer, and a claim can come back
+  // with none. That used to be reported as a successful connect — no session, no
+  // error, `return true` — so the picker folded onto a window with no backend and
+  // the user was back at the welcome bar with no verdict and no reason. The next
+  // attempt then did the very same thing (the field report: one failed connection,
+  // and afterwards every connect fails until the app is restarted). The no-session
+  // arm now takes the intent back, asks the host why, and says so.
+  const cleared = dial.indexOf('localStorage.removeItem("clutch_ssh_connected")');
+  const failedEnd = dial.indexOf("} else {");
+  const noClaim = cleared > 0 && failedEnd > cleared ? dial.slice(cleared, failedEnd) : "";
+  check(noClaim !== "",
+    "the claim's no-session arm is in the attempt at all, between the intent and the dial's own refusal");
+  check(/renderConnSelector\(\)\s*;/.test(noClaim) && noClaim.indexOf("renderConnSelector()") < noClaim.indexOf("setFsConnectError("),
+    "the bar is redrawn before the verdict: the redraw writes the bar's line from the base it finds and would replace the reason");
+  check(/= await slotRefusal\(\)/.test(noClaim),
+    "and asks the host which reason it gave instead of guessing one");
+  check(/connection failed: the tunnel is up but no session was started on \$\{host\}/.test(noClaim),
+    "the verdict names what happened: the tunnel came up, the session did not");
+  check(/\breturn false;/.test(noClaim) && !/\breturn true;/.test(noClaim),
+    "and the attempt reports itself as failed, so connSwitch may drop a hop that carries no session");
 
   // ---- 8) the folded bar's door: the welcome state, never the fold alone ----
   // The state functions are driven for real, against the bar's own nodes seeded as

@@ -406,6 +406,23 @@ function sshTargetOf(v) {
   return { user, host, port: port || "22" };
 }
 
+// The host's own words for why a claim on this window's own slot came back with no
+// session (host-core.ts slotRefusals, read back through the bridge's slotStatus —
+// "claimed" is not asked: a claim that is refused may still be held, parked, and
+// its `why` is the answer either way). "" when the shell cannot say: a build with
+// no slotStatus, a claim that never got far enough to refuse. A sentence is shown
+// instead of a guessed cause — "no session" with no reason is what let a failed
+// connect read as a successful one.
+async function slotRefusal() {
+  if (!(window.clutchApi && window.clutchApi.slotStatus)) return "";
+  try {
+    const st = await window.clutchApi.slotStatus("");
+    return st && st.why ? String(st.why) : "";
+  } catch (e) {
+    return "";
+  }
+}
+
 export async function handleSshConnect(host, user, port, statusEl, opts: any = {}) {
   // same door as connConnect, reached from the picker's New-connection popup, the
   // bar's Retry and the outage redial (conn-lost.ts): every one of them is an
@@ -469,10 +486,35 @@ export async function handleSshConnect(host, user, port, statusEl, opts: any = {
       // the tunnel URL is the supervisor control channel; the API base is the
       // per-window session, decided by the main process
       const claimed = await switchBackendResolved();
-      if (claimed) localStorage.setItem("clutch_ssh_connected", "1");
-      else localStorage.removeItem("clutch_ssh_connected");
-      refreshPicker();
-      return true;
+      if (claimed) {
+        localStorage.setItem("clutch_ssh_connected", "1");
+        refreshPicker();
+        return true;
+      }
+      // A HOP is not a SESSION. The shell's `ok` says the ssh hop came up; whether
+      // this window got a session behind it is the claim's answer, and a claim can
+      // come back with none (the far supervisor is not answering yet, the slot's
+      // session could not be re-bound, another machine's session is in the way).
+      // This used to report that as a successful connect: the picker folded, the
+      // listing had nothing to ask, the intent flag was cleared — and the window
+      // sat on the welcome bar with no verdict and no Retry, so the user's next
+      // attempt did the same thing again (the field report: one failed connection,
+      // then every connection fails until the app is restarted). The attempt did
+      // not get there, so it says so, in the host's own words.
+      localStorage.removeItem("clutch_ssh_connected");
+      const why = await slotRefusal();
+      // the store's half FIRST, the verdict LAST: renderConnSelector writes the
+      // bar's line from the base it finds, so a redraw after the sentence would
+      // replace it ("Not connected — no backend") and take the reason with it.
+      // Same order as a failed move in connSwitch below.
+      renderConnSelector();
+      setFsConnectError(
+        `connection failed: the tunnel is up but no session was started on ${host}` +
+          (why ? ` — ${why}` : ""),
+        statusEl,
+        door
+      );
+      return false;
     } else {
       // There is no second route: the session is the far side's own agent
       // server, so a hop that came up but could not bootstrap has no API base

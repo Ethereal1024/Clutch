@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: b605e52f98182608d4a401b531a12cb04b5685e151bbed0c4c3973afd30e0086
+// sources sha256: fda03010981e34073c9a38f1b33127d460fc4a465fa63917626a2b43c9f0398f
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -6352,6 +6352,15 @@
     if (!host) return null;
     return { user, host, port: port || "22" };
   }
+  async function slotRefusal() {
+    if (!(window.clutchApi && window.clutchApi.slotStatus)) return "";
+    try {
+      const st = await window.clutchApi.slotStatus("");
+      return st && st.why ? String(st.why) : "";
+    } catch (e) {
+      return "";
+    }
+  }
   async function handleSshConnect(host, user, port, statusEl, opts = {}) {
     connLostExitClear();
     const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
@@ -6385,10 +6394,20 @@
       if (res.ok) {
         upsertConn(host, user, port);
         const claimed2 = await switchBackendResolved();
-        if (claimed2) localStorage.setItem("clutch_ssh_connected", "1");
-        else localStorage.removeItem("clutch_ssh_connected");
-        refreshPicker();
-        return true;
+        if (claimed2) {
+          localStorage.setItem("clutch_ssh_connected", "1");
+          refreshPicker();
+          return true;
+        }
+        localStorage.removeItem("clutch_ssh_connected");
+        const why = await slotRefusal();
+        renderConnSelector();
+        setFsConnectError(
+          `connection failed: the tunnel is up but no session was started on ${host}` + (why ? ` \u2014 ${why}` : ""),
+          statusEl,
+          door
+        );
+        return false;
       } else {
         setFsConnectError(
           "connection failed: " + (res.error || "could not connect"),

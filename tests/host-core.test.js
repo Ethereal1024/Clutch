@@ -536,12 +536,22 @@ async function main() {
     assert.ok(again, "and the window is handed a live forward again");
   }
 
-  // 19. the local fallback never takes over a parked remote claim: while the
-  //     far session is not provably gone, a local session is the second window
-  //     over its work. "Not running" is state, not advice — wait for the hop
+  // 19. a claim whose machine cannot be ASKED never blocks the slot for good.
+  //
+  //     While the far hop is down nobody can say whether its session is still
+  //     there. Silence is not proof, so the session is NOT retired (retiring it
+  //     starts a second session over the first one's project, which the far host
+  //     reports as "Already open elsewhere — open it read-only?"). But the old
+  //     answer to that silence was a REFUSAL, and nothing could ever lift it: every
+  //     later claim for the slot — on any machine, and on this one — was compared
+  //     against that same row and failed until the app was restarted (the field
+  //     report: 一次连接失败之后，任何连接都失败，除非退出重进). So the row is parked
+  //     ASIDE (strandClaim) and the claim on the machine the window can actually
+  //     reach goes ahead; the far hop returning brings the slot back onto it, and
+  //     it takes its own session back instead of starting another.
   {
     const ts = { active: true, url: FAR_BASE };
-    const { core, sessions, localStarts } = makeCore({ tunnel: ts });
+    const { core, sessions, localStarts, localStops } = makeCore({ tunnel: ts });
     const w = fakeWin(19);
     await core.ensureSlotBackend(w);
     sessions.sessionAlive = null;
@@ -551,9 +561,26 @@ async function main() {
     await tick();
     ts.active = false;
     ts.url = null; // the hop is gone again before any claim ran
-    assert.strictEqual(await core.ensureSlotBackend(w), null, "no local session over an unconfirmed far one");
-    assert.strictEqual(localStarts().length, 0, "the local fallback did not fire");
-    assert.strictEqual(core.backendCount(), 1, "the parked claim still names the far session");
+    assert.ok(await core.ensureSlotBackend(w), "a machine that cannot be asked no longer blocks the slot");
+    assert.strictEqual(localStarts().length, 1, "the honest fallback fires: this machine's session");
+    assert.strictEqual(core.backendCount(), 1, "the slot holds that one claim");
+    assert.strictEqual(core.strandedCount(), 1, "and the far claim is parked aside, not retired");
+    assert.deepStrictEqual(sessions.calls.stopped, [], "nothing was told to stop on a guess");
+
+    // the far hop returns: the slot walks back onto it and takes ITS session back
+    ts.active = true;
+    ts.url = "http://127.0.0.1:9999";
+    sessions.sessionAlive = true;
+    assert.ok(await core.ensureSlotBackend(w), "the returning machine serves the slot again");
+    assert.strictEqual(core.strandedCount(), 0, "the parked claim was taken back");
+    assert.strictEqual(sessions.calls.started.length, 2,
+      "the far session it already had is re-bound, not replaced: only the stopgap was ever started");
+    assert.deepStrictEqual(
+      sessions.calls.heartbeats.map((h) => h.sid),
+      ["s1", "s1"],
+      "and it was asked about through the hop that is up now",
+    );
+    assert.strictEqual(localStops().length, 1, "this machine's stopgap session was released");
   }
 
   // 20. the claiming window is named in ONE place — the supervisor client, with
@@ -898,6 +925,104 @@ async function main() {
     // no supervisor to ask: nothing is invented
     sessions.supervisorReclaimLock = undefined;
     assert.strictEqual((await core.settleClaim(w.id, "tab-a", project, owner)).verdict, "doubt");
+  }
+
+  // 29. THE FIELD REPORT: one failed connection must not poison the slot.
+  //
+  //     The window was on a named hop (fanshu@host:6001 in the report), the hop
+  //     went away, and its session could no longer be asked about. Every later
+  //     claim for that slot — this machine, another machine, the same machine
+  //     again — was then refused against that same row, and nothing in the app
+  //     could ever lift it: only a restart did ("此后进行任何连接都失败，除非把软件
+  //     退出重进"). A machine that cannot be asked is parked ASIDE instead
+  //     (strandClaim): the claim on the machine the user is asking for goes ahead,
+  //     and the far session stays adoptable for when that machine comes back.
+  {
+    const OTHER = { host: "other.example", user: "me", port: 22 };
+    const OTHER_ID = "me@other.example:22";
+    const OTHER_BASE = "http://127.0.0.1:8892";
+    const sessions = fakeSessions();
+    // two real endpoints, each with its own hop: the second machine is the one
+    // the window moves to while the first cannot be reached
+    const world = {
+      far: { active: true, url: FAR_BASE },
+      other: { active: true, url: OTHER_BASE },
+    };
+    const hopFor = (id) => {
+      const st = () => (id === OTHER_ID ? world.other : world.far);
+      return {
+        tunnelId: id,
+        lifecycle: {
+          tunnelStatus: () => ({
+            active: !!st().active,
+            url: st().url || null,
+            target: id === OTHER_ID ? OTHER : FAR,
+            execBridge: true,
+          }),
+          openSessionForward: async (port) => {
+            sessions.calls.forwards.push({ id, port });
+            return { localPort: port + (id === OTHER_ID ? 2000 : 1000), close: () => {} };
+          },
+          restartRemoteServer: async () => true,
+        },
+      };
+    };
+    const tunnelModule = {
+      primaryTunnel: () => hopFor(FAR_ID),
+      tunnelFor: (id) => (id === FAR_ID || id === OTHER_ID ? hopFor(id) : null),
+      listTunnels: () => [hopFor(FAR_ID), hopFor(OTHER_ID)],
+    };
+    const executors = createExecutors({
+      tunnel: tunnelModule,
+      local: { base: () => LOCAL_BASE, wake: async () => true },
+      log: () => {},
+    });
+    const logs = [];
+    const core = createHostCore({ executors, log: (...a) => logs.push(a.join(" ")), sessions });
+    const w = fakeWin(30);
+
+    // the window is on the first machine
+    core.setSlotTarget(w.id, "tab", { kind: "executor", target: FAR });
+    assert.strictEqual(await core.ensureSlotBackend(w, "tab"), "http://127.0.0.1:31001");
+    assert.strictEqual(sessions.calls.started.length, 1, "one session on the first machine");
+
+    // its hop goes away: the session cannot be asked about any more
+    world.far.active = false;
+    world.far.url = null;
+
+    // ...and the user asks for the OTHER machine. This used to be refused for
+    // good — "a second one was not started" — and so was every later claim.
+    core.setSlotTarget(w.id, "tab", { kind: "executor", target: OTHER });
+    assert.strictEqual(
+      await core.ensureSlotBackend(w, "tab"),
+      "http://127.0.0.1:32002",
+      "a machine that cannot be asked does not refuse the machine the user asked for",
+    );
+    assert.strictEqual(sessions.calls.started[1].base, OTHER_BASE, "the second machine started its own session");
+    assert.strictEqual(core.strandedCount(), 1, "the unreachable machine's claim is parked aside, still named");
+    assert.strictEqual(core.slotStatus(w.id, "tab").claimed, true, "and the slot holds the session it just claimed");
+    assert.strictEqual(core.slotStatus(w.id, "tab").why, "", "a claim that succeeded carries no refusal");
+    assert.strictEqual(core.backendCount(), 1, "one claim per slot, whichever machine it is on");
+    assert(sessions.calls.stopped.length === 0, "nothing was told to stop on a guess");
+    assert(logs.some((l) => /kept aside for the next claim on that machine/.test(l)),
+      "the decision is on the record: " + JSON.stringify(logs));
+
+    // the second hop is left behind too (the move that got here stopped it), and
+    // the first machine answers again: the slot takes ITS OWN session back instead
+    // of starting a third one over work that is still there
+    world.other.active = false;
+    world.other.url = null;
+    world.far.active = true;
+    world.far.url = "http://127.0.0.1:9999";
+    core.setSlotTarget(w.id, "tab", { kind: "executor", target: FAR });
+    assert.strictEqual(await core.ensureSlotBackend(w, "tab"), "http://127.0.0.1:31001",
+      "the returning machine serves the session the window already had");
+    assert.strictEqual(sessions.calls.started.length, 2, "no session was started over the far one's work");
+    assert.ok(
+      sessions.calls.heartbeats.some((h) => h.sid === "s1" && h.base === "http://127.0.0.1:9999"),
+      "the far session was asked about through the hop that is up now",
+    );
+    assert.strictEqual(core.strandedCount(), 1, "the second machine's claim took its place, parked aside");
   }
 
   console.log("host-core: all checks passed");
