@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/supervisor-client.ts and run `npm run build:host`.
-// source sha256: acfb555e7ac8cef1e705ab5a21a6fa070b3f65c757fdb1757662c3b25358ad8e
+// source sha256: 86056fdc94455277465b2df8966a94691d31b356eca06f8cc12b817d82cd1fce
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -18,21 +18,18 @@ const HEALTH_REQUEST_TIMEOUT_MS = 2000;
 // session/start boots a onefile child: cover the supervisor's start timeout
 const SESSION_START_TIMEOUT_MS = 35_000;
 const HEARTBEAT_INTERVAL_MS = 8000; // << the supervisor's stale window (300s)
-// A beat that fails is not a dead session. The supervisor reaps a session only
-// once STALE_S (300s: a phone that went away with a run in flight must find its
-// session still there when it comes back) has passed since its LAST beat, so a
-// blip that ends inside that window is survivable by simply beating again sooner —
-// the run behind it keeps going. Handing the failure to onFail() on the FIRST
-// missed beat did the opposite: it released (and therefore stopped) a session
-// whose task was still running, and the window then re-claimed an empty one — the
-// phone's "the task went idle by itself". So retry on the retry cadence, and
-// report the failure only once the silence has outlived the supervisor's own
-// window: by then the host has reaped the session anyway and there is nothing left
-// to keep alive. Reporting it earlier is not harmless even now (onFail re-binds or
-// re-claims a session the host still holds), and the two numbers are one contract
-// — tests/session-heartbeat-test.js fails if they drift apart.
-const HEARTBEAT_RETRY_MS = 1000; // get a beat in before the stale window closes
-const HEARTBEAT_STALE_MS = 300000; // must match agent/procmgr/supervise.py STALE_S
+// A beat that fails is not a dead session, and a client that could not ASK has
+// nothing to say about one. The supervisor reaps a session once STALE_S (300s:
+// a phone that went away with a run in flight must find its session still there
+// when it comes back) has passed since its LAST beat, so what this client owes
+// that contract is a cadence well inside it: a blip that ends in the window is
+// survivable by beating again sooner, and the run behind it keeps going. The
+// verdict is the supervisor's own answer (200 = it holds it, 404 = it does not);
+// silence is doubt and is retried, never reported. Reporting the first missed
+// beat — or any silence at all — released (and therefore stopped) a session
+// whose task was still running, and the window then re-claimed an empty one: the
+// phone's "the task went idle by itself".
+const HEARTBEAT_RETRY_MS = 1000; // get a beat in before the far side reaps
 async function supervisorProbe(base) {
     // "up" = supervisor shape, "foreign" = another server on the port, "down" = nothing listening
     return (await supervisorIdentity(base)).state;
@@ -220,13 +217,31 @@ async function supervisorSessionHeartbeat(base, sid) {
         return null; // unreachable: doubt, never a verdict
     }
 }
-// Keep a session alive; onFail fires when the supervisor stops answering for
-// longer than its own stale window (see HEARTBEAT_STALE_MS) — i.e. when the
-// session is provably gone, not when one request happened to fail.
-function startSupervisorHeartbeat(base, sid, onFail) {
+// Keep a session alive — and let the SUPERVISOR say when there is nothing left
+// to keep alive.
+//
+// The beat has three answers, and they are not three degrees of the same thing:
+//   200      it holds the session — and the beat has just re-armed the far side's
+//            reaper window, so a claim that outlived its tunnel can be re-opened
+//            instead of replaced;
+//   404      it answered, and it holds nothing of that id: the ONE proof there
+//            is that may replace a claim (onFail's `state: "gone"`);
+//   nothing  the question could not be asked. That is doubt, and doubt is not a
+//            verdict: the session is a process on that machine and may be
+//            working away behind a dead hop or a stale local forward.
+//
+// This used to be timed instead: silence for the supervisor's own stale window
+// (a copy of the far side's STALE_S) was reported as "provably gone", and the
+// caller replaced a claim on that guess — the run in flight ended by a client
+// that had only stopped hearing it. The window is a real contract, but it is the
+// FAR SIDE's to keep: it reaps a session whose beats stopped arriving, and the
+// answer to the client's next beat is then a 404 — the same verdict, one round
+// trip later instead of one guess early.
+function startSupervisorHeartbeat(base, sid, onFail, opts = {}) {
+    const log = typeof opts.log === "function" ? opts.log : () => { };
     let stopped = false;
     let timer = null;
-    let lastOk = Date.now();
+    let doubtingSince = 0; // when the current run of unasked beats began (0 = none)
     async function beat() {
         try {
             const ctl = new AbortController();
@@ -238,35 +253,47 @@ function startSupervisorHeartbeat(base, sid, onFail) {
                     body: JSON.stringify(beatBody(sid)),
                     signal: ctl.signal,
                 });
-                return r.ok;
+                // the supervisor's own "I hold nothing of that id" — a fact, and the only
+                // answer that may replace a claim; anything else is not an answer
+                if (r.status === 404)
+                    return false;
+                return r.ok ? true : null;
             }
             finally {
                 clearTimeout(t);
             }
         }
         catch {
-            return false; // never throw: the caller is a timer
+            return null; // never throw: the caller is a timer
         }
     }
     async function tick() {
         timer = null;
         if (stopped)
             return;
-        if (await beat()) {
-            if (stopped)
-                return;
-            lastOk = Date.now();
+        const answered = await beat();
+        if (stopped)
+            return;
+        if (answered === true) {
+            if (doubtingSince)
+                log(`[backend] the supervisor answered again after ${Date.now() - doubtingSince} ms`);
+            doubtingSince = 0;
             timer = setTimeout(tick, HEARTBEAT_INTERVAL_MS);
             return;
         }
-        if (stopped)
-            return;
-        if (Date.now() - lastOk < HEARTBEAT_STALE_MS) {
-            timer = setTimeout(tick, HEARTBEAT_RETRY_MS); // the session is still there; get through
+        if (answered === false) {
+            // the supervisor looked and holds nothing: the ONE verdict that ends a claim
+            if (onFail)
+                onFail({ state: "gone", why: "the supervisor no longer holds this session" });
             return;
         }
-        if (onFail)
-            onFail(); // outlived the stale window: the host reaped it already
+        // doubt: nothing was answered, so nothing is known. Keep the claim and keep
+        // asking — the far side's own reaper decides, and its next answer says so.
+        if (!doubtingSince) {
+            doubtingSince = Date.now();
+            log(`[backend] session ${sid} could not be asked about (${base}); keeping the claim and retrying`);
+        }
+        timer = setTimeout(tick, HEARTBEAT_RETRY_MS);
     }
     timer = setTimeout(tick, HEARTBEAT_INTERVAL_MS);
     return {

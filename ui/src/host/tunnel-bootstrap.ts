@@ -272,6 +272,60 @@ function startCommand(strategy, home, probe?) {
   return `cd ${home}/.clutch-server && ${nohup}env PYTHONPATH=site-packages ${pyBin(probe)} -m agent.supervisor ${args} ${logredir}`;
 }
 
+// The start command's own answer.
+//
+// The client used to start the far supervisor and then ask about its port from
+// HERE — forty asks, each a round trip over the very wire that had just carried
+// an install — and read "no answer yet" as "it did not come up", after which it
+// went looking in the log and in `ps` for a reason. But the port is on THAT
+// machine, so "did what I started answer?" is a question only that machine can
+// answer cheaply and at the right moment. So the wait is part of the start: one
+// exec, its last line the verdict, its exit status the start's own fate (a
+// missing interpreter, a `cd` that failed, a `nohup` the shell refused). The
+// budget is spent on the far side's clock, so a slow link can no longer be
+// mistaken for a slow server — or a fast one for a link that timed out.
+const START_VERDICT = "__CLUTCH_START__";
+const START_WAIT_S = 20; // a cold first import on a phone-class disk
+
+// What the wait loop reports, one token after START_VERDICT:
+//   SERVING      /api/health answered 200 — the port has the server behind it
+//   WEDGED       the port is bound and nothing answers there
+//   DOWN         nothing is listening
+//   UNMEASURABLE neither python3 nor curl could ask, so nobody knows — the one
+//                answer the caller must not read as a failure
+function startWaitCmd(probe) {
+  const running = remoteRunningCmd(probe); // UP | DOWN | UNKNOWN
+  const health = remoteHealthCmd(probe); // 200 | DOWN | UNKNOWN
+  const ticks = Math.ceil((START_WAIT_S * 1000) / 500);
+  return [
+    "i=0",
+    "seen=DOWN",
+    `while [ $i -lt ${ticks} ]; do`,
+    `  o=$(${running})`,
+    `  if [ "$o" = UNKNOWN ]; then echo "${START_VERDICT} UNMEASURABLE"; exit 0; fi`,
+    `  if [ "$o" = UP ]; then`,
+    `    h=$(${health})`,
+    `    if [ "$h" = 200 ]; then echo "${START_VERDICT} SERVING"; exit 0; fi`,
+    `    if [ "$h" = UNKNOWN ]; then echo "${START_VERDICT} UNMEASURABLE"; exit 0; fi`,
+    "    seen=WEDGED",
+    "  fi",
+    "  i=$((i+1))",
+    "  sleep 0.5",
+    "done",
+    `echo "${START_VERDICT} $seen"`,
+  ].join("\n");
+}
+
+// The verdict the start command reported, or "" when it never got that far (its
+// exit status is then the only fact there is).
+function parseStartVerdict(out) {
+  const s = String(out || "");
+  const at = s.lastIndexOf(START_VERDICT);
+  if (at < 0) return "";
+  const token = (s.slice(at + START_VERDICT.length).trim().split(/\s+/)[0] || "").toUpperCase();
+  return ["SERVING", "WEDGED", "DOWN", "UNMEASURABLE"].indexOf(token) >= 0 ? token : "";
+}
+
 function remoteRunningCmd(probe) {
   if (probe && probe.python) {
     return `${pyBin(probe)} -c "import socket;s=socket.socket();s.settimeout(1);s.connect(('127.0.0.1',${REMOTE_API_PORT}));print('UP')" 2>/dev/null || echo DOWN`;
@@ -789,17 +843,19 @@ async function installServer(
     }
     tunnelLog("[bootstrap] starting server");
     if (progress) progress("install:start");
-    // short timeout: the start command backgrounds the server
-    await remoteExec(startCommand(strategy, home, probe), 10000);
-    // wait for it to answer; a cold start on a slow server (first import of the
-    // sources, a phone-class disk) can take a while, so poll for up to 20s (vs
-    // the old 6s window that reported a healthy install as "did not come up")
-    let after = "DOWN";
-    for (let i = 0; i < 40; i++) {
-      after = await remoteServingState(probe);
-      if (after === "SERVING" || after === "UNMEASURABLE") break;
-      await new Promise((r) => setTimeout(r, 500));
-    }
+    // ONE exec: the start, and the wait for its own port, run on the machine
+    // that owns both. Its last line is the verdict (startWaitCmd); its exit
+    // status says whether the start ran at all. The exec's own budget is wider
+    // than the wait so a report is never cut off by the wire.
+    const started = await remoteExec(
+      startCommand(strategy, home, probe) + "\n" + startWaitCmd(probe),
+      (START_WAIT_S + 15) * 1000
+    );
+    const after = parseStartVerdict(started.stdout);
+    tunnelLog(
+      `[bootstrap] the start command reported ${after || "nothing"} (exit ${started.code})` +
+        (started.stderr ? `: ${String(started.stderr).trim().slice(0, 200)}` : "")
+    );
     if (after !== "SERVING" && after !== "UNMEASURABLE") {
       let diag = "";
       try {
@@ -817,7 +873,9 @@ async function installServer(
         ok: false,
         error:
           "the remote Clutch supervisor failed to start on port " + REMOTE_API_PORT +
-          ` (state: ${after})` +
+          (after
+            ? ` (the start command reported ${after})`
+            : ` (the start command reported nothing, exit ${started.code})`) +
           (diag ? ` (remote log: ${diag.replace(/\n/g, " | ")})` : ""),
       };
     }
@@ -915,6 +973,8 @@ return {
   pylibsTreeSound,
   pylibsInstallCmd,
   startCommand,
+  startWaitCmd,
+  parseStartVerdict,
   stopServerCmd,
   stopServer,
   remoteRunningCmd,
@@ -940,6 +1000,8 @@ module.exports = require("./tunnel-core").compatSurface(
     "pylibsTreeSound",
     "pylibsInstallCmd",
     "startCommand",
+    "startWaitCmd",
+    "parseStartVerdict",
     "stopServerCmd",
     "stopServer",
     "remoteRunningCmd",

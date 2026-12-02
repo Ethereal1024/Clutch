@@ -253,22 +253,48 @@ async function main() {
     assert.strictEqual(sessions.calls.started.length, 1, "no extra session after release");
   }
 
-  // 8. local heartbeat failure: a session HERE is a child of this machine's
-  //    supervisor, so there is nothing out there to re-bind — release and claim
-  //    again, and tell the window where it landed
+  // 8. the beat's verdict is answered the same way for a session HERE as for one
+  //    behind a hop: re-ASK the supervisor. A local session is a child of this
+  //    machine's supervisor, so a failed beat says nothing about it — the one rule
+  //    ("re-bind, replace only on an answer") has no local exception. The exception
+  //    it used to have released the session on the spot, i.e. it killed a task that
+  //    was still running and re-claimed an empty one.
   {
+    // 8a. the supervisor confirms it no longer holds it: only then is it replaced
     const { core, sessions } = makeCore();
+    sessions.sessionAlive = false;
     const w = fakeWin(8);
     const first = await core.ensureSlotBackend(w);
     assert.strictEqual(first, "http://127.0.0.1:30001");
-    sessions.beats[0].onFail();
+    sessions.beats[0].onFail({ state: "gone", why: "the supervisor no longer holds this session" });
     await tick();
     await tick();
     await tick();
+    assert.strictEqual(sessions.calls.stopped.length, 1, "a session the supervisor disowned is released");
+    assert.strictEqual(sessions.calls.started.length, 2, "and exactly one fresh session is claimed in its place");
     const sent = w.sent.find(([ch]) => ch === "backend:base-changed");
-    assert(sent && sent[1] !== first, "local self-heal repoints the window");
-    assert.strictEqual(sessions.calls.stopped.length, 1, "the dead local session was stopped");
-    assert.strictEqual(sessions.calls.started.length, 2, "and exactly one fresh session was claimed");
+    assert(sent && sent[1] !== first, "the window is told where it landed");
+    assert.deepStrictEqual(sessions.calls.heartbeats, [{ base: LOCAL_BASE, sid: "s1" }],
+      "the question went to the supervisor, not to a guess about the process");
+  }
+
+  // 8b. the beat failed but the supervisor still holds it: the claim is kept and
+  //     re-bound. This is the phone coming back, and also a local supervisor that
+  //     was asleep — the same answer either way, because the answer is the host's.
+  {
+    const { core, sessions } = makeCore();
+    const w = fakeWin(81);
+    const first = await core.ensureSlotBackend(w);
+    sessions.beats[0].onFail({ state: "gone", why: "the supervisor no longer holds this session" });
+    await tick();
+    await tick();
+    await tick();
+    assert.deepStrictEqual(sessions.calls.stopped, [], "a session the supervisor still holds is never stopped");
+    assert.strictEqual(sessions.calls.started.length, 1, "no second session is started over its work");
+    assert.deepStrictEqual(sessions.calls.heartbeats, [{ base: LOCAL_BASE, sid: "s1" }],
+      "the re-ask is the whole check: the supervisor's answer is the verdict");
+    assert.strictEqual(core.backendCount(), 1, "and the claim is still held");
+    assert.strictEqual(core.slotStatus(w.id).url, first, "on the same session, at the same URL");
   }
 
   // 9. stopAllBackends: stops sessions + closes forwards + shutdown both supervisors
@@ -319,8 +345,10 @@ async function main() {
     await tick();
     await tick();
     const sent = w.sent.find(([ch]) => ch === "backend:base-changed");
-    assert(sent, "retry-session self-heal still re-claims and notifies");
-    assert.strictEqual(calls, 3, "heal spawned one more session");
+    assert(sent, "retry-session self-heal still re-points the window");
+    assert.strictEqual(calls, 2,
+      "…on the SAME session: the supervisor still holds it, so no second session is spawned over it");
+    assert.deepStrictEqual(sessions.calls.stopped, [], "and nothing is told to stop");
   }
 
   // 12. a hop end drops the window's forward but NOT its claim: the session

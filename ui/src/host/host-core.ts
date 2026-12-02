@@ -256,46 +256,50 @@ function createHostCore(deps) {
     }
   }
 
-  // this claim's heartbeat gave up on its session. Re-bind FIRST — the
-  // failure can be THIS client's own stale forward while the far host kept
-  // running the session all along (the phone returning from the background is
-  // exactly that) — and only replace the session when the old one is provably
-  // gone. Silence is not that proof: when the supervisor cannot be ASKED (the
-  // hop is down — this beat failing is usually the hop's dying breath), the
-  // claim is kept, parked, for the next hop to re-bind.
+  // The one answer that ends a claim arrived: the supervisor looked and does not
+  // hold this session any more. Nothing about WHERE the session runs changes the
+  // path from here — a session here is a child of this machine's supervisor and
+  // one behind a hop is a child of that machine's — so both re-establish the same
+  // way, and neither invents a verdict the supervisor did not give.
+  //
+  // The heartbeat only ever delivers that one answer (silence is doubt and is
+  // retried there, never reported), so what this does is re-ASK: wake whatever has
+  // to be woken, then put the same question the beat asked. A session that turned
+  // up alive in between is kept — the failure may have been this client's own
+  // stale forward while the far host ran the task all along, which is exactly the
+  // phone returning from the background and also exactly a local supervisor that
+  // was asleep. Only a second "gone" replaces the claim, because a second gone is
+  // the same fact confirmed, not a guess made twice.
   function claimOnFail(wc, slotId, ex, sessionId) {
     const key = slotKey(wc.id, slotId);
-    return () => {
-      log(`[backend] slot ${key} session heartbeat failed; re-establishing`);
+    return (answer) => {
+      const why = (answer && answer.why) || "the supervisor no longer holds this session";
+      log(`[backend] slot ${key} session ${sessionId}: ${why}; re-establishing`);
       (async () => {
         const cur = windowBackends.get(key);
         if (!cur || cur.sessionId !== sessionId) return; // superseded / closed
-        if (!cur.remote) {
-          // a session HERE is a child of this machine's supervisor: a beat that
-          // failed means that supervisor stopped answering, and the session went
-          // with it. There is nothing out there to re-bind — release and claim
-          // again, which wakes the supervisor and starts a fresh session.
-          await releaseSlot(wc.id, slotId, { keepStranded: true });
-          const url = await ensureSlotBackend(wc, slotId);
-          if (!wc.isDestroyed()) notifyBase(wc, slotId, url);
-          return;
-        }
-        // ask through the endpoint that is serving it NOW: the executor reads
-        // the live hop, so a reconnect that landed since the last beat is the
-        // one the re-bind goes through
-        const verdict = await rebindSessionBackend(wc, slotId, ex, cur);
-        if (verdict.verdict === "kept") {
-          if (!wc.isDestroyed()) notifyBase(wc, slotId, verdict.url);
+        // A supervisor that has to be started before it can be asked is asked by
+        // `ready()`; for a hop it is a no-op, because there the executor answers
+        // for the live connection — the one a reconnect that landed since the last
+        // beat put in place, which is the one the re-bind must go through.
+        await ex.ready();
+        const again = await rebindSessionBackend(wc, slotId, ex, cur);
+        if (again.verdict === "kept") {
+          if (!wc.isDestroyed()) notifyBase(wc, slotId, again.url);
           return;
         }
         if (windowBackends.get(key) !== cur) return; // the claim changed hands while we were asking: replacing now would spawn a session nobody is waiting for
-        if (verdict.verdict !== "gone") {
-          // doubt (no route to the supervisor): NOT provably gone, so the
-          // claim stays — its forward and heartbeat are already dropped — and
-          // the next claim (the reconnect's api:base) re-binds it. Replacing it
-          // here would start a second session over the first one's work, which
-          // the far host reports as "this project is already open in another window"
-          log(`[backend] slot ${key} session ${sessionId} not provably gone; keeping the claim for the next hop`);
+        if (again.verdict !== "gone") {
+          // doubt (no route to the supervisor, a forward that would not open):
+          // NOT provably gone, so the claim stays — detached, its forward and
+          // heartbeat already dropped — and the next claim (the reconnect's
+          // api:base) re-binds it. Replacing it here would start a second session
+          // over the first one's work, which the far host reports as "this project
+          // is already open in another window".
+          log(
+            `[backend] slot ${key} session ${sessionId} not provably gone again ` +
+              `(${again.why}); keeping the claim for the next hop`
+          );
           return;
         }
         await releaseSlot(wc.id, slotId, { keepStranded: true });
@@ -392,7 +396,8 @@ function createHostCore(deps) {
     const hb = sessions.startSupervisorHeartbeat(
       supBase,
       res.sessionId,
-      claimOnFail(wc, slotId, ex, res.sessionId)
+      claimOnFail(wc, slotId, ex, res.sessionId),
+      { log }
     );
     const wb = sessionClaim(wc, slotId, ex, supBase, res.sessionId, res.port, fwd, hb);
     windowBackends.set(key, wb);
@@ -452,7 +457,8 @@ function createHostCore(deps) {
     const hb = sessions.startSupervisorHeartbeat(
       supBase,
       existing.sessionId,
-      claimOnFail(wc, slotId, ex, existing.sessionId)
+      claimOnFail(wc, slotId, ex, existing.sessionId),
+      { log }
     );
     const wb = sessionClaim(wc, slotId, ex, supBase, existing.sessionId, existing.sessionPort, fwd, hb);
     if (windowBackends.get(slotKey(wc.id, slotId)) !== existing) {

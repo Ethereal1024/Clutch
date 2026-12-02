@@ -71,6 +71,9 @@ const remote = {
   // box could not: no python3 to open a socket with and no `ss` to list with, so
   // the only answer the port question had was UNKNOWN.
   measurable: true,
+  // does the start command actually bring a supervisor up? A start that runs and
+  // leaves the port empty is the one failure the verdict has to carry by itself.
+  startFails: false,
   stopped: 0,
   started: 0,
   commands: [],
@@ -78,13 +81,22 @@ const remote = {
   // channel (one per heal round): the count is what says how many rounds the
   // healer actually spent, instead of a race with the clock
   selfAsks: 0,
-  reset({ bound = false, serving = false, version = null, stubborn = false, installFails = false, measurable = true } = {}) {
+  reset({
+    bound = false,
+    serving = false,
+    version = null,
+    stubborn = false,
+    installFails = false,
+    measurable = true,
+    startFails = false,
+  } = {}) {
     this.bound = bound;
     this.serving = serving;
     this.version = version;
     this.stubborn = stubborn;
     this.installFails = installFails;
     this.measurable = measurable;
+    this.startFails = startFails;
     this.stopped = 0;
     this.started = 0;
     this.commands = [];
@@ -94,6 +106,27 @@ const remote = {
 
 function fakeRemoteExec(cmd) {
   remote.commands.push(cmd);
+  // The start and the wait for its own port are ONE command now: the machine that
+  // owns the port answers both, and its last line is the verdict. So the fake
+  // executes that command as a world would — run the start, then say what a wait
+  // loop would have found at the end of its budget.
+  if (cmd.includes("__CLUTCH_START__")) {
+    if (/agent-supervisor|agent\.supervisor/.test(cmd) && cmd.includes("nohup")) {
+      remote.started++;
+      if (!remote.startFails) {
+        remote.bound = true;
+        remote.serving = true; // the freshly started supervisor answers
+      }
+    }
+    const verdict = !remote.measurable
+      ? "UNMEASURABLE"
+      : remote.serving
+      ? "SERVING"
+      : remote.bound
+      ? "WEDGED"
+      : "DOWN";
+    return Promise.resolve({ code: 0, stdout: `\n__CLUTCH_START__ ${verdict}\n`, stderr: "" });
+  }
   if (cmd.startsWith("pkill")) {
     remote.stopped++;
     if (!remote.stubborn) {
@@ -256,6 +289,42 @@ async function main() {
       `${strategy}: the remote log is appended to, never truncated`
     );
   }
+
+  // ---- 1b. the start reports its own verdict, on its own machine ----
+  //
+  // "did the server I just started answer?" is a question about the FAR port, so
+  // it is asked THERE: one exec — the start, then a wait loop — whose last line is
+  // the verdict. The client used to ask the port itself forty times over the very
+  // wire that had just carried an install, and "no answer yet" became "it did not
+  // come up", after which it went looking in the log and in `ps` for a reason it
+  // had already been told. A slow link could pass for a slow server that way, and a
+  // fast server for a link that timed out.
+  const { startWaitCmd, parseStartVerdict } = hop.bootstrap;
+  const wait = startWaitCmd(PROBE);
+  check(wait.includes("__CLUTCH_START__ SERVING"), "the start waits on the far side and reports SERVING");
+  check(
+    /UNMEASURABLE/.test(wait) && /WEDGED/.test(wait) && /DOWN/.test(wait),
+    "…and says WEDGED, DOWN or UNMEASURABLE — a port it cannot measure is not a failure"
+  );
+  check(
+    parseStartVerdict("chatter\n__CLUTCH_START__ serving\n") === "SERVING",
+    "the verdict is read off the LAST marker, case-insensitively"
+  );
+  check(
+    parseStartVerdict("") === "" && parseStartVerdict("__CLUTCH_START__ nonsense") === "",
+    "…and an absent or unreadable report is no verdict at all"
+  );
+
+  // a start that ran and left the port empty: the failure sentence is the start's
+  // own report — not a state this side inferred from a silence it timed itself
+  remote.reset({ version: VERSION, startFails: true });
+  const noStart = await installServer(probeFor(), { force: "pylibs", progress: () => {} });
+  check(noStart.ok === false, "a start that leaves nothing listening fails the install");
+  check(
+    /the start command reported DOWN/.test(noStart.error || ""),
+    `…and says what the start reported (got: ${noStart.error})`
+  );
+  check(remote.started === 1, "…after exactly one start");
 
   // ---- 2. a remote that already runs our version is not an install ----
   uploads = 0;
