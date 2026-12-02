@@ -936,8 +936,26 @@ async function postInstall(base, manifest, body, timeoutMs) {
     } catch (e) {
       /* a non-JSON body is reported below as the status */
     }
-    if (!r.ok) throw new Error(out.error || `install refused (${r.status})`);
+    if (!r.ok) {
+      // The status travels ON the error, so whoever decides "is this about the
+      // road or about the bytes" (fetchInstall → mirrors.looksLikeNetwork) reads
+      // the host's own number instead of finding it again in this sentence. The
+      // sentence keeps the number for the human, and the target's own `error`
+      // when it sent one. A `code` rides along when the host named the fact
+      // itself (an artifact whose source answered vs. one nothing answered for):
+      // the status already says which it was, and this says it in words.
+      const err: any = new Error(out.error || `install refused (${r.status})`);
+      err.status = r.status;
+      if (out.code) err.code = out.code;
+      throw err;
+    }
     return out;
+  } catch (e: any) {
+    // `fetch` throwing means no response ever arrived: the socket, the timeout,
+    // the abort. That is a fact about this machine's road to the bytes, said as
+    // one instead of left to be re-read from undici's wording.
+    if (e && typeof e.status !== "number") e.network = true;
+    throw e;
   } finally {
     clearTimeout(t);
   }
@@ -1000,12 +1018,21 @@ async function fetchInstall(base, spec, timeoutMs, { mirrorFallback = null, via 
       if (i === 0) first = reason;
       else tried.push(place.prefix);
       const more = i < places.length - 1;
-      if (!more || !mirrors.looksLikeNetwork(reason)) {
+      // The ERROR is what gets weighed, not its sentence: postInstall hangs the
+      // status on it (`err.status`) and marks a request that never became an
+      // answer (`err.network`), so this loop never re-derives either from prose.
+      if (!more || !mirrors.looksLikeNetwork(e)) {
         // Nothing further to try, or nothing further worth trying: an answer is
         // the host's verdict on the bytes, and it goes back as the host wrote it
         // (the one exception is a first attempt that failed in the network and
         // was followed by mirrors — then the answer has to carry all of it).
-        throw new Error(tried.length ? coveredFailure(first, tried, reason) : reason);
+        // The LAST place's facts ride up with the sentence, so whoever receives
+        // this does not have to read them back out of it: the host's number
+        // (`status`) and its own word for what kind of failure it was (`code`).
+        const why: any = new Error(tried.length ? coveredFailure(first, tried, reason) : reason);
+        if (typeof e.status === "number") why.status = e.status;
+        if (e.code) why.code = e.code;
+        throw why;
       }
       if (onRetry) onRetry(place.prefix || places[i + 1].prefix, reason);
     }

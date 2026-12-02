@@ -263,6 +263,36 @@ async function main() {
     "a 409 that is not 'already in flight' still throws — a refused request is not work"
   );
 
+  // The 409 that IS this one says so in its own code (agent/api/exec.py), and the
+  // code is what the client reads: the sentence is how an older session says the
+  // same thing, not how this one is recognised.
+  let codedAsks = 0;
+  fake.setAnswer((req, body) => {
+    if (!body || body.tool_call_id !== "call_coded") return { status: 200, body: ANSWER };
+    codedAsks += 1;
+    if (codedAsks <= 1)
+      return {
+        status: 409,
+        // a message with none of the old wording: only the code says what this is
+        body: { error: "that id is held", code: "already_in_flight" },
+      };
+    return { status: 200, body: { ...ANSWER, tool_call_id: "call_coded", content: "answered by code" } };
+  });
+  const coded = await waiter.run({ call: { ...CALL, id: "call_coded" } });
+  check(coded.content === "answered by code", "a 409 carrying code 'already_in_flight' is waited on, whatever its sentence says");
+
+  // and a code that names a DIFFERENT refusal is believed even when the sentence
+  // happens to contain the old wording
+  fake.setAnswer(() => ({
+    status: 409,
+    body: { error: "a call with this tool_call_id is already in flight", code: "run_elsewhere" },
+  }));
+  const otherCode = await rejects(waiter.run({ call: { ...CALL, id: "call_elsewhere" } }));
+  check(
+    otherCode !== null && otherCode.code === "run_elsewhere",
+    "a 409 whose code names another refusal throws, even when its words look like the in-flight one"
+  );
+
   // Stop reaches the wait: an abort mid-pause ends it instead of polling a call
   // nobody will read
   fake.setAnswer(() => ({ status: 409, body: { error: "a call with this tool_call_id is already in flight" } }));

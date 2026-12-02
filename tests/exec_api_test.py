@@ -412,6 +412,10 @@ def cancel_check(tmp: Path) -> None:
     # a second live call cannot reuse the id: two calls, one identity
     status, body = exec_call(base, {"name": "run_command", "arguments": json.dumps({"command": "echo x"}), "tool_call_id": "k1"})
     check(status == 409 and "already in flight" in json.dumps(body), "a duplicate live tool_call_id is refused")
+    check(
+        body.get("code") == "already_in_flight",
+        "and the refusal carries its own code, so the client waits on a fact instead of the sentence",
+    )
 
     started = time.monotonic()
     status, body = http_post(f"{base}/api/exec/cancel", {"tool_call_id": "k1"})

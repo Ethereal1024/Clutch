@@ -530,9 +530,19 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         try:
             artifact = components.receive(self.rfile, length, manifest)
+        except components.ArtifactFailure as err:
+            # The source's own number goes back, not a flattened 400: this host
+            # knows whether the artifact's source ANSWERED (and with what) or
+            # nothing answered at all, and its client decides from that number
+            # whether the same path at another place is worth trying
+            # (ui/components.js fetchInstall → mirrors.looksLikeNetwork). Reporting
+            # both as 400 made every dead connection an answer, so no install of a
+            # release the release host was flaky about ever reached a mirror.
+            self._json({"error": str(err), "code": err.code}, err.status)
+            return
         except (ValueError, OSError) as err:
             # a body-less request that names no URL, a URL that is not http(s),
-            # a fetch that failed or overran: all the same shape of answer
+            # a fetch that overran: all the same shape of answer
             self._json({"error": str(err)}, 400)
             return
         # The scratch file leaves before the verdict does, never after it: a

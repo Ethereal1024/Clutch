@@ -215,20 +215,45 @@ const NETWORK_WORDS = new RegExp(
 // same path answers the same way.
 const RETRY_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 522, 523, 524]);
 
-// Whether one failed install attempt is worth trying through a mirror. `reason`
-// is whatever the target machine said (or the socket did), in its own words: this
-// is a search for the vocabulary of a connection, not a parser for our own
-// sentences.
+// The socket's own codes: the request never became an answer, so it is about this
+// machine's road to the bytes. One list, shared with whoever else has to tell
+// "could not reach it" from "was refused" (ui/src/host/main.ts unreachableSession),
+// so the two cannot drift apart.
+const NET_CODES = new Set([
+  "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND",
+  "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EPROTO",
+]);
+
+// A status is only read out of a SENTENCE where the sentence says it IS one: "HTTP
+// 502", "HTTP Error 504", "status 503", or a three-digit number immediately before
+// a reason phrase a proxy wrote. A bare three-digit run is a byte count, an entry
+// count or a digest's first bytes far more often than it is a status — the old
+// `\b\d{3}\b` read "wrote 500 bytes" and "502 entries" as network failures, and it
+// could only be trusted where the text was already known to be about HTTP.
+const STATUS_IN_TEXT =
+  /(?:\bHTTP\b|\bstatus\b)\s*(?:Error\s*|error\s*)?[:=]?\s*(\d{3})\b|\b(\d{3})\s+(?:Bad Gateway|Gateway Time-?out|Service Unavailable|Too Many Requests|Internal Server Error)\b/gi;
+
+// Whether one failed attempt is worth trying through a mirror.
 //
-// The statuses are read out of the text as WHOLE numbers — `\b(\d{3})\b` — since
-// the same sentence may carry a digest, a byte count or a version beside the
-// status, and `608f3392` (a hex digest's own first bytes) must not be read as a
-// "608".
+// Asked of the ERROR first, because the layers that made the request hold the
+// answer as a fact: a response carries a status (`err.status`, the same shape
+// ui/src/host/run-session.ts:89 uses for the session's refusals), a socket carries
+// a code, and a timeout carries `network`. Only when nothing structured arrived —
+// a remote machine quoting its own urllib, a shell that wrapped the failure in its
+// own sentence — is the text read, and then only for the vocabulary of a
+// connection, never for a bare number.
 function looksLikeNetwork(reason) {
+  if (!reason) return false;
+  if (typeof reason === "object") {
+    if (typeof reason.status === "number") return RETRY_STATUS.has(reason.status);
+    if (reason.network === true) return true;
+    if (reason.code && NET_CODES.has(String(reason.code))) return true;
+    reason = reason.message || reason.error || "";
+  }
   const text = String(reason || "");
   if (!text) return false;
-  for (const m of text.match(/\b\d{3}\b/g) || []) {
-    if (RETRY_STATUS.has(Number(m))) return true;
+  for (const m of text.matchAll(STATUS_IN_TEXT)) {
+    if (RETRY_STATUS.has(Number(m[1] || m[2]))) return true;
   }
   return NETWORK_WORDS.test(text);
 }
@@ -287,6 +312,8 @@ function remove(raw) {
 module.exports = {
   BUILTIN_FILE,
   USER_FILE,
+  NET_CODES,
+  RETRY_STATUS,
   entries,
   candidates,
   viaPrefix,

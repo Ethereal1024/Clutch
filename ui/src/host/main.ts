@@ -39,7 +39,8 @@ const { createSessionRun, llmSettingsRev } = require("./run-session");
 // the one vocabulary this client already has for "the socket did not carry
 // bytes" (ui/mirrors.js classifier): a run's failure is read with it, so a
 // session that never answered is never reported as a run that failed
-const { looksLikeNetwork } = require("./mirrors");
+const mirrors = require("./mirrors");
+const { looksLikeNetwork } = mirrors;
 // the renderer trusts the OS certificate store and Node does not, by default:
 // this adopts it for the main process at startup (see system-ca.ts)
 const { installSystemTrust, describeTrust } = require("./system-ca");
@@ -112,17 +113,18 @@ const hostCore = createHostCore({
 // The socket's own codes count as "could not reach it" wherever they arrive:
 // undici hangs them off the CAUSE of its bare "fetch failed", but a shell that
 // wrapped one may hand the code itself, and `ECONNREFUSED` is not a verdict about
-// this turn — it is the forward's far side not being there.
-const NET_CODES = new Set([
-  "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND",
-  "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EPROTO",
-]);
+// this turn — it is the forward's far side not being there. The list lives in
+// ui/mirrors.js beside the classifier that needs the same distinction, so the two
+// cannot disagree about what a socket failure looks like.
+const { NET_CODES } = mirrors;
 
 function unreachableSession(err) {
   if (!err) return false;
   if (err.status) return false;
   if (err.code) return NET_CODES.has(err.code);
-  return looksLikeNetwork(err.message || err);
+  // nothing structured: the class of failure has to come from the sentence, and
+  // that is the one case this classifier is for
+  return looksLikeNetwork(err);
 }
 
 function runFailure(err, where?): { ok: false; error: string; code: string | null; owner: any } {

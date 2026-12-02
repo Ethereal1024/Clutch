@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/artifact-provider-android.ts and run `node android/build-host.js`.
-// source sha256: 2c7a30e3df99d5b9a8ba668ff426e856f1c4b851c8f1b605a53571e7fae79371
+// source sha256: 82ac4cf0013dbcd9122860d6aa1124e8e00cd12c1fccfe8616d58dfc10ff33dd
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -136,7 +136,12 @@ function fetchBuf(url, redirects = 0, timeoutMs = INDEX_TIMEOUT_MS) {
             }
             if (res.statusCode !== 200) {
                 res.resume();
-                return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+                // the status rides on the error, so the mirror ladder weighs the host's
+                // own number (ui/mirrors.js looksLikeNetwork) instead of finding "HTTP
+                // 503" again in this sentence
+                const refusal = new Error(`HTTP ${res.statusCode} for ${url}`);
+                refusal.status = res.statusCode;
+                return reject(refusal);
             }
             const chunks = [];
             res.on("data", (c) => {
@@ -147,9 +152,20 @@ function fetchBuf(url, redirects = 0, timeoutMs = INDEX_TIMEOUT_MS) {
             res.on("error", reject);
         });
         req.setTimeout(timeoutMs, () => {
-            req.destroy(new Error(`timed out after ${timeoutMs}ms fetching ${url}`));
+            // silence, not a refusal: the request never became an answer, which is a
+            // fact about this road to the bytes (the ladder may try another prefix)
+            const stalled = new Error(`timed out after ${timeoutMs}ms fetching ${url}`);
+            stalled.network = true;
+            stalled.code = "ETIMEDOUT";
+            req.destroy(stalled);
         });
-        req.on("error", reject);
+        req.on("error", (e) => {
+            // a socket error is the same kind of fact, and node's code already says so;
+            // marking it keeps the classifier from having to recognise the wording
+            if (e && typeof e.status !== "number")
+                e.network = true;
+            reject(e);
+        });
     });
 }
 async function fetchJson(url) {
@@ -276,7 +292,9 @@ mirrorList = null, } = {}) {
                     first = reason;
                 else
                     tried.push(places[i].prefix);
-                if (i === places.length - 1 || !mirrors.looksLikeNetwork(reason)) {
+                // the ERROR, not its sentence: fetchBuf hangs the status on it and marks
+                // a request that never became an answer
+                if (i === places.length - 1 || !mirrors.looksLikeNetwork(e)) {
                     throw tried.length ? new Error(coveredFailure(first, tried, reason)) : e;
                 }
                 tunnelLog(`[artifact] index fetch failed (${reason}); trying ${places[i + 1].prefix}`);
@@ -310,7 +328,7 @@ mirrorList = null, } = {}) {
                     first = reason;
                 else
                     tried.push(places[i].prefix);
-                if (i === places.length - 1 || !mirrors.looksLikeNetwork(reason)) {
+                if (i === places.length - 1 || !mirrors.looksLikeNetwork(e)) {
                     throw tried.length ? new Error(coveredFailure(first, tried, reason)) : e;
                 }
                 tunnelLog(`[artifact] tar fetch failed (${reason}); trying ${places[i + 1].prefix}`);

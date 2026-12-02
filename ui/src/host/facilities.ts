@@ -40,6 +40,20 @@ const FACILITY_PACKAGES: Record<string, string> = { curl: "curl" };
 //
 // An apt install that fails gets one retry after `apt-get update` — a fresh
 // focal image can have a curl candidate while its lists are older than the pin.
+//
+// The THREE verdicts leave through the exit status, because that is the one thing
+// this command says without being read as prose:
+//
+//   0  it was already there
+//   1  it was installed by this run
+//   3  there is no package manager to install it with
+//   5  the package manager refused
+//
+// The words stay for the log (a person reading a shell transcript deserves them),
+// but nothing decides on them: `INSTALLED` inside some package manager's own
+// output used to read as a successful install. The result is echoed and the exit
+// taken at the END, in the outer shell: exit 1 from inside `sudo sh -c …` would
+// both report success as failure and cancel the update retry below it.
 function facilityCommand(facility: string, pkg: string, escalate = "sudo"): string {
   const ascent =
     escalate === "pkexec"
@@ -54,8 +68,10 @@ function facilityCommand(facility: string, pkg: string, escalate = "sudo"): stri
     `elif command -v pacman >/dev/null 2>&1; then PM="pacman -S --noconfirm"`,
     `else echo NO_PACKAGE_MANAGER; exit 3; fi`,
     ascent,
-    `$RUN "$PM ${pkg}" && { echo INSTALLED; exit 0; }`,
-    `if command -v apt-get >/dev/null 2>&1; then $RUN "apt-get update -qq" && $RUN "$PM ${pkg}" && { echo INSTALLED; exit 0; }; fi`,
+    `DONE=""`,
+    `$RUN "$PM ${pkg}" && DONE=1`,
+    `if [ -z "$DONE" ] && command -v apt-get >/dev/null 2>&1; then $RUN "apt-get update -qq" && $RUN "$PM ${pkg}" && DONE=1; fi`,
+    `if [ -n "$DONE" ]; then echo INSTALLED; exit 1; fi`,
     `echo INSTALL_FAILED; exit 5`,
   ].join("; ");
 }
@@ -74,6 +90,23 @@ function installable(requirements): string[] {
   return out;
 }
 
+// A command's own output, last line first: a package manager puts the reason for a
+// refusal on its last one ("E: Could not open lock file …"). Empty lines skipped,
+// because the installer's own trailer follows them.
+function lastLine(text) {
+  const lines = String(text || "")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  return lines.length ? lines[lines.length - 1] : "";
+}
+
+// The three verdicts, read off the EXIT STATUS the command above set — not off the
+// words it printed. `INSTALLED` inside a package manager's own output, or a mirror
+// host echoing a component's name, used to decide what this app believed about a
+// machine; the status is the answer the script itself gives.
+const FACILITY_CODE = { present: 0, installed: 1, noManager: 3, refused: 5 };
+
 // Make sure the machine behind `exec` has every facility it can install.
 //
 // `exec(command, timeoutMs, binary, stdin)` answers `{code, stdout, stderr}`; it
@@ -91,14 +124,19 @@ async function ensureFacilities(exec, requirements, opts: any = {}) {
       const r = await exec(facilityCommand(facility, FACILITY_PACKAGES[facility], escalate), 180000, false, secret ? secret + "\n" : "");
       const text = String((r && r.stdout) || "").trim();
       const err = String((r && r.stderr) || "").trim();
+      const code = r && typeof r.code === "number" ? r.code : -1;
       let line: string;
-      if (/PRESENT/.test(text)) {
+      if (code === FACILITY_CODE.present) {
         line = `${facility} is already present`;
-      } else if (/INSTALLED/.test(text)) {
+      } else if (code === FACILITY_CODE.installed) {
         line = `installed ${facility} (a component needs it to be drivable)`;
+      } else if (code === FACILITY_CODE.noManager) {
+        line = `could not install ${facility}: this machine has no package manager this app knows (exit ${code})`;
       } else {
-        const why = (text || err || "no answer").split("\n").pop();
-        line = `could not install ${facility}: ${why} (exit ${r && r.code})`;
+        // the explanation, not this app's own trailer: stderr first (the package
+        // manager's refusal), then whatever the command did print
+        const why = lastLine(err) || lastLine(text.replace(/INSTALL_FAILED/g, "")) || "no answer";
+        line = `could not install ${facility}: ${why} (exit ${code})`;
       }
       out.push(line);
       log(`[components] ${line}`);

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: 01f1d15b67fb7c6eb5387e39cabfc34538f1750dfe33355da17d94aae3913b41
+// source sha256: 6b9f72a8bb186a2184e6c35cd7bc1579cd8475b4dd8f684927ff21aeb730316b
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -41,7 +41,8 @@ const { createSessionRun, llmSettingsRev } = require("./run-session");
 // the one vocabulary this client already has for "the socket did not carry
 // bytes" (ui/mirrors.js classifier): a run's failure is read with it, so a
 // session that never answered is never reported as a run that failed
-const { looksLikeNetwork } = require("./mirrors");
+const mirrors = require("./mirrors");
+const { looksLikeNetwork } = mirrors;
 // the renderer trusts the OS certificate store and Node does not, by default:
 // this adopts it for the main process at startup (see system-ca.ts)
 const { installSystemTrust, describeTrust } = require("./system-ca");
@@ -108,11 +109,10 @@ const hostCore = createHostCore({
 // The socket's own codes count as "could not reach it" wherever they arrive:
 // undici hangs them off the CAUSE of its bare "fetch failed", but a shell that
 // wrapped one may hand the code itself, and `ECONNREFUSED` is not a verdict about
-// this turn — it is the forward's far side not being there.
-const NET_CODES = new Set([
-    "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND",
-    "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EPROTO",
-]);
+// this turn — it is the forward's far side not being there. The list lives in
+// ui/mirrors.js beside the classifier that needs the same distinction, so the two
+// cannot disagree about what a socket failure looks like.
+const { NET_CODES } = mirrors;
 function unreachableSession(err) {
     if (!err)
         return false;
@@ -120,7 +120,9 @@ function unreachableSession(err) {
         return false;
     if (err.code)
         return NET_CODES.has(err.code);
-    return looksLikeNetwork(err.message || err);
+    // nothing structured: the class of failure has to come from the sentence, and
+    // that is the one case this classifier is for
+    return looksLikeNetwork(err);
 }
 function runFailure(err, where) {
     const error = String((err && err.message) || err);

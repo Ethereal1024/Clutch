@@ -68,8 +68,10 @@ import tempfile
 import threading
 import zipfile
 from collections.abc import Callable
+from http.client import HTTPException
 from pathlib import Path
 from typing import IO, Any
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -706,6 +708,48 @@ def spool(stream: IO[bytes], length: int, name: str = "") -> Path:
     return path
 
 
+class ArtifactFailure(OSError):
+    """A fetch of an artifact that did not arrive, said as WHICH way it did not.
+
+    Every other refusal in this module is a ValueError and needs nothing else:
+    "no artifact in the request body" is the whole fact. A fetch is two facts, and
+    the caller cannot get the second one from the sentence — a release host that
+    answers `HTTP Error 404` and a socket that answers nothing both read as text,
+    and it is the DIFFERENCE that decides whether asking somewhere else (a mirror)
+    is worth anything:
+
+        status   what this host answers its own client with; `status` is the
+                 source's own number when one arrived (so a 404 stays an answer
+                 and a 503 stays a road problem), and 502 when nothing arrived —
+                 "the gateway could not reach it", which is exactly what happened
+        code     `artifact_source_answered` / `artifact_unreachable`: the fact
+                 itself, for a caller that would rather not read `status`
+
+    An OSError because that is what a failed fetch already was: every caller that
+    caught one of those here goes on catching it, and only the callers that want
+    the two facts above have to know this name.
+    """
+
+    SOURCE_ANSWERED = "artifact_source_answered"
+    UNREACHABLE = "artifact_unreachable"
+    BAD_GATEWAY = 502  # what a client is told when the source said nothing at all
+
+    def __init__(self, reason: str, *, status: int, code: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.code = code
+
+
+def _unreachable(err: BaseException) -> ArtifactFailure:
+    """The one way "nothing arrived" is said: a 502 to this host's client, in the
+    failed fetch's own words (they are the machine's, not a paraphrase)."""
+    return ArtifactFailure(
+        str(err) or "the fetch failed without saying why",
+        status=ArtifactFailure.BAD_GATEWAY,
+        code=ArtifactFailure.UNREACHABLE,
+    )
+
+
 def download(url: str, name: str = "", *, timeout: float = FETCH_TIMEOUT, limit: int = FETCH_LIMIT) -> Path:
     """Fetch ONE artifact off the network into the install root's scratch; the
     caller deletes it.
@@ -724,16 +768,35 @@ def download(url: str, name: str = "", *, timeout: float = FETCH_TIMEOUT, limit:
     every read has a timeout. The rest is trust that is already spent — the URL
     arrives in a manifest whose digest the sender declared, and a sender can
     hand this host its own bytes anyway, so nothing new is granted here.
+
+    A fetch that fails raises `ArtifactFailure` with the two facts its caller
+    cannot read off the sentence — did the source answer, and with what number —
+    because the sentence here is urllib's, and this host's client has to decide
+    from it whether the SAME path at another place (a mirror) is worth trying.
     """
     scheme = urlsplit(str(url)).scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"a component artifact is fetched over http(s), not {scheme or str(url)!r}")
     path = _scratch(name)
     try:
-        with urlopen(str(url), timeout=timeout) as res, open(path, "wb") as fh:
+        try:
+            res = urlopen(str(url), timeout=timeout)  # closed by the `with` below
+        except HTTPError as err:
+            # HTTPError is a URLError, so it is asked first: it is the one failure
+            # where the source DID answer, and its number is the fact the client
+            # needs ("404: a mirror serves the same path" / "503: try somewhere else")
+            raise ArtifactFailure(str(err), status=int(err.code), code=ArtifactFailure.SOURCE_ANSWERED) from err
+        except (URLError, OSError) as err:  # URLError for a request that never became a response
+            raise _unreachable(err) from err
+        with res, open(path, "wb") as fh:
             total = 0
             while True:
-                chunk = res.read(CHUNK)
+                try:
+                    chunk = res.read(CHUNK)
+                except (HTTPException, OSError) as err:
+                    # the connection died once the bytes had started: a body that
+                    # ended early is a body that did not arrive
+                    raise _unreachable(err) from err
                 if not chunk:
                     break
                 total += len(chunk)

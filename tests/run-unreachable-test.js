@@ -35,7 +35,7 @@ const ROOT = path.join(__dirname, "..");
 const MAIN = fs.readFileSync(path.join(ROOT, "ui", "main.js"), "utf8"); // what runs
 const MAIN_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "main.ts"), "utf8");
 const EVENTS = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "render-events.ts"), "utf8");
-const { looksLikeNetwork } = require(path.join(ROOT, "ui", "mirrors.js"));
+const { looksLikeNetwork, NET_CODES } = require(path.join(ROOT, "ui", "mirrors.js"));
 
 // ---- 1. every run:* entry point answers through the one classifier ----
 const sites = (MAIN.match(/return runFailure\(err, \{ winId: e\.sender\.id, slotId \}\)/g) || []).length;
@@ -64,10 +64,19 @@ check(/e\.code === "no_session"[\s\S]{0,200}connectionLost\(/.test(EVENTS),
 const SLOT_OF = (MAIN_SRC.match(/^const slotOf = .*$/m) || [""])[0];
 check(/typeof slotId === "string"/.test(SLOT_OF),
   "the runner found the real slotOf — a slot id that is not a string is the window's default slot, and that rule is not restated here");
-const CLASSIFIER = slicer(MAIN_SRC).region("const NET_CODES =", "runFailure");
+// The list itself lives in ui/mirrors.js now (`NET_CODES`, beside the classifier
+// that needs the same distinction), and main.ts takes it from there — so the
+// slice starts at that import line and `mirrors` is a stub global below, exactly
+// like the two other things the classifier touches.
+const CLASSIFIER = slicer(MAIN_SRC).region("const { NET_CODES } = mirrors;", "runFailure");
+check(/const \{ NET_CODES \} = mirrors;/.test(CLASSIFIER) && /function unreachableSession/.test(CLASSIFIER),
+  "the runner found the classifier in ui/src/host/main.ts — no paraphrase to drift from it");
 
 let drops = [];
 let logged = [];
+// the stubs the slice needs must exist BEFORE it is evaluated: it takes NET_CODES
+// from `mirrors` at its first line
+global.mirrors = { NET_CODES }; // the real list, from the same module
 const api = (0, eval)(
   runnableSnippet(
     "(function () {" +

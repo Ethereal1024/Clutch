@@ -919,12 +919,18 @@ async function main() {
       const spec = (await components.componentSpecs({ index: absentIndex })).specs.find((s) => s.name === "clutch-mirror");
       const handed = await components.artifactFor(spec, { checkout: false, mirrorFallback: [unused.base + "/m"] });
       let answer = "";
+      let refused = null;
       try {
         await components.fetchInstall(base, handed, 8000);
       } catch (e) {
+        refused = e;
         answer = (e && e.message) || "";
       }
       check(/^HTTP Error 404: Not Found$/.test(answer), `a 404 is the host's verdict on the path, quoted in the host's own words (${answer})`);
+      check(
+        Boolean(refused && refused.status === 404 && refused.code === "artifact_source_answered"),
+        `and the fact travels with it, not only the sentence: the source ANSWERED, with 404 (${refused && refused.status}, ${refused && refused.code})`
+      );
       check(unused.seen.length === 0, "and nothing else is asked: the same bytes are at the same path");
     } finally {
       absent.server.close();
@@ -950,12 +956,18 @@ async function main() {
       // paraphrased, and the fetch implementation's wording is not this test's to
       // know (it differs by machine and by how the socket died)
       let alone = "";
+      let died = null;
       try {
         await components.fetchInstall(base, handed, 8000, { mirrorFallback: [] });
       } catch (e) {
+        died = e;
         alone = (e && e.message) || "";
       }
       check(/closed connection|refused|reset|timed?[-_ ]?out/.test(alone), `the release host's own failure is a network one (${alone})`);
+      check(
+        Boolean(died && died.status === 502 && died.code === "artifact_unreachable"),
+        `and it is said as "nothing answered", not as an answer: the receiving host reports the fetch, in its own words (${died && died.status}, ${died && died.code})`
+      );
       let covered = "";
       try {
         await components.fetchInstall(base, handed, 8000);

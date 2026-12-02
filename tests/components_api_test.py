@@ -42,6 +42,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -561,6 +562,48 @@ def main() -> int:
             check(
                 st == 400 and "no artifact" in json.loads(body_json)["error"],
                 "a request with neither a body nor a URL has nothing to install",
+            )
+
+            # the two ways a fetch fails are two facts, and the client's mirror
+            # ladder decides from them (ui/components.js fetchInstall): a source
+            # that ANSWERED keeps its number (so a 404 is an answer — every mirror
+            # serves the same path), and a source that said nothing at all is a
+            # 502 ("the gateway could not reach it") — the one case where asking
+            # somewhere else is worth the bytes
+            st, body_json = _post_manifest(
+                base,
+                "clutch-remote",
+                digest=remote_digest,
+                artifact="clutch-remote",
+                artifact_url=f"{filesource}/no-such-artifact",
+            )
+            answered = json.loads(body_json)
+            check(
+                st == 404 and answered.get("code") == components.ArtifactFailure.SOURCE_ANSWERED,
+                f"a source that answers 404 answers with 404, named as an answer ({st}, {answered.get('code')})",
+            )
+            check(
+                # the reason phrase is the server's own ("File not found" from
+                # http.server, "Not Found" from a real one), so only the shape is
+                # this suite's to know: the fetch's sentence, number and all
+                re.match(r"^HTTP Error 404: \S", str(answered.get("error"))),
+                f"and the sentence is still the fetch's own, for the human who reads it ({answered.get('error')})",
+            )
+            st, body_json = _post_manifest(
+                base,
+                "clutch-remote",
+                digest=remote_digest,
+                artifact="clutch-remote",
+                artifact_url="http://127.0.0.1:1/clutch-remote",
+            )
+            silent = json.loads(body_json)
+            check(
+                st == components.ArtifactFailure.BAD_GATEWAY and silent.get("code") == components.ArtifactFailure.UNREACHABLE,
+                f"a source nothing answered for is a 502, named as unreachable ({st}, {silent.get('code')})",
+            )
+            check(
+                list((components.root() / components.SCRATCH).iterdir()) == [],
+                "and neither failed fetch left a scratch file behind",
             )
             check(
                 components.installed("clutch-remote") is not None,

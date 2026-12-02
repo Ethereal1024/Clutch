@@ -139,7 +139,12 @@ function fetchBuf(url: string, redirects = 0, timeoutMs = INDEX_TIMEOUT_MS): Pro
       }
       if (res.statusCode !== 200) {
         res.resume();
-        return reject(new Error(`HTTP ${res.statusCode} for ${url}`));
+        // the status rides on the error, so the mirror ladder weighs the host's
+        // own number (ui/mirrors.js looksLikeNetwork) instead of finding "HTTP
+        // 503" again in this sentence
+        const refusal: any = new Error(`HTTP ${res.statusCode} for ${url}`);
+        refusal.status = res.statusCode;
+        return reject(refusal);
       }
       const chunks = [];
       res.on("data", (c) => {
@@ -150,9 +155,19 @@ function fetchBuf(url: string, redirects = 0, timeoutMs = INDEX_TIMEOUT_MS): Pro
       res.on("error", reject);
     });
     req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(`timed out after ${timeoutMs}ms fetching ${url}`));
+      // silence, not a refusal: the request never became an answer, which is a
+      // fact about this road to the bytes (the ladder may try another prefix)
+      const stalled: any = new Error(`timed out after ${timeoutMs}ms fetching ${url}`);
+      stalled.network = true;
+      stalled.code = "ETIMEDOUT";
+      req.destroy(stalled);
     });
-    req.on("error", reject);
+    req.on("error", (e: any) => {
+      // a socket error is the same kind of fact, and node's code already says so;
+      // marking it keeps the classifier from having to recognise the wording
+      if (e && typeof e.status !== "number") e.network = true;
+      reject(e);
+    });
   });
 }
 
@@ -279,7 +294,9 @@ function createAndroidArtifactProvider({
         const reason = (e && e.message) || String(e);
         if (i === 0) first = reason;
         else tried.push(places[i].prefix);
-        if (i === places.length - 1 || !mirrors.looksLikeNetwork(reason)) {
+        // the ERROR, not its sentence: fetchBuf hangs the status on it and marks
+        // a request that never became an answer
+        if (i === places.length - 1 || !mirrors.looksLikeNetwork(e)) {
           throw tried.length ? new Error(coveredFailure(first, tried, reason)) : e;
         }
         tunnelLog(`[artifact] index fetch failed (${reason}); trying ${places[i + 1].prefix}`);
@@ -312,7 +329,7 @@ function createAndroidArtifactProvider({
         const reason = (e && e.message) || String(e);
         if (i === 0) first = reason;
         else tried.push(places[i].prefix);
-        if (i === places.length - 1 || !mirrors.looksLikeNetwork(reason)) {
+        if (i === places.length - 1 || !mirrors.looksLikeNetwork(e)) {
           throw tried.length ? new Error(coveredFailure(first, tried, reason)) : e;
         }
         tunnelLog(`[artifact] tar fetch failed (${reason}); trying ${places[i + 1].prefix}`);

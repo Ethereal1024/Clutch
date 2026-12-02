@@ -30,6 +30,21 @@ async function main() {
     check(here.includes("pkexec sh -c"), "this desktop prefers polkit's prompt (the same helper the app update uses)");
     check(here.includes('RUN="sudo -S sh -c"'), "and still has sudo as the fallback a root/passwordless box needs");
     check(here.includes('if [ "$(id -u)" = 0 ]; then RUN="sh -c"'), "root installs directly, with no prompt at all");
+
+    // three verdicts, three exit statuses — the answer this command gives without
+    // anyone having to read its words
+    check(
+      far.includes("then echo PRESENT; exit 0;") && far.includes("echo INSTALL_FAILED; exit 5"),
+      "the command states its verdicts as exit statuses: 0 present, 5 refused"
+    );
+    check(
+      far.includes("echo INSTALLED; exit 1") && far.includes("echo NO_PACKAGE_MANAGER; exit 3"),
+      "and 1 installed, 3 no package manager"
+    );
+    check(
+      !/\$RUN [^;]*; *(echo INSTALLED; exit 1|\{ echo INSTALLED)/.test(far),
+      "the success exit is taken in the outer shell, so a sudo child cannot report success as a failure"
+    );
   }
 
   // ---- 3. the runner: verdicts are data, never a throw ----
@@ -39,7 +54,7 @@ async function main() {
     const installed = await facilities.ensureFacilities(
       async (cmd, timeout, binary, stdin) => {
         seen.push({ cmd, timeout, binary, stdin });
-        return { code: 0, stdout: "INSTALLED\n", stderr: "" };
+        return { code: 1, stdout: "INSTALLED\n", stderr: "" };
       },
       ["curl", "python"],
       { secret: "s3cret", log: (m) => lines.push(m) }
@@ -55,6 +70,36 @@ async function main() {
       { log: () => {} }
     );
     check(/already present/.test(present[0]), "a facility already there is reported, and nothing is installed");
+
+    // the verdict is the EXIT STATUS the command set, not the words in the output:
+    // the same successful install reported with a word this app does not use is
+    // still an install, and a package manager's own "INSTALLED" in its log is not
+    const quiet = await facilities.ensureFacilities(
+      async () => ({ code: 1, stdout: "Reading package lists...\n", stderr: "" }),
+      ["curl"],
+      { log: () => {} }
+    );
+    check(/installed curl/.test(quiet[0]), "a successful install is read from the exit status, not from the echo");
+
+    const bragging = await facilities.ensureFacilities(
+      async () => ({ code: 5, stdout: "E: curl INSTALLED already? no\n", stderr: "" }),
+      ["curl"],
+      { log: () => {} }
+    );
+    check(
+      /could not install curl/.test(bragging[0]),
+      "and a failure whose output happens to say INSTALLED is still a failure"
+    );
+
+    const noManager = await facilities.ensureFacilities(
+      async () => ({ code: 3, stdout: "NO_PACKAGE_MANAGER\n", stderr: "" }),
+      ["curl"],
+      { log: () => {} }
+    );
+    check(
+      /no package manager/.test(noManager[0]) && /exit 3/.test(noManager[0]),
+      "a machine with no package manager gets its own sentence, not the last line of its output"
+    );
 
     const failed = await facilities.ensureFacilities(
       async () => ({ code: 5, stdout: "", stderr: "E: Could not open lock file\n" }),

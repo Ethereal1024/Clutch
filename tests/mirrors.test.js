@@ -243,6 +243,37 @@ function main() {
     mirrors.looksLikeNetwork("the target machine did not answer: HTTP Error 502: Bad Gateway"),
     "and a status in the middle of a sentence still counts"
   );
+  // a bare three-digit number is a byte count far more often than a status: the
+  // scrape only reads one where the sentence says it is one
+  check(
+    !mirrors.looksLikeNetwork("wrote 500 bytes to the partial file"),
+    "a byte count that happens to be a retryable status is not a network failure"
+  );
+  check(!mirrors.looksLikeNetwork("the index lists 502 entries"), "nor an entry count");
+  check(
+    mirrors.looksLikeNetwork("status 503 from the accelerator"),
+    "while a number the sentence calls a status is read as one"
+  );
+  check(
+    mirrors.looksLikeNetwork({ status: 504, message: "install refused (504)" }),
+    "the status on the error itself is the first thing read"
+  );
+  check(
+    !mirrors.looksLikeNetwork({ status: 404, message: "install refused (404)" }),
+    "and a 404 on the error is the source's answer, not something to retry elsewhere"
+  );
+  check(
+    mirrors.looksLikeNetwork({ network: true, message: "the request never arrived" }),
+    "a request that never became an answer says so, in a word nobody has to search a sentence for"
+  );
+  check(
+    mirrors.looksLikeNetwork({ code: "ECONNREFUSED", message: "connect failed" }),
+    "and the socket's own code is a fact, not a wording"
+  );
+  check(
+    mirrors.NET_CODES.has("ECONNRESET") && mirrors.RETRY_STATUS.has(503),
+    "the two lists are exported: the session classifier (main.ts) reads the same socket codes"
+  );
 
   clearUser();
   fs.rmSync(HOME, { recursive: true, force: true });

@@ -71,9 +71,22 @@ function sources(url) {
 // (the unauthenticated rate limit), 401, 400 are verdicts about the request, not
 // about this machine's road to it. A 5xx, a timeout, a socket error, a body that
 // is not JSON — those are the road, and a different prefix is a different road.
+//
+// Read off the error's own status, which `httpFailure` below puts there: this used
+// to re-find the same number in this file's own sentence with `/HTTP (\d{3})/`,
+// so the transport, the decision and the wording were three pieces of one fact.
 function answered(err) {
-  const m = String((err && err.message) || err).match(/HTTP (\d{3})\b/);
-  return Boolean(m) && Number(m[1]) < 500;
+  const status = err && typeof err.status === "number" ? err.status : 0;
+  return status >= 400 && status < 500;
+}
+
+// A response that was not ok, as an error that CARRIES its status. The sentence
+// still names the number and the place (that is what a person reads), and the
+// status is a fact on the object (that is what `answered` reads).
+function httpFailure(status, place) {
+  const err: any = new Error(`HTTP ${status || 0} from ${place}`);
+  err.status = Number(status) || 0;
+  return err;
 }
 
 // One read, through each place in turn until one of them does not fail for a
@@ -189,7 +202,7 @@ function createUpdateService(opts: any = {}) {
             headers: { Accept: "application/vnd.github+json" },
             signal,
           });
-          if (!res || !res.ok) throw new Error(`HTTP ${(res && res.status) || 0} from ${place}`);
+          if (!res || !res.ok) throw httpFailure(res && res.status, place);
           try {
             return await res.json();
           } catch (e) {
@@ -293,7 +306,7 @@ function createUpdateService(opts: any = {}) {
         const done = () => clearTimeout(stall);
         try {
           const res = await theFetch()(place, { signal });
-          if (!res || !res.ok) throw new Error(`HTTP ${(res && res.status) || 0} from ${place}`);
+          if (!res || !res.ok) throw httpFailure(res && res.status, place);
           const header = (name) =>
             Number((res.headers && typeof res.headers.get === "function" && res.headers.get(name)) || 0);
           const total = expectSize || header("content-length") || 0;

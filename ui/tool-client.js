@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tool-client.ts and run `npm run build:host`.
-// source sha256: 74c010f29b72a722bd7eb03b5d0e3b903e46f4b6c1dd981a2aa021bbcd72046d
+// source sha256: 7ffe685b98f44efdbded87986be07f86137af7ea2fde738208f13207e686cce1
 
 // One tool call, run where the tools are: POST /api/exec from the host half (P3).
 //
@@ -115,9 +115,23 @@ async function call(url, { method, body, timeoutMs, signal }) {
  * Whether this refusal means "the call you are asking about is still running",
  * which is the one 409 worth waiting on: the session keeps `tool_call_id` in
  * `exec_cancels` for exactly as long as a call with it is on the wire.
+ *
+ * The session says so in the answer's `code` (agent/api/exec.py), and the same
+ * 409 shape carries other refusals — "no project is open", a write refused because
+ * another session runs the project — each with its own code. Those are not this
+ * one, and a client that recognised them by the sentence would be waiting on a
+ * call that was refused.
+ *
+ * The sentence is still read when NO code arrives: a session on a machine that
+ * this client's upgrade has not reached yet answers the older way, and refusing to
+ * wait on it would turn a live call into a duplicate one.
  */
 function alreadyInFlight(e) {
-    return Boolean(e && e.status === 409 && /already in flight/.test(String(e.message || "")));
+    if (!e || e.status !== 409)
+        return false;
+    if (e.code)
+        return e.code === "already_in_flight";
+    return /already in flight/.test(String(e.message || ""));
 }
 /**
  * Wait before asking again — and give the wait up the moment the caller's Stop

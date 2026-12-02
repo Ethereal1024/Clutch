@@ -137,8 +137,14 @@ class ExecMixin:
         cancel = _CallCancel()
         with self._state.lock:
             if tool_call_id in self._state.exec_cancels:
+                # the code is the answer: a client that has to wait on this knows
+                # it by `already_in_flight`, not by recognising this sentence
                 return self._json(
-                    {"error": "a call with this tool_call_id is already in flight"}, status=409
+                    {
+                        "error": "a call with this tool_call_id is already in flight",
+                        "code": "already_in_flight",
+                    },
+                    status=409,
                 )
             answered = self._answered(tool_call_id, name, arguments)
             if answered is None:

@@ -378,6 +378,21 @@ async function section7() {
     "and it IS retried through every configured place (" + dead.calls.length + " of " + sources(core.RELEASE_URL).length + "), because a different prefix is a different road"
   );
 
+  // a 5xx is the road too — and the decision is read off the status the response
+  // carried, not off this service's own sentence about it
+  const busy = fakeNet();
+  busy.status = 503;
+  const busySvc = serviceFor({ fetchImpl: busy.fetch });
+  const retriedCheck = await busySvc.check({ current: "0.1.60" });
+  check(
+    retriedCheck.ok === false && /HTTP 503/.test(retriedCheck.error),
+    "a 503 from the release page is a failed check that names the status (" + retriedCheck.error + ")"
+  );
+  check(
+    busy.calls.length === sources(core.RELEASE_URL).length,
+    "and it IS retried through the mirrors: a 5xx is about the road (" + busy.calls.length + " asks)"
+  );
+
   // the body is not the JSON the API promises (a captive portal, an error page)
   const html = fakeNet();
   html.release = { json: null };
