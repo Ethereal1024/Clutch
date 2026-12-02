@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/server-bootstrap.ts and run `npm run build:host`.
-// source sha256: 9d5467ff502d23efa5e88bf7eca02d75155ab39b6d359ec121bfb3e71079eb53
+// source sha256: c048733e07d1fb1d50ffdd8c096bd649c51eb3d2baecccdeb1c7d01823f35b5f
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -11,6 +11,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { supervisorProbe, supervisorIdentity, supervisorShutdown, } = require("./supervisor-client");
+const procstat = require("./procstat");
 const SUPERVISOR_PORT = parseInt(process.env.CLUTCH_SUPERVISOR_PORT || "8890", 10); // fixed machine-wide single instance
 const HEALTH_TIMEOUT_MS = 20_000; // PyInstaller onefile extracts on first run
 const HEALTH_POLL_MS = 250;
@@ -79,14 +80,24 @@ function ownBuild() {
 // an exit for when its last session is gone, and it never is while the new app's
 // windows keep claiming sessions on it. So this returns whether the port is
 // actually free, and ensureSupervisor decides what to tell the user.
+//
+// With a pid, "it is gone" is that PROCESS's exit, asked of the kernel
+// (procstat.state — the same three verdicts every other release in this tree is
+// settled with) and not of the port. A port that still answers can be a
+// predecessor mid-shutdown (a SIGTERM'd supervisor stops its sessions first,
+// which can outlast this window) or a stranger that took the port; a port that
+// went quiet proves nothing either. The start tick is read BEFORE the signal,
+// because a number alone is recycled the moment the process dies.
 async function retireSupervisor(seen) {
-    if (seen.pid && seen.pid !== process.pid) {
+    const pid = seen.pid && seen.pid !== process.pid ? seen.pid : null;
+    const started = pid ? procstat.starttime(pid) : null;
+    if (pid) {
         try {
-            process.kill(seen.pid, "SIGTERM");
-            console.log(`[server-bootstrap] retiring supervisor pid ${seen.pid} (build ${seen.version || "unknown"})`);
+            process.kill(pid, "SIGTERM");
+            console.log(`[server-bootstrap] retiring supervisor pid ${pid} (build ${seen.version || "unknown"})`);
         }
         catch (e) {
-            console.error(`[server-bootstrap] could not signal supervisor pid ${seen.pid}:`, e && e.message);
+            console.error(`[server-bootstrap] could not signal supervisor pid ${pid}:`, e && e.message);
             supervisorShutdown(localBase); // polite second chance: arm its idle exit
         }
     }
@@ -95,7 +106,12 @@ async function retireSupervisor(seen) {
     }
     const deadline = Date.now() + RETIRE_TIMEOUT_MS;
     while (Date.now() < deadline) {
-        if ((await supervisorProbe(localBase)) === "down")
+        const verdict = pid ? procstat.state(pid, started) : "unknown";
+        if (verdict === "dead")
+            return true;
+        // no /proc on this host (Windows, macOS): the port is the only witness there
+        // is, and it is used as the fallback rather than inventing an answer
+        if (verdict === "unknown" && (await supervisorProbe(localBase)) === "down")
             return true;
         await sleep(RETIRE_POLL_MS);
     }
@@ -147,6 +163,7 @@ async function ensureSupervisor() {
     if (!spec)
         return false;
     console.log(`[server-bootstrap] spawning supervisor: ${spec.cmd} ${spec.args.join(" ")}`);
+    let childExit = null; // {code, signal} — the child's own answer, if it gave one
     supervisorChild = spawn(spec.cmd, spec.args, {
         cwd: spec.cwd,
         detached: process.platform !== "win32",
@@ -158,14 +175,27 @@ async function ensureSupervisor() {
     supervisorChild.on("error", (e) => console.error("[server-bootstrap] supervisor spawn error:", e.message));
     supervisorChild.on("exit", (code, sig) => {
         console.log(`[server-bootstrap] supervisor exited (code=${code} signal=${sig})`);
+        childExit = { code, signal: sig };
         supervisorChild = null;
     });
     const deadline = Date.now() + HEALTH_TIMEOUT_MS;
     while (Date.now() < deadline) {
         if ((await supervisorProbe(localBase)) === "up")
             return true;
+        // The child's own exit is an answer, and it is not the same answer as "slow":
+        // a missing bundle, a bad interpreter, a port already taken — each ends in a
+        // status and a line of stderr, and waiting out the rest of the budget for a
+        // health reply that cannot come reported it as a timeout twenty seconds later
+        // and sent the reader looking for a slow machine instead of at the exit code.
+        if (childExit) {
+            console.error(`[server-bootstrap] supervisor exited before it answered ` +
+                `(code=${childExit.code} signal=${childExit.signal}) — this is a failed start, not a slow one`);
+            return false;
+        }
         await sleep(HEALTH_POLL_MS);
     }
+    console.error(`[server-bootstrap] supervisor is running but did not answer on port ${SUPERVISOR_PORT} ` +
+        `within ${HEALTH_TIMEOUT_MS} ms — still starting, or bound somewhere else`);
     return false;
 }
 // `localBase` is what makes this machine an EXECUTOR (ui/executors.ts): the base

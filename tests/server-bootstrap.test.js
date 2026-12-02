@@ -236,6 +236,40 @@ async function main() {
   assert(await ensureSupervisor(), "a second wake on a running supervisor is a probe, not a spawn");
   await waitFor("supervisor idle-exits after the wake", async () => !(await supervisorUp()), 20000);
 
+  // ---- a child that dies on its feet is a failed start, not a slow one ----
+  // A missing bundle, a bad interpreter, a port already taken: each ends the
+  // supervisor PROCESS with a status and a line of stderr. The wait used to poll
+  // only the port, so it reported a 20 s timeout ("slow machine") twenty seconds
+  // after the exit code that had already answered. The child's exit is read as an
+  // answer, at the moment it happens.
+  {
+    const childProcess = require("child_process");
+    const realSpawn = childProcess.spawn;
+    childProcess.spawn = (cmd, args, opts) =>
+      realSpawn(process.execPath, ["-e", "process.exit(3)"], {
+        cwd: opts && opts.cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    const said = [];
+    const realErr = console.error;
+    console.error = (...a) => said.push(a.join(" "));
+    let ok, waited;
+    try {
+      const t0 = Date.now();
+      ok = await fresh().ensureSupervisor();
+      waited = Date.now() - t0;
+    } finally {
+      childProcess.spawn = realSpawn;
+      console.error = realErr;
+    }
+    assert.strictEqual(ok, false, "a supervisor that exits before answering is a failed start");
+    assert(waited < 5000, `it is reported as soon as it exits, not after the health budget (waited ${waited} ms)`);
+    assert(
+      said.some((l) => l.includes("exited before it answered") && l.includes("code=3")),
+      `the exit status is what is reported: ${said.join(" | ")}`
+    );
+  }
+
   // ---- the upgrade trap: a PREVIOUS build's supervisor holding this port ----
   // The old host outlives the app (its sessions postpone the idle-exit), so the
   // new app used to reuse it and every host-side call kept running the code the
