@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 0633e551b4a24a64a19276bbd1bca8d5ef8c0fa320cb23cc7b7d0ab33e670e1e
+// sources sha256: 72b84bf6d053a7b430f793e21cc7caf770eb4c924df43ca9caa6780b00f7f2ec
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -2577,6 +2577,28 @@
   function trustArmed() {
     return localStorage.getItem("clutch_trust_all") === "1";
   }
+  function paintTrustState(on) {
+    localStorage.setItem("clutch_trust_all", on ? "1" : "0");
+    els.trust.classList.toggle("trust-on", on);
+    els.trust.title = on ? `trust mode ON \u2014 prompts auto-allow after ${TRUST_COUNTDOWN_S}s unless denied. Click to disable.` : `trust mode OFF \u2014 every prompt waits. Click to auto-allow after ${TRUST_COUNTDOWN_S}s.`;
+    paintTrustBtn();
+  }
+  async function trustOnHost(base) {
+    try {
+      const answer2 = await apiFetch("/api/permission/trust", { base, timeout: 5e3 });
+      return answer2 && typeof answer2.armed === "boolean" ? answer2.armed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  async function adoptTrustFromHost(base = state.apiBase) {
+    if (!base) return;
+    const armed = await trustOnHost(base);
+    if (armed === null || armed === trustArmed()) return;
+    paintTrustState(armed);
+    if (!armed) stopTrustCountdown();
+    else if (pendingPerm) startTrustCountdown();
+  }
   async function pushTrustArmed() {
     const bases = /* @__PURE__ */ new Set();
     if (state.apiBase) bases.add(state.apiBase);
@@ -2589,15 +2611,13 @@
         )
       )
     );
+    await adoptTrustFromHost();
   }
   function paintTrustBtn() {
     els.trust.textContent = trustArmed() ? "\u{1F6E1} Trusted" : "\u{1F6E1} Trust";
   }
   function setTrustArmed(on) {
-    localStorage.setItem("clutch_trust_all", on ? "1" : "0");
-    els.trust.classList.toggle("trust-on", on);
-    els.trust.title = on ? `trust mode ON \u2014 prompts auto-allow after ${TRUST_COUNTDOWN_S}s unless denied. Click to disable.` : `trust mode OFF \u2014 every prompt waits. Click to auto-allow after ${TRUST_COUNTDOWN_S}s.`;
-    paintTrustBtn();
+    paintTrustState(on);
     pushTrustArmed();
     if (!on) stopTrustCountdown();
     else if (pendingPerm) startTrustCountdown();

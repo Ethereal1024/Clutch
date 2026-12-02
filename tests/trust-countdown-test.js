@@ -42,10 +42,32 @@ Date.now = () => nowMs;
 // the trust block mirrors the armed flag to the backend; the session address
 // lives in the shared state leaf (ui/src/renderer/state.ts), so the stub is the
 // real leaf, and the fetch is a global the way the app supplies it
+// the trust block mirrors the armed flag to the backend AND asks what landed: the
+// session's own flag is what counts down, so it is what gets painted. This stub is
+// a far side that can hold a value, take a push or not, and answer the question or
+// not (an older agent has no GET for it).
 let trustPushes = [];
+let trustReads = [];
+let hostTrust = null; // what the session holds; null = nothing has armed it yet
+let pushLands = true; // false: the far side's own value stands (a second window)
+let hostAnswers = true; // false: no GET for this flag at all
 global.state = stateStub();
 global.state.apiBase = null; // no session yet: pushTrustArmed() is a no-op
-global.apiFetch = async (p, opts) => { trustPushes.push({ path: p, body: opts && opts.body }); return {}; };
+global.apiFetch = async (p, opts) => {
+  const method = (opts && opts.method) || "GET";
+  if (method === "POST") {
+    trustPushes.push({ path: p, body: opts && opts.body });
+    if (pushLands) hostTrust = !!(opts && opts.body && opts.body.armed);
+    return { status: "ok", armed: hostTrust };
+  }
+  trustReads.push(p);
+  if (!hostAnswers) {
+    const e = new Error("not found");
+    e.status = 404;
+    throw e;
+  }
+  return hostTrust === null ? {} : { armed: hostTrust };
+};
 
 // the wake hooks read document.hidden
 global.document = { hidden: false, addEventListener: () => {} };
@@ -237,6 +259,53 @@ const closePermSrc = fnBody("closePerm");
     "a (re)connect re-pushes the flag: a replaced session starts disarmed"
   );
   check(/apiFetch\("\/api\/permission\/trust"/.test(fnBody("pushTrustArmed")), "the push is a POST to the permission trust endpoint");
+
+  // ---- 14) the button paints what the SESSION holds, never this page's copy ----
+  // The flag that decides runs in the gate, so the page does not own it: a second
+  // window on the same session can have pushed the other value, and a push of ours
+  // can fail against a session replaced under this window. Either way the button
+  // used to go on painting the copy it was holding — 🛡 Trusted over prompts that
+  // were all waiting, or (the one with teeth) "every prompt waits" over prompts
+  // that were auto-allowing. So the push is followed by the question "what do you
+  // hold now?", and the answer is what gets painted.
+  trustReads = [];
+  global.state.apiBase = "http://127.0.0.1:8890";
+  hostTrust = true; // armed by another window…
+  pushLands = false; // …and this page's push does not change that
+  store.clutch_trust_all = "0";
+  trustBtn.textContent = "🛡 Trust";
+  await pushTrustArmed();
+  check(trustReads.length >= 1 && trustReads[0] === "/api/permission/trust",
+    "the push is followed by the question: what does the session hold now?");
+  check(store.clutch_trust_all === "1" && trustBtn.textContent === "🛡 Trusted" && trustBtn.classes.has("trust-on"),
+    `the session's answer is what the button paints (got ${JSON.stringify(trustBtn.textContent)})`);
+
+  // the reverse, the one with teeth: the session is NOT armed, so an armed page
+  // must stop pretending — and the countdown it started stops with the label
+  global.pendingPerm = { request_id: "r8" };
+  startTrustCountdown();
+  check(allowBtn.textContent === "Allow (10s)", "armed: the prompt counts down on this page");
+  hostTrust = false;
+  store.clutch_trust_all = "1";
+  trustBtn.textContent = "🛡 Trusted";
+  await pushTrustArmed(); // pushLands is still false: the session keeps its own value
+  check(store.clutch_trust_all === "0" && trustBtn.textContent === "🛡 Trust",
+    "a session that is not armed is painted over an armed copy: the truth wins");
+  check(allowBtn.textContent === "Allow" && advance() === 0,
+    "and the countdown that page was running stops with it");
+  global.pendingPerm = null;
+
+  // no answer is not an answer: an agent that predates the question, or a road that
+  // failed, leaves the copy exactly as it was (the next connect pushes it again)
+  hostAnswers = false;
+  store.clutch_trust_all = "1";
+  trustBtn.textContent = "🛡 Trusted";
+  await pushTrustArmed();
+  check(store.clutch_trust_all === "1" && trustBtn.textContent === "🛡 Trusted",
+    "a session that cannot be asked changes nothing: the page's copy stands");
+  hostAnswers = true;
+  pushLands = true;
+  global.state.apiBase = null;
 
   summary("trust-countdown-test");
 })().catch((e) => {

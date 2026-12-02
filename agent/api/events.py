@@ -69,13 +69,29 @@ class EventsMixin:
                 return self._json({"status": "ok"})
         self._json({"error": "request not found or already resolved"}, status=404)
 
+    def _permission_trust_state(self) -> None:
+        """What this session holds: {armed: bool}. A read, and nothing else.
+
+        The page's localStorage entry is a CACHE — what it paints before it can
+        ask — and this is the value it paints when it has asked: the toggle's
+        meaning lives here (PermissionGate.trust reads RunState.trust_armed), and
+        another window on the same session can be the one that moved it. Answering
+        it costs one boolean; guessing it cost the page a 🛡 that decided nothing
+        (armed on the page, disarmed here: every prompt waits) or worse, a page
+        that said every prompt waits while they were auto-allowing.
+        """
+        self._json({"armed": bool(self._state.trust_armed)})
+
     def _permission_trust(self) -> None:
         """Arm/disarm the far-side trust countdown: {armed: bool}.
 
         The page owns the toggle (ui/js/permissions.js, localStorage
         clutch_trust_all) and mirrors it here on every change and on every
         (re)connect — a session can be replaced under a window (self-heal,
-        re-claim), and a fresh one starts disarmed. What the flag MEANS lives in
+        re-claim), and a fresh one starts disarmed. The copy is only a copy: after
+        every push the page asks what landed (`_permission_trust_state`, GET) and
+        paints that, so a push that did not take cannot leave it showing a mode
+        nothing is in. What the flag MEANS lives in
         PermissionGate.trust: while it reads true an ask answers itself with
         allow after TRUST_COUNTDOWN_S. It is here rather than only on the page
         because the page is not always running — a backgrounded phone freezes

@@ -79,6 +79,12 @@ class RoutingMixin:
             # the address bar's one question: dir, file, or nothing yet (the
             # create offer). Absent is data here, never a 404.
             self._fs_stat()
+        elif path == "/api/permission/trust":
+            # what the far side HOLDS, asked rather than assumed. The page's copy
+            # of the flag is what it paints before anyone answered; this is the
+            # answer it paints after, and the one that decides whether an ask
+            # auto-allows (RunState.trust_armed, read live by the gate).
+            self._permission_trust_state()
         elif path == "/api/settings":
             self._settings_get()
         elif path == "/api/host":

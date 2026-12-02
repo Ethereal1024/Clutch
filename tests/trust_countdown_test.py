@@ -49,7 +49,7 @@ from agent.core.permission import (
 from agent.project import create_project
 from agent.server import RunState, build
 from agent.tools.workspace import LocalWorkspace
-from tests.testsupport import check, http_post, ui_source
+from tests.testsupport import check, http_get, http_post, ui_source
 
 # an ask-triggering call (like gate_detach_test): "echo hi" is auto-allowed and
 # never reaches the gate, so it could not tell trust mode's clock from no clock
@@ -294,6 +294,28 @@ def _endpoint_arms_the_live_gate() -> None:
             check(json.loads(body) == {"status": "ok", "armed": False}, f"disarming is echoed ({body!r})")
             check(state.trust_armed is False and gate.trust() is False, "disarm reaches the gate too")
 
+            # the flag is not only WRITTEN, it can be ASKED. The page's copy is
+            # what it paints before anyone answered; this session's own flag is
+            # what decides, and another window on the same session can be the one
+            # that moved it — so the page asks after every push and paints THIS.
+            status, body = http_get(url)
+            check(
+                status == 200 and json.loads(body) == {"armed": False},
+                f"a GET says what this session holds ({status} {body!r})",
+            )
+            http_post(url, {"armed": True})
+            status, body = http_get(url)
+            check(
+                status == 200 and json.loads(body) == {"armed": True},
+                f"and an arm is what it reads back ({body!r})",
+            )
+            status, body = http_get(url)
+            check(
+                json.loads(body) == {"armed": True} and state.trust_armed is True,
+                "asking is a READ: it changes nothing",
+            )
+            http_post(url, {"armed": False})  # back to disarmed for the checks below
+
             status, body = http_post(url)  # empty body: {armed: false} is a disarm
             check(status == 200, f"an empty body is accepted ({status} {body!r})")
             check(json.loads(body)["armed"] is False, f"an empty body disarms ({body!r})")
@@ -324,7 +346,7 @@ def main() -> int:
     _constants_stay_in_step()
     print("ok - the gate's countdown and the page's label are the same seconds")
     _endpoint_arms_the_live_gate()
-    print("ok - POST /api/permission/trust arms the flag the live gate reads")
+    print("ok - POST /api/permission/trust arms the flag the live gate reads, and a GET says what it holds")
     print("all checks passed")
     return 0
 

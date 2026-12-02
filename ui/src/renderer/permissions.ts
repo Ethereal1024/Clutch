@@ -138,6 +138,49 @@ export function trustArmed() {
   return localStorage.getItem("clutch_trust_all") === "1";
 }
 
+// Paint the toggle from ONE value, and nothing else. This is split out of
+// setTrustArmed because two different people can change the flag: the user of this
+// page (which is also a claim to push), and the session itself — another window on
+// the same session moved it, or the push never landed. Only the user has anything
+// to push; the session's answer is merely painted (see adoptTrustFromHost).
+function paintTrustState(on: boolean) {
+  localStorage.setItem("clutch_trust_all", on ? "1" : "0");
+  els.trust.classList.toggle("trust-on", on);
+  els.trust.title = on
+    ? `trust mode ON — prompts auto-allow after ${TRUST_COUNTDOWN_S}s unless denied. Click to disable.`
+    : `trust mode OFF — every prompt waits. Click to auto-allow after ${TRUST_COUNTDOWN_S}s.`;
+  paintTrustBtn();
+}
+
+// What the SESSION holds, asked of it. This is the value that decides — the gate
+// counts down on RunState.trust_armed, not on this page — so it is also the value
+// the button must paint. `null` means nobody answered: no session, an older agent
+// with no GET for it, a road that failed. No answer is not a value; the copy stays
+// exactly what it was.
+async function trustOnHost(base: string): Promise<boolean | null> {
+  try {
+    // bounded well below apiFetch's 30s: this is a correction to a paint, not a
+    // step anyone is waiting on, and a silent session must not hold it open
+    const answer = await apiFetch("/api/permission/trust", { base, timeout: 5000 });
+    return answer && typeof answer.armed === "boolean" ? answer.armed : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// Paint what the session holds, when the session answered and the copy disagrees.
+// The button describes the session this window is ON, so that is the one asked;
+// the other tabs' sessions are armed by the same push.
+export async function adoptTrustFromHost(base: string = state.apiBase) {
+  if (!base) return;
+  const armed = await trustOnHost(base);
+  if (armed === null || armed === trustArmed()) return;
+  paintTrustState(armed);
+  // the flag a prompt is counting down on just moved under it: follow it here too
+  if (!armed) stopTrustCountdown();
+  else if (pendingPerm) startTrustCountdown();
+}
+
 // Mirror the armed flag to the backend, which is what actually counts down.
 // Best effort by design: a push that cannot land (no backend yet, a session
 // being replaced) costs nothing, because the page's own clock still answers a
@@ -158,6 +201,12 @@ export async function pushTrustArmed() {
       )
     )
   );
+  // The push is a claim about the far side, and the far side is what decides: ask
+  // what landed and paint THAT. A push that did not take (the session was replaced
+  // under this window, another window pushed after us) used to leave the button
+  // showing a mode nothing was in — 🛡 Trusted over prompts that were all waiting,
+  // or the reverse, which is the one with teeth.
+  await adoptTrustFromHost();
 }
 
 export function paintTrustBtn() {
@@ -165,12 +214,7 @@ export function paintTrustBtn() {
 }
 
 export function setTrustArmed(on) {
-  localStorage.setItem("clutch_trust_all", on ? "1" : "0");
-  els.trust.classList.toggle("trust-on", on);
-  els.trust.title = on
-    ? `trust mode ON — prompts auto-allow after ${TRUST_COUNTDOWN_S}s unless denied. Click to disable.`
-    : `trust mode OFF — every prompt waits. Click to auto-allow after ${TRUST_COUNTDOWN_S}s.`;
-  paintTrustBtn();
+  paintTrustState(on);
   pushTrustArmed(); // arm the far-side clock too: it is the one that keeps ticking
   if (!on) stopTrustCountdown();
   else if (pendingPerm) startTrustCountdown(); // arming mid-prompt starts the clock now
