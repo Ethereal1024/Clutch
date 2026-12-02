@@ -423,6 +423,14 @@ async function slotRefusal() {
   }
 }
 
+// Does this failure mean "ask for a secret"? The shell's connect answers with a
+// `code` (ui/src/host/tunnel-connect.ts failureCode), and the two codes a user can
+// answer by TYPING something are the auth family — tested here, inline, because
+// connectTabMachine is sliced out and driven on its own by tests/tab-restore-test.js
+// and a module-level helper would not travel with it. This used to be a regex over
+// the sentence the shell had produced (`/authentication/i` on res.error): a decision
+// that crossed the process boundary as prose, so rewording a verdict in the host
+// could silently stop the page from ever asking for a password again.
 export async function handleSshConnect(host, user, port, statusEl, opts: any = {}) {
   // same door as connConnect, reached from the picker's New-connection popup, the
   // bar's Retry and the outage redial (conn-lost.ts): every one of them is an
@@ -460,7 +468,7 @@ export async function handleSshConnect(host, user, port, statusEl, opts: any = {
     // try keys/agent first (plus any secret the tunnel has cached for this
     // host); only prompt when auth still fails
     let res = await dial({ host, user, port: Number(port) });
-    if (!res.ok && res.error && /authentication/i.test(res.error)) {
+    if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
       const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
       if (!pw) {
         setFsConnectError("connection cancelled", statusEl, door);
@@ -581,7 +589,7 @@ export async function connectTabMachine(machine): Promise<string> {
     // a second host gets the hop for THAT host instead of renaming the window's
     // own (tunnel-core: a pinned, named hop never renames — it is refused)
     let res = await window.clutchTunnel.connect({ host, user, port, endpoint: true });
-    if (!res.ok && res.error && /authentication/i.test(res.error)) {
+    if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
       // the cached secret did not authenticate (changed password, or none was ever
       // cached for this host): ask HERE, once, and let the host cache what wins so
       // the next boot needs no dialog at all

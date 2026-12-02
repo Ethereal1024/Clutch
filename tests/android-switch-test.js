@@ -233,7 +233,7 @@ async function main() {
       `in the order prove -> spend -> adopt (prove ${prove}, spend ${spend}, adopt ${adopt})`
     );
     check(
-      /if \(!proof \|\| !proof\.ok\) \{[\s\S]*?return \{ ok: false, error, kept: hereId \};/.test(handler),
+      /if \(!proof \|\| !proof\.ok\) \{[\s\S]*?return \{ ok: false, code: [^}]*error, kept: hereId \};/.test(handler),
       "a failed proof answers with the hop that is still standing"
     );
     const beforeSpend = handler.slice(0, spend);

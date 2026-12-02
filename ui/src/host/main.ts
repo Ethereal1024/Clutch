@@ -898,12 +898,15 @@ if (!app.requestSingleInstanceLock()) {
           progress
         );
       } catch (err) {
-        proof = { ok: false, error: (err && err.message) || String(err) };
+        proof = { ok: false, code: "unknown", error: (err && err.message) || String(err) };
       }
       if (!proof || !proof.ok) {
         const error = (proof && proof.error) || "could not connect";
         tunnelLog(`[switch] ${wantId} did not come up (${error}); ${hereId} left exactly as it was`);
-        return { ok: false, error, kept: hereId };
+        // the CODE travels with the sentence: the page decides what to do about a
+        // failure (ask for a secret, offer a retry) from the shell's own
+        // classification, never by matching this text
+        return { ok: false, code: (proof && proof.code) || "unknown", error, kept: hereId };
       }
       // 2. it answered: give up the old hop (a tab still on it keeps the wire)
       const left = await leavePrimaryHop(e.sender.id, { handover: true, except: proof.url });
@@ -919,7 +922,7 @@ if (!app.requestSingleInstanceLock()) {
       // not redial it beside the window's, and the window's ladder takes over the
       // standing intent for the host the user just moved to
       ladderFor(wantId).noteUserLeft();
-      ladderFor(null).noteConnected({ host, user, port });
+      ladderFor(null).noteConnected({ host, user, port, usedSecret: proof.usedSecret });
       tunnelLog(
         `[switch] moved ${hereId} -> ${adopted}; the old hop was spent only after the new one answered`
       );

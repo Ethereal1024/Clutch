@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-core.ts and run `npm run build:host`.
-// source sha256: f089b557a464e66f11501817ab1d93d68ea629ea5bd19a71119bb72b4e8891a6
+// source sha256: 39cdb6943537c6c0eee1b60abe7268cf63824bc653faa59ae4ce17bb5adac52e
 
 "use strict";
 // the tunnel's state object, its wire constants, and the log every phase writes to
@@ -75,6 +75,14 @@ function createTunnelState(id = null, pinned = false) {
         // that, instead of borrowing the verdict for a tunnel the USER stopped:
         // both leave the client null, and they are not the same event.
         wireLost: null,
+        // How the CURRENT hop authenticated, in the only form the next dial needs:
+        // true when this process offered a secret (typed once, or the cached one),
+        // false when it offered none (a key or the agent), undefined when this process
+        // never authenticated this hop at all (taken over from another bound tunnel,
+        // or dialled by a version that did not record it). The ladder asks THIS to know
+        // whether a redial has anything to authenticate with — the hop's own record,
+        // instead of a guess read back out of the settings mirror.
+        usedSecret: undefined,
         sessionForwards: new Set(),
         endListeners: new Set(),
     };

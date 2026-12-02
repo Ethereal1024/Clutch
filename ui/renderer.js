@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: fda03010981e34073c9a38f1b33127d460fc4a465fa63917626a2b43c9f0398f
+// sources sha256: 0f7dafe0f609245d764aec055edbdc1081136e48905f80815b1bed6db6bea2f3
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -6382,7 +6382,7 @@
     setFsConnecting(host, statusEl, door);
     try {
       let res = await dial({ host, user, port: Number(port) });
-      if (!res.ok && res.error && /authentication/i.test(res.error)) {
+      if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
         const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
         if (!pw) {
           setFsConnectError("connection cancelled", statusEl, door);
@@ -6436,7 +6436,7 @@
     let up = false;
     try {
       let res = await window.clutchTunnel.connect({ host, user, port, endpoint: true });
-      if (!res.ok && res.error && /authentication/i.test(res.error)) {
+      if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
         const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
         if (!pw) return "connection cancelled";
         res = await window.clutchTunnel.connect({ host, user, port, password: pw, endpoint: true });

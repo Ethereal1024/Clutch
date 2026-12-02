@@ -102,25 +102,83 @@ function resetBeforeHandshake(e) {
   );
 }
 
+// ---- why a dial failed, as a VALUE -----------------------------------------
+//
+// The verdict a connect hands back used to be ONE SENTENCE, so every caller that
+// had to act on it had to recognise the sentence: this file's own catch tested its
+// own wording to decide whether a cached secret had gone stale, the page re-tested
+// /authentication/ across a process boundary to decide whether to ask for a
+// password, and the ladder re-read the settings mirror to guess whether a redial
+// could authenticate at all. All three are questions the attempt itself already
+// answered — prose is just the one shape it could not be asked in.
+//
+// So a failure is classified ONCE, here, into a code, and `friendlyError` renders
+// that code. A caller acting on `code` and a user reading the sentence are then
+// looking at the same decision, and rewording the sentence can no longer change a
+// behaviour silently.
+//
+// The facts are read in the order ssh2 gives them: its own `err.level` says what
+// KIND of failure it was (`client-authentication` / `client-timeout` /
+// `client-socket` — node_modules/ssh2/lib/client.js :604-865), and only the one
+// case it does not label (a key it could not parse, thrown out of connect()
+// itself) is left to the message. A socket reset still needs its own test: ssh2
+// keeps the socket's error object but a reset that arrives BEFORE the handshake is
+// a fact about the path, which is what `answered` splits.
+const PASS_TEXT = /Cannot parse privateKey|bad passphrase|Encrypted (private )?OpenSSH key/i;
+
+// Codes: pinned | auth | auth-passphrase | reset-path | reset-handshake | timeout
+//        | unreachable | exec | unknown | probe | bootstrap | health | shape
+//        | superseded-newer | superseded-wire | superseded-stopped
+function failureCode(e, answered) {
+  const m = String((e && e.message) || e);
+  const level = String((e && e.level) || "");
+  if (resetBeforeHandshake(e)) return answered ? "reset-handshake" : "reset-path";
+  if (level === "client-authentication") return PASS_TEXT.test(m) ? "auth-passphrase" : "auth";
+  if (level === "client-timeout") return "timeout";
+  // an encrypted key with no passphrase: ssh2 refuses to parse it and throws with
+  // no level, so this one stays a message test — a credential question like any
+  // other, which is why it shares the auth code family
+  if (PASS_TEXT.test(m)) return "auth-passphrase";
+  // ssh2 writes this sentence and sets `level`, so it is normally the branch
+  // above; a wrapper that rethrows without the level (or a test double) must not
+  // turn "wrong password" into "unknown" — that would silently stop the page from
+  // asking and stop the stale cached secret from being dropped.
+  if (m.includes("All configured authentication methods failed")) return "auth";
+  if (m.includes("Timed out while waiting for handshake")) return "timeout";
+  if (m.includes("ECONNREFUSED") || m.includes("ENETUNREACH") || m.includes("EHOSTUNREACH")) return "unreachable";
+  if (m.includes("Unable to exec")) return "exec";
+  return "unknown";
+}
+
+// The two codes a user can answer by typing a secret: the page asks for one, and
+// a CACHED secret that produced one of them is dropped (connectTunnel's catch).
+// One predicate for both, so "what we ask about" and "what we forget" cannot drift.
+function isAuthCode(code) {
+  return code === "auth" || code === "auth-passphrase";
+}
+
 // `target` is the host this attempt was FOR, and `tries` how many times the dial
 // was asked (a reset before the handshake is asked twice): a failure the user
 // reports has to name the host it happened on, because the same sentence arriving
 // for "other hosts" is the only way to tell a banned address from a broken path.
-function friendlyError(e, target, tries, answered) {
+// The code is an argument, not something re-derived: the sentence is a RENDERING
+// of the classifier's answer, never a second opinion about it.
+function friendlyError(e, target, tries, answered, code = failureCode(e, answered)) {
   const m = String((e && e.message) || e);
   const at = target ? `${target.host}:${target.port}` : "the SSH host";
   const port = (target && target.port) || 22;
   const asked = tries > 1 ? ` (asked ${tries} times)` : "";
-  if (resetBeforeHandshake(e)) {
+  if (code === "reset-path" || code === "reset-handshake") {
     // The same socket words are two different jobs, and the debug stream already
     // knows which: sshd's banner is the first thing it sends, so if one arrived
     // the far side DID answer and the cut came during key exchange (its own load,
     // or something that inspects the traffic), while no banner at all means the
     // reset came from the path. One is "ask the host", the other is "look at the
     // network" — and a verdict that cannot say which sends the user at both.
-    const evidence = answered
-      ? "sshd answered with its banner and the reset came after it, during key exchange"
-      : "no byte of sshd's own banner arrived, so the reset came from the path, not from sshd";
+    const evidence =
+      code === "reset-handshake"
+        ? "sshd answered with its banner and the reset came after it, during key exchange"
+        : "no byte of sshd's own banner arrived, so the reset came from the path, not from sshd";
     return (
       `${at} reset the TCP connection before the SSH handshake${asked} (${m}) — ${evidence}; ` +
       "nothing was authenticated, so the credential is not the problem: a firewall or " +
@@ -129,22 +187,13 @@ function friendlyError(e, target, tries, answered) {
       "another SSH port (many carriers and offices reset port 22)."
     );
   }
-  if (m.includes("All configured authentication methods failed")) {
-    return "authentication failed (wrong password or no matching SSH key)";
-  }
-  // an encrypted key and no agent: ssh2 refuses to parse it without its
-  // passphrase. Auth-class on purpose, so the prompt (and the ssh_secrets
-  // cache) covers a key passphrase exactly like a password.
-  if (/Cannot parse privateKey|bad passphrase|Encrypted (private )?OpenSSH key/i.test(m)) {
-    return "authentication failed (the SSH key needs its passphrase)";
-  }
-  if (m.includes("Timed out while waiting for handshake")) {
-    return `SSH handshake timed out (${at})`;
-  }
-  if (m.includes("ECONNREFUSED") || m.includes("ENETUNREACH") || m.includes("EHOSTUNREACH")) {
+  if (code === "auth") return "authentication failed (wrong password or no matching SSH key)";
+  if (code === "auth-passphrase") return "authentication failed (the SSH key needs its passphrase)";
+  if (code === "timeout") return `SSH handshake timed out (${at})`;
+  if (code === "unreachable") {
     return `cannot reach the SSH host ${at} (nothing is listening there, or the route is blocked)`;
   }
-  if (m.includes("Unable to exec")) {
+  if (code === "exec") {
     return "remote shell failed to run a command — the connection dropped or the device's SSH channel limit was hit";
   }
   return m;
@@ -172,7 +221,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
       `this tunnel is the hop to ${state.id}; ${target.user}@${target.host}:${target.port} ` +
       "is a different endpoint — dial it as its own tunnel";
     tunnelLog("[connect] refused: " + error);
-    return { ok: false, error };
+    return { ok: false, code: "pinned", error };
   }
 
   // Somebody else may already hold this host: a tab dialled it as its own
@@ -197,7 +246,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
         if (adoptPrimary(wantId, state)) {
           tunnelLog(`[connect] the window's own tunnel is now ${wantId}: the host this window is on`);
         }
-        return { ok: true, url: other.currentUrl };
+        return { ok: true, url: other.currentUrl, usedSecret: other.usedSecret };
       }
       tunnelLog(
         `[connect] the hop another bound tunnel holds for ${wantId} did not answer (${ask.kind}); opening this request's own`
@@ -234,7 +283,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
         : { up: false, kind: "no-url" };
       if (ask.up) {
         tunnelLog("[connect] reusing live tunnel");
-        return { ok: true, url: state.currentUrl };
+        return { ok: true, url: state.currentUrl, usedSecret: state.usedSecret };
       }
       // Which side is dead? Over the exec channel, never over the forward that
       // just failed. SERVING (or UNMEASURABLE — a far host whose answer we cannot
@@ -251,7 +300,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
       if (verdict === "SERVING" || verdict === "UNMEASURABLE") {
         if (await reopenForward(ask)) {
           tunnelLog("[connect] forward rebound; reusing live tunnel");
-          return { ok: true, url: state.currentUrl };
+          return { ok: true, url: state.currentUrl, usedSecret: state.usedSecret };
         }
         tunnelLog("[connect] the forward could not be rebound for a far side that is still serving");
       }
@@ -434,6 +483,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
       const endedUrl = state.currentUrl;
       state.sshClient = null;
       state.target = null; // the host this hop belonged to went with it
+      state.usedSecret = undefined; // …and so did how it authenticated
       state.currentUrl = null;
       if (state.localSrv) {
         state.localSrv.close();
@@ -505,7 +555,8 @@ async function connectTunnel({ host, user, port, password }, progress) {
       return failConnect(
         client,
         "[bootstrap] probe unusable: " + why,
-        why + " — the remote server was left untouched; reconnect."
+        why + " — the remote server was left untouched; reconnect.",
+        "probe"
       );
     }
     // "check", not "install": the gate below decides, and installServer
@@ -517,7 +568,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
       // with the verdict instead of being left open to nobody
       tunnelLog("[bootstrap] rejected: " + boot.error);
       state.wasDisconnected = false;
-      return failConnect(client, "[bootstrap] rejected: " + boot.error, boot.error);
+      return failConnect(client, "[bootstrap] rejected: " + boot.error, boot.error, "bootstrap");
     }
     if (progress) progress("forward");
 
@@ -537,6 +588,8 @@ async function connectTunnel({ host, user, port, password }, progress) {
     // "this attempt was replaced, not refused": its own socket error is the
     // reset another dial (or a teardown) caused, so reporting those words would
     // put a host's name next to a failure the host had nothing to do with
+    const code =
+      verdict && verdict.superseded ? "superseded-" + verdict.supersededBy : failureCode(e, banner);
     const friendly = verdict && verdict.superseded
       ? verdict.supersededBy === "wire"
         ? // the far side (or the path to it) cut us off mid-attempt: nothing here
@@ -546,13 +599,15 @@ async function connectTunnel({ host, user, port, password }, progress) {
         : verdict.supersededBy === "stopped"
           ? `the tunnel was stopped while this attempt was still connecting (${raw})`
           : `a newer connection attempt took the tunnel over while this one was still connecting; this one was stopped (${raw})`
-      : friendlyError(e, target, tries || 1, banner);
+      : friendlyError(e, target, tries || 1, banner, code);
     tunnelLog(`[error] connect failed: ${raw} -> ${friendly}`);
     // a cached secret that no longer authenticates is worse than none: drop it
     // so this path prompts again (and a typed one can take its place). Like the
     // save above, dropping it is a side effect of the attempt: a settings file
     // that cannot be written is said in the log, not raised over the real error.
-    if (cached && /authentication/i.test(friendly)) {
+    // The test is the CLASSIFIER's answer, not this file's own wording: rewording
+    // the sentence must not be able to stop the cache from being dropped.
+    if (cached && isAuthCode(code)) {
       try {
         forgetSshSecret(host, user, port);
       } catch (e) {
@@ -574,7 +629,7 @@ async function connectTunnel({ host, user, port, password }, progress) {
     } else {
       tunnelLog("[error] a newer dial owns the tunnel now; leaving it alone");
     }
-    return { ok: false, error: friendly };
+    return { ok: false, code, error: friendly };
   }
 }
 
@@ -787,14 +842,18 @@ async function installReverseForward(client, chan, opts = {}) {
 // so an unguarded teardown here closes the very tunnel that just won. Same
 // identity rule as connectTunnel's catch and tunnelGone's, and for the same
 // reason — a stale attempt must not clobber a newer client.
-function failConnect(client, why, error) {
+//
+// `code` names WHICH gate failed ("probe" | "bootstrap" | "health" | "shape"),
+// because the page may one day act on that instead of reading the sentence — and
+// the sentence is already this gate's own words, not a classification.
+function failConnect(client, why, error, code) {
   tunnelLog(why);
   if (state.sshClient === client) {
     stopTunnel();
   } else {
     tunnelLog("[error] a newer dial owns the tunnel now; leaving it alone");
   }
-  return { ok: false, error };
+  return { ok: false, code: code || "unknown", error };
 }
 
 // Set up the bidirectional forwards and gate on the health check through the tunnel.
@@ -849,7 +908,7 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
         : far === "DOWN"
           ? `nothing is listening on the far side's 127.0.0.1:${REMOTE_API_PORT} (its server is not running) — reconnect`
           : "backend not reachable on the remote host";
-    return failConnect(client, "[health] FAIL: " + why, why);
+    return failConnect(client, "[health] FAIL: " + why, why, "health");
   }
   // "the port answers" and "it is OUR supervisor" are two questions, and this one
   // used to get a single 3 s clock right after a gate that may have spent 15: a
@@ -869,12 +928,17 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
       client,
       "[health] FAIL: remote 8890 is not a Clutch supervisor (legacy shared server?)",
       "remote 8890 runs a non-supervisor server (a legacy shared clutch-server?). " +
-        "Restart it (pkill -f agent-server) and reconnect, or close the old app."
+        "Restart it (pkill -f agent-server) and reconnect, or close the old app.",
+      "shape"
     );
   }
   tunnelLog(`[connect] OK url=http://127.0.0.1:${localPort}`);
   state.currentUrl = "http://127.0.0.1:" + localPort;
   state.wasDisconnected = false;
+  // …and how this hop authenticated, recorded on the hop itself: the ladder asks
+  // it whether a redial has anything to authenticate with (tunnel-ladder's
+  // noteConnected), where it used to read the settings mirror and guess.
+  state.usedSecret = Boolean(secret);
   startHealing();
   // the pass is not awaited (see ui/src/host/tunnel-bootstrap.ts): what it did
   // goes to the tunnel log, and the plugin tab reads what a place HOLDS from that
@@ -884,7 +948,7 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
   // that runs it, and sudo -S is fed over stdin so the secret never joins a
   // remote command line.
   installComponents(state.currentUrl, { exec: remoteExec, secret });
-  return { ok: true, url: state.currentUrl };
+  return { ok: true, url: state.currentUrl, usedSecret: Boolean(secret) };
 }
 
 return {

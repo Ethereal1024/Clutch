@@ -556,7 +556,7 @@ const farTab = (machine) => ({ id: "tab-fix", path: "/w/fix-train.clc", name: "f
   check(/endpoint: true/.test(src) && /password: pw, endpoint: true/.test(src),
     "and both dials are the tab's OWN endpoint: a tab's hop is named for its machine, so two tabs on two " +
     "machines hold two hops instead of renaming one");
-  check(/if \(!res\.ok && res\.error && \/authentication\/i\.test\(res\.error\)\)[\s\S]{0,600}showPasswordPrompt\(/.test(src),
+  check(/if \(!res\.ok && \(res\.code === "auth" \|\| res\.code === "auth-passphrase"\)\)[\s\S]{0,600}showPasswordPrompt\(/.test(src),
     "only a REFUSED secret asks the user, once — and the host caches what wins, so the next boot is silent");
   check(!/switchBackendResolved|refreshPicker/.test(src),
     "and it claims no window-default session: the caller claims the TAB's own slot right after");
@@ -594,7 +594,11 @@ const farTab = (machine) => ({ id: "tab-fix", path: "/w/fix-train.clc", name: "f
           connect: async (cfg) => {
             calls.dials.push(cfg);
             if (cfg.password) return { ok: true }; // the prompted dial
-            return opts.refuse ? { ok: false, error: "authentication failed" } : { ok: true };
+            // the shell's contract: a refusal is a CODE, not a sentence (see
+            // ui/src/host/tunnel-connect.ts failureCode)
+            return opts.refuse
+              ? { ok: false, code: "auth", error: "authentication failed" }
+              : { ok: true };
           },
         },
       },

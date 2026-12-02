@@ -72,6 +72,14 @@ function createTunnelState(id = null, pinned = false) {
     // that, instead of borrowing the verdict for a tunnel the USER stopped:
     // both leave the client null, and they are not the same event.
     wireLost: null,
+    // How the CURRENT hop authenticated, in the only form the next dial needs:
+    // true when this process offered a secret (typed once, or the cached one),
+    // false when it offered none (a key or the agent), undefined when this process
+    // never authenticated this hop at all (taken over from another bound tunnel,
+    // or dialled by a version that did not record it). The ladder asks THIS to know
+    // whether a redial has anything to authenticate with — the hop's own record,
+    // instead of a guess read back out of the settings mirror.
+    usedSecret: undefined as boolean | undefined,
     sessionForwards: new Set(),
     endListeners: new Set(),
   };

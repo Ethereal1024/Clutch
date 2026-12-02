@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-ladder.ts and run `npm run build:host`.
-// source sha256: 381aaefcd4e93c19d19b723dfcd2573be7e391e7c4e2d484f08de5bc6d6b5873
+// source sha256: 19fc64520bc736df1c49d4201fd8de0261b10fac07b18a31f1b4da5c67a683d1
 
 "use strict";
 // The engine-side reconnect ladder: the half of an outage that has to outlive
@@ -140,24 +140,30 @@ function createTunnelLadder({ connect, status, secretFor = () => "", onUp = () =
     }
     // A connect the user made and won: this is the standing intent the ladder may
     // dial, and it replaces whatever host was there before (the picker has one
-    // connection, not a list of them). How that connect authenticated is read from
-    // the credential store right here, while the answer is still true: a password
-    // (typed and just cached, ssh-tunnel's saveSshSecret) leaves a secret to dial
-    // with, a key or the agent leaves none to need.
-    function noteConnected({ host, user, port } = {}) {
+    // connection, not a list of them). How that connect authenticated is the
+    // CONNECT's own answer (`usedSecret`: did this process offer a secret?), not a
+    // guess: a hop that authenticated with a password — typed and just cached by
+    // ssh-tunnel's saveSshSecret, or the cached one — leaves a secret to dial with,
+    // a key or the agent leaves none to need. The settings mirror is only read when
+    // the hop cannot say (undefined: a hop this process took over from another bound
+    // tunnel, or one that came up before the field existed), and its failure to
+    // answer is still said in the log rather than read as "no secret stored".
+    function noteConnected({ host, user, port, usedSecret, } = {}) {
         clearTimerIfAny();
         tries = 0;
         intent = host && user ? { host, user, port: Number(port) || 22 } : null;
         armed = Boolean(intent);
-        const secret = intent ? cachedSecret(intent.host, intent.user, intent.port) : { ok: true, has: false };
-        needsSecret = secret.has;
+        const secret = intent && typeof usedSecret !== "boolean" ? cachedSecret(intent.host, intent.user, intent.port) : null;
+        needsSecret = intent ? (typeof usedSecret === "boolean" ? usedSecret : Boolean(secret && secret.has)) : false;
         if (intent)
             log(`[ladder] armed for ${intent.user}@${intent.host}:${intent.port}` +
                 (needsSecret
                     ? ""
-                    : secret.ok
-                        ? " (key or agent: nothing to ask for)"
-                        : " (no cached secret could be read; a redial that needs one fails its own attempt)"));
+                    : secret === null
+                        ? " (this hop used no secret: nothing to ask for)"
+                        : secret.ok
+                            ? " (key or agent: nothing to ask for)"
+                            : " (no cached secret could be read; a redial that needs one fails its own attempt)"));
         publish();
     }
     // The user's own act owns the wire: a connect must not race a background dial,
@@ -167,7 +173,12 @@ function createTunnelLadder({ connect, status, secretFor = () => "", onUp = () =
         disarm();
         const res = await connect(cfg, onProgress);
         if (res && res.ok) {
-            noteConnected({ host: cfg && cfg.host, user: cfg && cfg.user, port: cfg && cfg.port });
+            noteConnected({
+                host: cfg && cfg.host,
+                user: cfg && cfg.user,
+                port: cfg && cfg.port,
+                usedSecret: res.usedSecret,
+            });
         }
         else {
             // nothing replaced the intent that the disarm above dropped, and a watcher
