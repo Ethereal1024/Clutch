@@ -475,12 +475,31 @@ export async function loadDir(path, remember = true, refetched = false) {
     fsFirstLoad = false;
   } catch (e) {
     if (token !== state.fsListToken) return;
-    // a remembered last directory may be gone: forget it and retry from home once
+    // A remembered last directory may be gone — but a failed listing is not that
+    // answer, and only the host can give one. The road times out, the port is
+    // refused, the forward moved, a permission on one entry is denied: none of
+    // those are about the folder, and wiping the position for them sent the next
+    // open back to home with no way to say why. The page asks the question the
+    // path bar already routes on — `/api/fs/stat`, where "not there" is DATA
+    // (`type: "none"`, agent/browsing.py fs_stat), never a 404 — and forgets the
+    // position only on that verdict. Asked only when the host ANSWERED (it has a
+    // .status): a request that never landed says nothing about the place, so it
+    // keeps the position and falls through to the base-moved ask below.
     const remembered = localStorage.getItem("clutch_fs_last_dir");
-    if (remembered && path === remembered) {
-      localStorage.removeItem("clutch_fs_last_dir");
-      loadDir("");
-      return;
+    if (e.status && remembered && path === remembered) {
+      let gone = false;
+      try {
+        const st = await apiFetch("/api/fs/stat?path=" + encodeURIComponent(remembered));
+        gone = !!st && !st.error && st.type === "none";
+      } catch (err) {
+        gone = false; // a question that cannot be answered is not a verdict
+      }
+      if (gone) {
+        if (token !== state.fsListToken) return; // a newer listing took over while we asked
+        localStorage.removeItem("clutch_fs_last_dir");
+        loadDir("");
+        return;
+      }
     }
     // A request that never landed (no .status: a refused port, an aborted wait) is
     // not a base that answered "no" — it is a base that is not there any more. The
@@ -509,10 +528,17 @@ export async function loadDir(path, remember = true, refetched = false) {
     // and the reason goes on the conn bar. Reaching the local machine, or another
     // host, is the Connect button's job (the old reset row that used to live here
     // was both a fake directory entry AND a second door).
+    //
+    // Which of the two failures this is decides the sentence: a host that ANSWERED
+    // (it has a .status) named a reason — this folder, a permission, a route it
+    // does not have — and "connect again" would be advice about the wrong thing. A
+    // request that never landed has no answer to give, so there the way forward
+    // really is the Connect button.
     listEl.innerHTML = "";
     hidePickerBody();
-    connStatus.textContent =
-      "Cannot reach backend at " + state.apiBase + " (" + (e.message || e) + "). Connect again below.";
+    connStatus.textContent = e.status
+      ? "The backend could not list " + (path || "this folder") + " (" + (e.message || e) + ")."
+      : "Cannot reach backend at " + state.apiBase + " (" + (e.message || e) + "). Connect again below.";
   } finally {
     // the wait is over only when THIS listing is still the one the picker is waiting
     // on: a listing superseded by another directory (or retired by a fold, which ends

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: ca015d7a562f84b17e17452b267086c5e5274a1ed7b370ccd6d2bef45f573597
+// sources sha256: 0633e551b4a24a64a19276bbd1bca8d5ef8c0fa320cb23cc7b7d0ab33e670e1e
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -1748,10 +1748,20 @@
     } catch (e) {
       if (token !== state.fsListToken) return;
       const remembered2 = localStorage.getItem("clutch_fs_last_dir");
-      if (remembered2 && path === remembered2) {
-        localStorage.removeItem("clutch_fs_last_dir");
-        loadDir("");
-        return;
+      if (e.status && remembered2 && path === remembered2) {
+        let gone = false;
+        try {
+          const st = await apiFetch("/api/fs/stat?path=" + encodeURIComponent(remembered2));
+          gone = !!st && !st.error && st.type === "none";
+        } catch (err) {
+          gone = false;
+        }
+        if (gone) {
+          if (token !== state.fsListToken) return;
+          localStorage.removeItem("clutch_fs_last_dir");
+          loadDir("");
+          return;
+        }
       }
       if (!e.status && !refetched && state.apiBase) {
         const before = state.apiBase;
@@ -1767,7 +1777,7 @@
       }
       listEl.innerHTML = "";
       hidePickerBody();
-      connStatus.textContent = "Cannot reach backend at " + state.apiBase + " (" + (e.message || e) + "). Connect again below.";
+      connStatus.textContent = e.status ? "The backend could not list " + (path || "this folder") + " (" + (e.message || e) + ")." : "Cannot reach backend at " + state.apiBase + " (" + (e.message || e) + "). Connect again below.";
     } finally {
       if (token === state.fsListToken) setFsListing(false);
     }

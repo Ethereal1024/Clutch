@@ -925,6 +925,67 @@ async function main() {
   "a host that hands the same URL back is not a retry: the fold and the banner stay, once");
   global.switchBackendResolved = realSbr;
 
+  // ---- 8d) the remembered directory is forgotten only when the host says the
+  // PLACE is gone ----
+  // A failed listing is not a verdict on the folder: the road times out, the port
+  // is refused, the forward moved, one entry is unreadable. Dropping the position
+  // for any of them sent the next open back to home, for good, and nothing could
+  // say why. The one question that separates them is the address bar's own —
+  // `/api/fs/stat`, where a path that is not there is DATA (`type: "none"`), never
+  // a 404 — so the page asks it about the path the position names, and forgets the
+  // position only on its verdict.
+  const position = "/home/me/projects";
+  global.switchBackendResolved = async () => false; // a base that did not move
+  global.state.apiBase = "http://127.0.0.1:31002";
+  hidePickerBody();
+  connStatus.textContent = "";
+
+  // (a) the folder is gone: the host's directory question is what says so
+  localStorage.setItem("clutch_fs_last_dir", position);
+  const goneListing = loadDir(position);
+  listings.shift().reject(Object.assign(new Error("not a directory: " + position), { status: 200 }));
+  await flush(); // the stat ask
+  const statAsk = listings.shift();
+  check(!!statAsk,
+    "a listing the host ANSWERED sends the page to the directory question, not to a guess");
+  statAsk.resolve({ path: position, type: "none", error: null });
+  await flush(); // the verdict, then the home listing it earned
+  const homeAsk = listings.shift();
+  check(localStorage.getItem("clutch_fs_last_dir") === null,
+    "a place the host says is not there is forgotten: the browsing position goes back to home");
+  answer(homeAsk, "/home/me");
+  await goneListing;
+
+  // (b) the folder IS there and the listing failed for another reason: the answer
+  // is "dir", so nothing is forgotten — the place was not what was wrong
+  localStorage.setItem("clutch_fs_last_dir", position);
+  connStatus.textContent = "";
+  const keptListing = loadDir(position);
+  listings.shift().reject(Object.assign(
+    new Error("cannot list directory: [Errno 13] Permission denied"), { status: 200 }));
+  await flush();
+  const keepAsk = listings.shift();
+  check(!!keepAsk, "and an answered failure is asked about the same way, before anything is dropped");
+  keepAsk.resolve({ path: position, type: "dir", error: null });
+  await keptListing;
+  check(localStorage.getItem("clutch_fs_last_dir") === position,
+    "an answered failure the directory question says is NOT the place being gone keeps the position");
+  check(/could not list \/home\/me\/projects/.test(connStatus.textContent) &&
+    !/Cannot reach backend/.test(connStatus.textContent),
+    `and the bar says what happened instead of claiming an unreachable backend (got ${JSON.stringify(connStatus.textContent)})`);
+
+  // (c) a request that never landed is not a question to put to the host: the road
+  // is the failure, so no stat is asked and the position stays where it is
+  localStorage.setItem("clutch_fs_last_dir", position);
+  connStatus.textContent = "";
+  const roadListing = loadDir(position);
+  listings.shift().reject(new Error("Failed to fetch")); // no .status
+  await roadListing;
+  check(listings.length === 0,
+    "a listing that never landed asks the directory question about nothing: the road failed, not the folder");
+  check(localStorage.getItem("clutch_fs_last_dir") === position,
+    "and a dead road does not cost the user their browsing position either");
+
   // and closing the picker ends the wait on its own: there is no body left to unfold
   hidePickerBody();
   const leftOpen = loadDir("");
