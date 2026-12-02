@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 1e13edd3e118972d2c646329dcb0192e7fc487736109ae66407bdbe5e9da56fa
+// source sha256: c36022e9176f8030d5cdd57faf94e6f9f287584a37aa310be99997aa9e5d3449
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -530,6 +530,11 @@ function createHostCore(deps) {
             // forwards, or a far host whose server is not answering. Nothing is
             // retired for that — the session the slot may still hold out there is not
             // provably gone, and the next hop is the answer for it.
+            // asked of the executor's own status, and `active` means the hop's gates
+            // passed — a forward listening and a supervisor answering through it — so
+            // this answers "did the tunnel get through?" and not "is there a client".
+            // A hop still dialling therefore reads "not up", which is what the window
+            // waiting on it needs to hear.
             const up = !!(ex.status() || {}).active;
             if (pinned || ex.remote) {
                 // a session that will never start on the far side is a FAILURE of this

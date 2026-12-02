@@ -15,7 +15,8 @@
 //       -> { ok: true, result: ... } | { ok: false, error: "..." }  (error => the promise rejects,
 //          matching ipcRenderer.invoke's rejection when a main-process handler throws)
 //   GET  {base}events              text/event-stream; each message data is JSON {event, args}
-//       carrying the IPC channel names ("backend:base-changed", "tunnel:progress", "tunnel:ended")
+//       carrying the IPC channel names ("backend:base-changed", "tunnel:progress", "tunnel:ended",
+//       "tunnel:hop")
 (function () {
   "use strict";
   const root = typeof window !== "undefined" ? window : globalThis;
@@ -206,6 +207,9 @@
     // picker that parks a tab on one of them
     list: () => call("clutchTunnel", "list"),
     onEnd: (cb) => subscribe("tunnel:ended", cb),
+    // a hop CHANGED (down | dialling | up, its url and target). Same contract as
+    // the desktop preload: the event says when to look, status() says what is true.
+    onHop: (cb) => subscribe("tunnel:hop", cb),
     onProgress: (cb) => subscribe("tunnel:progress", cb),
   });
 })();

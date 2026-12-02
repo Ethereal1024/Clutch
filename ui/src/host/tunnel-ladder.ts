@@ -141,6 +141,11 @@ function createTunnelLadder({
     publish();
   }
 
+  // "somebody else got this hop up, so this attempt has nothing left to dial" —
+  // asked of the hop's own status, where `active` now means the gates passed (a
+  // forward listening and a supervisor answering through it), not that an ssh
+  // client object exists. That is the evidence this skip is built on, so a hop that
+  // is still dialling, or one that was reset, no longer reads as somebody's success.
   function isUp() {
     try {
       const s = status();

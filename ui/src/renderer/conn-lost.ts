@@ -93,11 +93,14 @@ export let connLostAttempting = false; // one attempt at a time: the timer and t
 export let connLostTimer = null;
 export let connLostManualOnly = false; // the user declined the password prompt: wait for them
 
-// what the dialog says the window is trying to get back to
-export function connLostTargetText() {
-  const host = localStorage.getItem("clutch_ssh_host");
-  const user = localStorage.getItem("clutch_ssh_user");
-  const port = localStorage.getItem("clutch_ssh_port");
+// What the dialog says the window is trying to get back to. `remote` is the
+// machine the HOST answered with (connLostRemoteIntent). Without it this falls
+// back to the page's mirror of its last dial — which is a note, not evidence, so
+// everything that shows a host asks for the answer first.
+export function connLostTargetText(remote) {
+  const host = (remote && remote.host) || localStorage.getItem("clutch_ssh_host");
+  const user = (remote && remote.user) || localStorage.getItem("clutch_ssh_user");
+  const port = (remote && remote.port) || localStorage.getItem("clutch_ssh_port");
   if (!host) return "This window's session (no named host to re-attempt).";
   return "Host: " + (user ? user + "@" : "") + host + (port ? ":" + port : "");
 }
@@ -167,6 +170,15 @@ export function connectionLost(reason) {
   renderConnSelector();
   connLostReasonEl.textContent = reason;
   connLostTargetEl.textContent = connLostTargetText();
+  // …and the line naming the machine is repainted the moment the host answers
+  // WHICH one (connLostRemoteIntent). The dialog itself does not wait: a detector
+  // that saw the loss is the reason it is up, and an answer that arrives a turn
+  // later — still up, same outage — only makes the line true. Asking here as well
+  // as in connLostRecover is deliberate: that one asks after the attempt has
+  // decided to dial, and the user is reading this line before either.
+  connLostRemoteIntent().then((remote) => {
+    if (connLost && remote) connLostTargetEl.textContent = connLostTargetText(remote);
+  }, () => {});
   connLostWhyEl.textContent = ""; // fresh outage: nothing carried over from the last
   connLostPaint("Reconnecting…");
   connLostModal.classList.remove("hidden", "closing");
@@ -444,21 +456,21 @@ export async function connLostAttempt() {
 // stream that opened (sse-stream.ts es.onopen) — so a door reporting success
 // is only allowed to claim it once that has happened.
 export async function connLostRecover() {
-  const remote = connLostRemoteIntent();
+  const remote = await connLostRemoteIntent();
   if (remote && !(await connLostTunnelUp())) return connLostRedial(remote);
   if (!remote) return connLostAskHost();
   // A hop that reports itself up is NOT the same thing as a host that can hand a
   // session back, and the gap between the two is a dead end (reported: the dialog
   // retried for ever while the same host connected in seconds from the welcome
-  // page). `active` is only "an ssh client object still exists"
-  // (ui/tunnel-lifecycle.js status), so a far session that died behind a client
-  // that has not noticed leaves the hop looking alive while every door stands
-  // down: the host can only re-BIND the claim this window parked, never replace
-  // it (ui/host-core.js claimWindowBackend answers null at a parked claim and at
-  // a "doubt"), and no ladder will dial over a hop that claims to be up
-  // (ui/tunnel-ladder.js attempt). The welcome page has no such claim — the exit
-  // released it — which is why the user's own Connect there is the one thing that
-  // always worked.
+  // page). `active` now means something narrower than it did — the hop's gates
+  // passed and it has a url (ui/tunnel-lifecycle.js hopState) — but a far session
+  // that died behind a hop that has not noticed still leaves the hop looking alive
+  // while every door stands down: the host can only re-BIND the claim this window
+  // parked, never replace it (ui/host-core.js claimWindowBackend answers null at a
+  // parked claim and at a "doubt"), and no ladder will dial over a hop that claims
+  // to be up (ui/tunnel-ladder.js attempt). The welcome page has no such claim —
+  // the exit released it — which is why the user's own Connect there is the one
+  // thing that always worked.
   //
   // So the door is tried first, exactly as before: a live hop may still re-claim
   // the session behind it, and that is cheaper than a new one. But an answer of
@@ -483,13 +495,64 @@ export async function connLostAskHost() {
   return connLostAwaitAnswer();
 }
 
-// the standing remote intent the picker keeps — the host to re-dial, or null
-// when there is nothing to re-attempt BY NAME (no host remembered, or the user
-// left the picker disconnected on purpose)
-export function connLostRemoteIntent() {
+// The standing remote intent the picker keeps — the host to re-dial, or null
+// when there is nothing to re-attempt BY NAME (the user left the picker
+// disconnected on purpose).
+//
+// Two questions with two owners, and this used to answer both from one place.
+// WHETHER this window wants a named machine back is the PAGE's own: it is the
+// user's standing request, Cancel clears it, and localStorage is the right home
+// for it. WHICH machine is not the page's to remember — the mirror only ever held
+// the LAST dial, so a window that lost A on one of its tabs redialled B, or the
+// machine it had just left. The answer is ASKED FOR, in order of who knows it:
+//
+//   1. the claim the host holds for this slot: slotStatus().target is the
+//      endpoint's own record of the machine that served it (host-core.ts
+//      slotStatus → executor target()), which is the same answer slots.ts
+//      noteTabMachine records a tab from;
+//   2. the pin the host holds for this slot: getSlotTarget() OUTLIVES the claim (a
+//      dropped forward, a blip), so it still names the host when slotStatus has
+//      nothing left to report;
+//   3. and only then the page's mirror — a note of the last dial, never evidence
+//      of where this window was.
+//
+// Self-contained on purpose: tests/conn-lost-modal-test.js evals this one function
+// and nothing around it, so it calls no sibling helper (the record shapes are
+// normalised inline).
+export async function connLostRemoteIntent() {
+  if (!localStorage.getItem("clutch_ssh_connected")) return null;
+  // a machine, from either shape the host answers with: the record itself
+  // ({host,user,port}) or a slot pin that WRAPS it ({kind:"executor",target:{…}}).
+  // A pin that names an endpoint by id ({kind:"executor",id}) names no host, and
+  // "an endpoint" is not an answer to "which machine".
+  const machine = (rec) => {
+    const m = rec && rec.target ? rec.target : rec;
+    if (!m || !m.host || !m.user) return null;
+    return { host: String(m.host), user: String(m.user), port: m.port ? String(m.port) : "22" };
+  };
+  const api = window.clutchApi || {};
+  let remote = null;
+  if (api.slotStatus) {
+    try {
+      const st = await api.slotStatus("");
+      // `claimed` is the endpoint's own word that it has something for this slot;
+      // a local claim names no machine, so it is not this question's answer
+      if (st && st.claimed && st.remote) remote = machine(st.target);
+    } catch (e) {
+      /* the host may still hold a pin: fall through to it rather than give up */
+    }
+  }
+  if (!remote && api.getSlotTarget) {
+    try {
+      remote = machine(await api.getSlotTarget(""));
+    } catch (e) {
+      /* no pin either: the mirror is what is left */
+    }
+  }
+  if (remote) return remote;
   const host = localStorage.getItem("clutch_ssh_host");
   const user = localStorage.getItem("clutch_ssh_user");
-  if (!host || !user || !localStorage.getItem("clutch_ssh_connected")) return null;
+  if (!host || !user) return null;
   return { host, user, port: localStorage.getItem("clutch_ssh_port") || "22" };
 }
 

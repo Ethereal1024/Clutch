@@ -91,6 +91,7 @@ function fakeTunnel() {
     connectTunnel: async () => ({ ok: true, url: there.url }),
     stopTunnel: async () => {},
     onTunnelEnd: () => {},
+    onHopChanged: () => {},
     tunnelLog: () => {},
   };
   return fake;

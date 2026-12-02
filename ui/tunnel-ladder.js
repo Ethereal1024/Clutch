@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-ladder.ts and run `npm run build:host`.
-// source sha256: 19fc64520bc736df1c49d4201fd8de0261b10fac07b18a31f1b4da5c67a683d1
+// source sha256: ba574495d9161a61fe00c39e7a168cdc999664687137470fd78290a4b99ef25f
 
 "use strict";
 // The engine-side reconnect ladder: the half of an outage that has to outlive
@@ -115,6 +115,11 @@ function createTunnelLadder({ connect, status, secretFor = () => "", onUp = () =
         disarm();
         publish();
     }
+    // "somebody else got this hop up, so this attempt has nothing left to dial" —
+    // asked of the hop's own status, where `active` now means the gates passed (a
+    // forward listening and a supervisor answering through it), not that an ssh
+    // client object exists. That is the evidence this skip is built on, so a hop that
+    // is still dialling, or one that was reset, no longer reads as somebody's success.
     function isUp() {
         try {
             const s = status();

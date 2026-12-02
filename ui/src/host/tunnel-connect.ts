@@ -34,7 +34,7 @@ const {
   installComponents,
   remoteServingState,
 } = ctx.bootstrap;
-const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing } = ctx.lifecycle;
+const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing, announceHop, noteOk } = ctx.lifecycle;
 const startExecBridge = () => ctx.bridge.start();
 const stopExecBridge = () => ctx.bridge.stop();
 
@@ -399,6 +399,10 @@ async function connectTunnel({ host, user, port, password }, progress) {
         // the host this client is for: installed with the client, so the reuse gate
         // reads the two facts together (a client with no target is not reused)
         state.target = target;
+        // …and said out loud at the same moment: this hop is "dialling" from here
+        // until a gate passes, and a page waiting on it (hopLandedFor) now waits on
+        // the fact instead of sampling for it
+        announceHop();
         c.on("ready", resolve);
         c.on("error", reject);
         c.on("keyboard-interactive", (_n, _i, _l, _p, finish) => finish(secret ? [secret] : []));
@@ -490,6 +494,9 @@ async function connectTunnel({ host, user, port, password }, progress) {
         state.localSrv = null;
       }
       stopExecBridge();
+      // the hop is gone, and whoever is waiting for this machine says so from the
+      // announcement — not from the loss below (a wire that died is both)
+      announceHop();
       notifyEnd(endedId, endedUrl);
     };
     // runtime handlers (once per connection). Guard mutations of state.sshClient: a
@@ -873,6 +880,9 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
           sock.destroy();
           return;
         }
+        // an answered forward: the hop is carrying traffic right now, which is the
+        // strongest evidence there is that the wire and the far port are both alive
+        noteOk("the far side answered through the forward");
         sock.pipe(stream).pipe(sock);
       });
     } catch (e) {
@@ -935,6 +945,12 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
   tunnelLog(`[connect] OK url=http://127.0.0.1:${localPort}`);
   state.currentUrl = "http://127.0.0.1:" + localPort;
   state.wasDisconnected = false;
+  // the gates PASSED: this is the moment the hop becomes `up` (tunnel-lifecycle's
+  // hopState), and the evidence behind it is the gate's own answer, not the
+  // existence of an ssh client. Announced here because this is the fact every
+  // waiter is waiting for — the page's hopLandedFor, the boot's resolveApiBase.
+  noteOk("the connect gates passed");
+  announceHop();
   // …and how this hop authenticated, recorded on the hop itself: the ladder asks
   // it whether a redial has anything to authenticate with (tunnel-ladder's
   // noteConnected), where it used to read the settings mirror and guess.

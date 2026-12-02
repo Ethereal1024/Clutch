@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 0f7dafe0f609245d764aec055edbdc1081136e48905f80815b1bed6db6bea2f3
+// sources sha256: 689c0585571bac23c790b5f72c553b3f2b64c88cee90131d61f45b09fcdb6ab0
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -153,6 +153,9 @@
       // picker that parks a tab on one of them
       list: () => call("clutchTunnel", "list"),
       onEnd: (cb) => subscribe("tunnel:ended", cb),
+      // a hop CHANGED (down | dialling | up, its url and target). Same contract as
+      // the desktop preload: the event says when to look, status() says what is true.
+      onHop: (cb) => subscribe("tunnel:hop", cb),
       onProgress: (cb) => subscribe("tunnel:progress", cb)
     });
   })();
@@ -6325,24 +6328,54 @@
     hidePickerBody();
   }
   async function hopLandedFor(host, user, port, budgetMs = 5e3) {
-    const st = window.clutchTunnel && window.clutchTunnel.status;
-    if (typeof st !== "function") return false;
-    const wantPort = Number(port) || 22;
-    const deadline = Date.now() + budgetMs;
-    for (; ; ) {
+    const api = window.clutchTunnel;
+    if (!api || typeof api.status !== "function") return false;
+    const want = { host: String(host), user: String(user), port: Number(port) || 22 };
+    const ask = async () => {
       let s = null;
       try {
-        s = await st({ host: String(host), user: String(user), port: wantPort });
+        s = await api.status(want);
       } catch (e) {
-        return false;
+        return "no";
       }
       const t = s && s.target;
-      const mine = t && t.host === String(host) && t.user === String(user) && (Number(t.port) || 22) === wantPort;
-      if (s && mine && s.active && s.url) return true;
-      if (!s || !mine || !s.active) return false;
-      if (Date.now() >= deadline) return false;
-      await new Promise((r) => setTimeout(r, 150));
-    }
+      const mine = t && t.host === want.host && t.user === want.user && (Number(t.port) || 22) === want.port;
+      if (!s || !mine) return "no";
+      const where = s.state || (s.active ? "up" : "down");
+      if (where === "up") return "yes";
+      return where === "dialling" ? "waiting" : "no";
+    };
+    const first = await ask();
+    if (first !== "waiting") return first === "yes";
+    const onHop = typeof api.onHop === "function" ? api.onHop : null;
+    if (!onHop) return false;
+    return new Promise((resolve) => {
+      let settled = false;
+      let off = () => {
+      };
+      const finish = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer2);
+        try {
+          off();
+        } catch (e) {
+        }
+        resolve(v);
+      };
+      const timer2 = setTimeout(() => {
+        ask().then((v) => finish(v === "yes"));
+      }, budgetMs);
+      off = onHop((hop) => {
+        if (hop && hop.target && hop.target.host !== want.host) return;
+        ask().then((v) => {
+          if (v !== "waiting") finish(v === "yes");
+        });
+      });
+      ask().then((v) => {
+        if (v !== "waiting") finish(v === "yes");
+      });
+    });
   }
   function sshTargetOf(v) {
     if (!v || !v.startsWith("ssh:") || v.includes("__connected__")) return null;
@@ -6732,10 +6765,10 @@
   var connLostAttempting = false;
   var connLostTimer = null;
   var connLostManualOnly = false;
-  function connLostTargetText() {
-    const host = localStorage.getItem("clutch_ssh_host");
-    const user = localStorage.getItem("clutch_ssh_user");
-    const port = localStorage.getItem("clutch_ssh_port");
+  function connLostTargetText(remote) {
+    const host = remote && remote.host || localStorage.getItem("clutch_ssh_host");
+    const user = remote && remote.user || localStorage.getItem("clutch_ssh_user");
+    const port = remote && remote.port || localStorage.getItem("clutch_ssh_port");
     if (!host) return "This window's session (no named host to re-attempt).";
     return "Host: " + (user ? user + "@" : "") + host + (port ? ":" + port : "");
   }
@@ -6768,6 +6801,10 @@
     renderConnSelector();
     connLostReasonEl.textContent = reason;
     connLostTargetEl.textContent = connLostTargetText();
+    connLostRemoteIntent().then((remote) => {
+      if (connLost && remote) connLostTargetEl.textContent = connLostTargetText(remote);
+    }, () => {
+    });
     connLostWhyEl.textContent = "";
     connLostPaint("Reconnecting\u2026");
     connLostModal.classList.remove("hidden", "closing");
@@ -6887,7 +6924,7 @@
     connLostArm();
   }
   async function connLostRecover() {
-    const remote = connLostRemoteIntent();
+    const remote = await connLostRemoteIntent();
     if (remote && !await connLostTunnelUp()) return connLostRedial(remote);
     if (!remote) return connLostAskHost();
     if (await connLostAskHost()) return true;
@@ -6898,10 +6935,32 @@
     if (!reconnected) return false;
     return connLostAwaitAnswer();
   }
-  function connLostRemoteIntent() {
+  async function connLostRemoteIntent() {
+    if (!localStorage.getItem("clutch_ssh_connected")) return null;
+    const machine = (rec) => {
+      const m = rec && rec.target ? rec.target : rec;
+      if (!m || !m.host || !m.user) return null;
+      return { host: String(m.host), user: String(m.user), port: m.port ? String(m.port) : "22" };
+    };
+    const api = window.clutchApi || {};
+    let remote = null;
+    if (api.slotStatus) {
+      try {
+        const st = await api.slotStatus("");
+        if (st && st.claimed && st.remote) remote = machine(st.target);
+      } catch (e) {
+      }
+    }
+    if (!remote && api.getSlotTarget) {
+      try {
+        remote = machine(await api.getSlotTarget(""));
+      } catch (e) {
+      }
+    }
+    if (remote) return remote;
     const host = localStorage.getItem("clutch_ssh_host");
     const user = localStorage.getItem("clutch_ssh_user");
-    if (!host || !user || !localStorage.getItem("clutch_ssh_connected")) return null;
+    if (!host || !user) return null;
     return { host, user, port: localStorage.getItem("clutch_ssh_port") || "22" };
   }
   function connLostTunnelUp() {
@@ -6957,22 +7016,50 @@
     }
     return null;
   }
+  var API_BASE_WAIT_MS = 2400;
   async function resolveApiBase() {
     if (connLostExitPending()) {
       await connLostExitBootTeardown();
       return null;
     }
     if (!(window.clutchApi && window.clutchApi.baseUrl)) return state.apiBase;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const url = await hostSessionUrl();
-      if (url) {
-        state.apiBase = url;
-        DEFAULT_BASE = url;
-        return url;
-      }
-      await new Promise((r) => setTimeout(r, 800));
-    }
-    return state.apiBase;
+    const adopt = (url) => {
+      state.apiBase = url;
+      DEFAULT_BASE = url;
+      return url;
+    };
+    const first = await hostSessionUrl();
+    if (first) return adopt(first);
+    const onBase = window.clutchApi.onBaseChanged;
+    if (typeof onBase !== "function") return state.apiBase;
+    return await new Promise((resolve) => {
+      let settled = false;
+      let off = () => {
+      };
+      let timer2 = null;
+      const finish = (url) => {
+        if (settled) return;
+        settled = true;
+        if (timer2) clearTimeout(timer2);
+        try {
+          off();
+        } catch (e) {
+        }
+        resolve(url ? adopt(url) : state.apiBase);
+      };
+      timer2 = setTimeout(() => {
+        hostSessionUrl().then((url) => finish(url));
+      }, API_BASE_WAIT_MS);
+      off = onBase((change) => {
+        const slotId = change && typeof change === "object" ? change.slotId || "" : "";
+        const url = change && typeof change === "object" ? change.url : change;
+        if (slotId) return;
+        if (url) finish(String(url));
+      });
+      hostSessionUrl().then((url) => {
+        if (url) finish(url);
+      });
+    });
   }
   function noBackend() {
     const e = new Error("no backend URL yet \u2014 the session is still starting");
@@ -9354,7 +9441,8 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
   var hasProject = () => !!currentProject;
   var tabCount = () => state.tabs.length;
   var activeId = () => state.activeTabId || "";
-  var activeRunning = () => !!busy;
+  var runInFlight2 = () => !!busy;
+  var runBlocked = () => !!busy || readOnly || claimed;
   function closeMenu() {
     if (!openItem) return;
     openItem.classList.remove("open");
@@ -9364,8 +9452,8 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
   register({ id: "new", key: "mod+n", run: () => openFsBrowser("new") });
   register({ id: "settings", run: () => openSettings() });
   register({ id: "about", run: () => openSettings().then(() => showSettingsTab("about")) });
-  register({ id: "run", enabled: () => hasProject() && !activeRunning(), run: () => run() });
-  register({ id: "stop", enabled: () => activeRunning(), run: () => stop() });
+  register({ id: "run", enabled: () => hasProject() && !runBlocked(), run: () => run() });
+  register({ id: "stop", enabled: () => runInFlight2(), run: () => stop() });
   register({ id: "mode-work", run: () => setMode("work") });
   register({ id: "mode-chat", run: () => setMode("chat") });
   register({ id: "trust", run: () => setTrustArmed(!trustArmed()) });

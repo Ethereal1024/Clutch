@@ -868,6 +868,13 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     bus.broadcast("tunnel:ended", { lost: slots.length > 0, slots });
   });
 
+  // …and every hop SHAPE change reaches the page the same way (ui/main.js sends the
+  // same channel on the desktop): the page waits for a hop to come up instead of
+  // sampling it, and asks tunnel:status for what is true. It is a separate channel
+  // from tunnel:ended on purpose — an end is a loss with claims to drop, and a hop
+  // reaching `up` is the answer somebody was waiting for.
+  tunnel.onHopChanged((hop) => bus.broadcast("tunnel:hop", hop));
+
   async function start() {
     // kill a STALE ready marker BEFORE binding: the Kotlin shell polls this
     // file every 150ms, and a marker left by a previous process life would be

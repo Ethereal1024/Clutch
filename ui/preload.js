@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/preload.ts and run `npm run build:host`.
-// source sha256: baa933de65f0cc98f7dcc104b9370f4f2c5b30daa9497fe208727417a91a15d8
+// source sha256: e3578b14cc52d0dd68268dfdc128b8569f7bb4476725a0ffc74bee8d833efe2e
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -108,6 +108,15 @@ contextBridge.exposeInMainWorld("clutchTunnel", {
     onEnd: (cb) => {
         ipcRenderer.on("tunnel:ended", cb);
         return () => ipcRenderer.removeListener("tunnel:ended", cb);
+    },
+    // a hop CHANGED: { id, state: "down"|"dialling"|"up", active, url, target }.
+    // The announcement says WHEN to look — `status(where)` says what is true, and
+    // that is the one to act on: the payload is a moment, and another window may
+    // already have moved the hop on.
+    onHop: (cb) => {
+        const wrap = (_e, hop) => cb(hop);
+        ipcRenderer.on("tunnel:hop", wrap);
+        return () => ipcRenderer.removeListener("tunnel:hop", wrap);
     },
     onProgress: (cb) => {
         const wrap = (_e, stage) => cb(stage);

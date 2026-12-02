@@ -190,6 +190,7 @@ function fakeTunnel(status) {
     },
     stopTunnel: async () => {},
     onTunnelEnd: () => {},
+    onHopChanged: () => {},
     tunnelLog: () => {},
   };
 }
@@ -279,8 +280,18 @@ async function main() {
     "nor its counters: the dialog's own bounded backoff replaced them");
 
   // the door the dialog opens is the SAME host, BY NAME (the user re-enters nothing)
-  check(/if \(!host \|\| !user \|\| !localStorage\.getItem\("clutch_ssh_connected"\)\) return null;/.test(fnBody("connLostRemoteIntent")),
-    "the dialog re-attempts the remote the window was on, from the standing intent");
+  // — and WHICH host is now ASKED FOR: the page owns the yes/no (its own standing
+  // request), while the machine comes from the endpoint that served it. The
+  // localStorage mirror is the last resort, not the answer: it only ever held the
+  // last dial, which with a tab per machine is how a window that lost A redialled B.
+  const intentFn = fnBody("connLostRemoteIntent");
+  check(/if \(!localStorage\.getItem\("clutch_ssh_connected"\)\) return null;/.test(intentFn),
+    "the standing intent is asked first, and it is the PAGE's own yes/no — nothing dials a host the user did not ask for");
+  const atClaim = intentFn.indexOf('slotStatus("")');
+  const atPin = intentFn.indexOf('getSlotTarget("")');
+  const atMirror = intentFn.indexOf('localStorage.getItem("clutch_ssh_host")');
+  check(atClaim > 0 && atClaim < atPin && atPin < atMirror,
+    "and which machine is asked of the host: the claim's own target, then the pin that outlives the claim, and the mirror only when both are silent");
   check(/await handleSshConnect\(intent\.host, intent\.user, intent\.port/.test(fnBody("connLostRedial")),
     "through the picker's own connect path (keys first, password prompt only if asked)");
   check(/if \(remote && !\(await connLostTunnelUp\(\)\)\)/.test(fnBody("connLostRecover")),

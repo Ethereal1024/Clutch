@@ -110,12 +110,17 @@ async function releaseResets() {
   const a = connectTunnel({ host: "race.example", user: "alice", port: 22 });
   a.catch(() => {});
   let waited = 0;
-  while (!tunnelStatus().active && waited < 2000) {
+  // "installed" is the hop's own tri-state now (ui/tunnel-lifecycle.js hopState):
+  // an ssh client with no url yet is DIALLING, which is precisely the shape a
+  // second dial finds and resets. `active` — the gates passed — is the stricter
+  // question and the answer here is no.
+  while (tunnelStatus().state === "down" && waited < 2000) {
     await sleep(5);
     waited += 5;
   }
   const clientA = FakeClient.last;
-  check(tunnelStatus().active === true, "the first dial is installed (and not yet up: exactly what a reset finds)");
+  check(tunnelStatus().state === "dialling" && tunnelStatus().active === false,
+    "the first dial is installed and not yet up — the tri-state says exactly what a reset finds");
 
   const b = connectTunnel({ host: "race.example", user: "alice", port: 22 });
   b.catch(() => {});
@@ -131,7 +136,7 @@ async function releaseResets() {
   }
   check(clientA.ended === true, "the second dial resets the first: the in-flight client is ended");
   waited = 0;
-  while (tunnelStatus().active === false && waited < 2000) {
+  while (tunnelStatus().state === "down" && waited < 2000) {
     await sleep(5);
     waited += 5;
   }
@@ -142,8 +147,8 @@ async function releaseResets() {
   const verdict = await Promise.race([a, sleep(300).then(() => "still pending")]);
   check(verdict !== "still pending" && verdict.ok === false, "the first dial reports its failure (the reset took it down)");
   check(
-    tunnelStatus().active === true,
-    "the loser does NOT tear down the winner: the newer dial's tunnel is still installed"
+    tunnelStatus().state === "dialling",
+    "the loser does NOT tear down the winner: the newer dial's tunnel is still installed (dialling, not down)"
   );
   check(FakeClient.last.ended === false, "…and its client was never ended by the dial that lost");
 
@@ -153,7 +158,7 @@ async function releaseResets() {
   const c = connectTunnel({ host: "solo2.example", user: "alice", port: 22 });
   c.catch(() => {});
   waited = 0;
-  while (!tunnelStatus().active && waited < 2000) {
+  while (tunnelStatus().state === "down" && waited < 2000) {
     await sleep(5);
     waited += 5;
   }

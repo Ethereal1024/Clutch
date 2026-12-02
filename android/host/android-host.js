@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 043561a0014c7869bfbb6cc5ef726785aaac35e5cb1a771cf283a8d0b8bf96a6
+// source sha256: 45d732f623d89c67b6d6e5e21fc009d175d5d0afbb68d5806999b76d8c966f10
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -852,6 +852,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
         lostSlots = slots;
         bus.broadcast("tunnel:ended", { lost: slots.length > 0, slots });
     });
+    // …and every hop SHAPE change reaches the page the same way (ui/main.js sends the
+    // same channel on the desktop): the page waits for a hop to come up instead of
+    // sampling it, and asks tunnel:status for what is true. It is a separate channel
+    // from tunnel:ended on purpose — an end is a loss with claims to drop, and a hop
+    // reaching `up` is the answer somebody was waiting for.
+    tunnel.onHopChanged((hop) => bus.broadcast("tunnel:hop", hop));
     async function start() {
         // kill a STALE ready marker BEFORE binding: the Kotlin shell polls this
         // file every 150ms, and a marker left by a previous process life would be

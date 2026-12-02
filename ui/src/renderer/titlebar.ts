@@ -12,7 +12,7 @@
 import { $ } from "./dom";
 import { setMode } from "./env";
 import { state } from "./state";
-import { busy } from "./stream-view";
+import { busy, claimed, readOnly } from "./stream-view";
 import { currentProject, openProject } from "./project";
 import { tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabReopen, closedTabCount, tabMarkState } from "./tab-bar";
 import { NARROW_Q, shellPanel, setShellPanel, showShellPanel, toggleHidden } from "./workspace-panel";
@@ -29,7 +29,16 @@ let openItem: HTMLElement | null = null;
 const hasProject = () => !!currentProject;
 const tabCount = () => state.tabs.length;
 const activeId = () => state.activeTabId || "";
-const activeRunning = () => !!busy;
+// Two different questions, and a menu that answers them with one flag answers the
+// wrong one half the time. "Is a run in flight?" is what Stop is FOR, and `busy`
+// is its one owner (stream-view.ts `setStatus`: running or waiting). "Can a run
+// start?" is a wider question — the composer's own lock says no for reasons that
+// are not a run at all: this project is open read-only, or another window holds
+// the claim. The run button in the composer already asks both (stream-view.ts
+// paintControls: `!currentProject || readOnly || claimed`); the menu item has to
+// ask the same question of the same facts instead of inferring it from `busy`.
+const runInFlight = () => !!busy;
+const runBlocked = () => !!busy || readOnly || claimed;
 
 function closeMenu() {
   if (!openItem) return;
@@ -44,8 +53,8 @@ register({ id: "new", key: "mod+n", run: () => openFsBrowser("new") });
 register({ id: "settings", run: () => openSettings() });
 register({ id: "about", run: () => openSettings().then(() => showSettingsTab("about")) });
 
-register({ id: "run", enabled: () => hasProject() && !activeRunning(), run: () => runTask() });
-register({ id: "stop", enabled: () => activeRunning(), run: () => stopTask() });
+register({ id: "run", enabled: () => hasProject() && !runBlocked(), run: () => runTask() });
+register({ id: "stop", enabled: () => runInFlight(), run: () => stopTask() });
 register({ id: "mode-work", run: () => setMode("work") });
 register({ id: "mode-chat", run: () => setMode("chat") });
 register({ id: "trust", run: () => setTrustArmed(!trustArmed()) });

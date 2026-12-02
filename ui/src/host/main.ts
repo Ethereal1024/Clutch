@@ -863,6 +863,15 @@ if (!app.requestSingleInstanceLock()) {
     //
     // Nothing live, or the same host: the ordinary path, where there is nothing to
     // lose (a hop that is already up is reused by the dial itself).
+    //
+    // "Nothing live" includes a hop that is still DIALLING, because `active` means
+    // the gates passed (a forward listening, a supervisor answering through it) and
+    // not "a client object exists". That is the right answer here and not a
+    // careless one: a hop between dial and proof serves nothing — no forward, no
+    // session — so there is nothing for make-before-break to preserve. The new dial
+    // takes the next place in the queue (tunnel-connect's dialSeq) and the older
+    // attempt cannot install over it, so the in-flight one dies of its own
+    // staleness rather than under a second client.
     ipcMain.handle("tunnel:switch", async (e, cfg) => {
       const host = cfg && cfg.host;
       const user = cfg && cfg.user;
@@ -1262,6 +1271,18 @@ if (!app.requestSingleInstanceLock()) {
         const id = w.webContents.id;
         const slots = affected.filter((s) => s.winId === id);
         w.webContents.send("tunnel:ended", { lost: lost.has(id), slots });
+      }
+    });
+
+    // …and when a hop CHANGES (down → dialling → up, a new url, a new target),
+    // every window is told what it is now. This is the channel that replaces the
+    // page's polling: a window waiting for a hop to land subscribes and is woken by
+    // the fact, and the fact itself is asked for with tunnel:status — an
+    // announcement is a moment, and the truth may already have moved on.
+    tunnel.onHopChanged((hop) => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (w.isDestroyed()) continue;
+        w.webContents.send("tunnel:hop", hop);
       }
     });
 

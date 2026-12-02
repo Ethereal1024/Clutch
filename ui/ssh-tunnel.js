@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/ssh-tunnel.ts and run `npm run build:host`.
-// source sha256: c183e880ffccae8a183f97741e674a53c36224ab240510397b775efb68333143
+// source sha256: 10c7c30c479567f4d36ffdded2a7e9f5b7618a22aea388a526cfcc0cc282558b
 
 "use strict";
 // SSH tunnel (ssh2) to a remote clutch-server, embedded in the Electron main
@@ -75,6 +75,42 @@ function onTunnelEnd(cb) {
     endWatchers.add(cb);
     return () => endWatchers.delete(cb);
 }
+// ---- who hears that a hop CHANGED ----
+// The same aggregation as onTunnelEnd, on a different question: a hop's SHAPE —
+// down, dialling, up, and at which url for which target. An end is a loss a
+// window acts on; a hop reaching `up` is an answer somebody is waiting for, and a
+// hop that could not say so had its waiters polling it with a deadline (the page's
+// hopLandedFor, the boot's resolveApiBase) — a deadline that turns "slow" into
+// "failed". One set of callbacks for every bound state, attached once per state
+// for the same reason as watchEnd: one transition is one notification.
+const hopWatchers = new Set();
+const watchingHop = new WeakSet();
+function watchHop(st) {
+    if (watchingHop.has(st))
+        return;
+    watchingHop.add(st);
+    st.hopListeners.add((hop) => {
+        for (const cb of hopWatchers) {
+            try {
+                cb(hop);
+            }
+            catch (e) {
+                /* a watcher may not break the hop under it */
+            }
+        }
+    });
+}
+// (cb(hop)) => unsubscribe. `hop` is { id, state: "down"|"dialling"|"up", active,
+// url, target } — WHAT this process's hop is now. It says when to look, and
+// tunnel:status says what is true: an announcement is a moment, and the fact it
+// points at may already have moved on in another window.
+function onHopChanged(cb) {
+    if (typeof cb !== "function")
+        return () => { };
+    primaryTunnel(); // the window's own hop is heard before anybody waits for it
+    hopWatchers.add(cb);
+    return () => hopWatchers.delete(cb);
+}
 function bind({ id = null, parts = null } = {}) {
     const key = id == null ? null : String(id);
     const st = stateFor(id);
@@ -96,6 +132,7 @@ function bind({ id = null, parts = null } = {}) {
     ctx.lifecycle = supplied.lifecycle || lifecycle.attach(ctx);
     ctx.connect = supplied.connect || connect.attach(ctx);
     watchEnd(st);
+    watchHop(st);
     if (!parts)
         bound.set(st, ctx);
     return ctx;
@@ -117,7 +154,10 @@ function listTunnels() {
     for (const st of tunnels()) {
         const row = {
             tunnelId: st.id,
-            active: Boolean(st.sshClient),
+            // a hop is "active" when its gates passed (tunnel-lifecycle's hopState): a
+            // dial still building has a client and no url, and offering that machine as
+            // connected is the picker tick over a file system nobody serves yet
+            active: Boolean(st.sshClient && st.currentUrl),
             url: st.currentUrl,
             target: st.target,
         };
@@ -170,6 +210,9 @@ module.exports = {
     // the AGGREGATE (see above), not the primary's own listener: every bound
     // tunnel's end reaches this one callback with its id and URL
     onTunnelEnd,
+    // the AGGREGATE hop announcement (see above): every bound hop's shape change
+    // reaches this one callback, with its id, state, url and target
+    onHopChanged,
     tunnelStatus: (...a) => primaryTunnel().lifecycle.tunnelStatus(...a),
     uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
     openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),

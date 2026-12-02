@@ -101,6 +101,7 @@ function fakeTunnel(proof, primary) {
     restartRemoteServer: async () => true,
     openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
     onTunnelEnd: () => {},
+    onHopChanged: () => {},
     tunnelLog: () => {},
   };
   return fake;

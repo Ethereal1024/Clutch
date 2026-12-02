@@ -63,6 +63,11 @@ export async function hostSessionUrl(slot = "") {
   return null;
 }
 
+// How long the boot waits for the host to announce a session before it leaves the
+// welcome page up. The SAME budget the old 800 ms × 3 loop spent, spent better: it
+// is now the answer to silence, and the announcement is what ends the wait.
+export const API_BASE_WAIT_MS = 2400;
+
 export async function resolveApiBase() {
   // The window before this one left (conn-lost Cancel, conn-lost.ts): it tore its
   // tunnel down and reloaded, and this is the ask that reload could still win by a
@@ -79,19 +84,56 @@ export async function resolveApiBase() {
   // no preload at all (plain-browser debugging): there is nothing to ask, so there
   // is nothing to wait for
   if (!(window.clutchApi && window.clutchApi.baseUrl)) return state.apiBase; // null
-  // null = session not claimed yet (supervisor mid-spawn); retry
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const url = await hostSessionUrl();
-    if (url) {
-      state.apiBase = url;
-      DEFAULT_BASE = url;
-      return url;
-    }
-    await new Promise((r) => setTimeout(r, 800));
-  }
-  // Still unresolved: leave null. 8890 is the supervisor's port (no session
-  // API); the main process announces the real URL via backend:base-changed.
-  return state.apiBase; // null
+  const adopt = (url) => {
+    state.apiBase = url;
+    DEFAULT_BASE = url;
+    return url;
+  };
+  const first = await hostSessionUrl();
+  if (first) return adopt(first);
+  // null means the host has no session for this window YET, and that is not a
+  // verdict: the host claims one as soon as the supervisor answers and announces it
+  // on `backend:base-changed` — the same channel this very file's
+  // backend-lifecycle.ts subscribes to. So wait for THAT fact. The old 800 ms × 3
+  // loop sampled for it and, on a slow machine, gave up 2.4 s before the answer
+  // arrived: the user got the welcome page and "clicking again works" was the
+  // workaround (the field report this channel exists to end).
+  const onBase = window.clutchApi.onBaseChanged;
+  if (typeof onBase !== "function") return state.apiBase; // a shell that cannot announce
+  return await new Promise((resolve) => {
+    let settled = false;
+    let off = () => {};
+    let timer = null;
+    const finish = (url) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        off();
+      } catch (e) {
+        /* the unsubscribe is best effort; the answer is not */
+      }
+      resolve(url ? adopt(url) : state.apiBase); // null: still nothing, and honestly so
+    };
+    timer = setTimeout(() => {
+      // the deadline asks once more before it answers: a claim can land without the
+      // announcement reaching this page (a shell of an older version, a change made
+      // before the subscription above)
+      hostSessionUrl().then((url) => finish(url));
+    }, API_BASE_WAIT_MS);
+    // a session named for a TAB is that tab's, and this asks about the window's own
+    off = onBase((change) => {
+      const slotId = change && typeof change === "object" ? change.slotId || "" : "";
+      const url = change && typeof change === "object" ? change.url : change;
+      if (slotId) return;
+      if (url) finish(String(url));
+    });
+    // and the re-ask, for whatever landed between the first ask and this
+    // subscription: the window the announcement falls into
+    hostSessionUrl().then((url) => {
+      if (url) finish(url);
+    });
+  });
 }
 
 // A request needs a resolved base. Until the supervisor hands this window its

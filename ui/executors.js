@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/executors.ts and run `npm run build:host`.
-// source sha256: 674ca25f5cb4a81f417e24e193ebd53a7d9e3eea0a17afa020472e4897eca4c3
+// source sha256: 1c5ba2e3aed9d34a7def2838c114d8e0c9baf70d830e84eca60fa77a43b6b2c2
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -90,6 +90,12 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => { } } =
             remote: true,
             capabilities: () => {
                 const ts = status();
+                // `active` is the hop's gates having PASSED — a forward listening and a
+                // supervisor answering through it (ui/tunnel-lifecycle.js hopState), not
+                // "an ssh client object exists". So "there is a supervisor on the far
+                // side" is now the same evidence the connect itself accepted, and the url
+                // is where it answers; the pair is kept so a reader can never mistake a
+                // hop for claimable without a place to claim at.
                 return { supervisor: !!(ts.active && ts.url), exec: !!ts.execBridge };
             },
             status,
@@ -98,8 +104,12 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => { } } =
                 const t = status().target;
                 return t ? { host: t.host, user: t.user, port: t.port } : null;
             },
-            // the far side starts its own supervisor: nothing here may start it
-            ready: async () => true,
+            // The far side starts its own supervisor: nothing here may start it, so the
+            // only thing this can honestly answer is "it answered". An unconditional
+            // `true` answered "the far side is ready" without ever asking it — the same
+            // shape of guess as `active` was. The evidence is the hop's own: a url is a
+            // gate that passed (forward up, supervisor answering through it).
+            ready: async () => Boolean(base()),
             restart: async () => {
                 try {
                     return Boolean(await hop().lifecycle.restartRemoteServer());

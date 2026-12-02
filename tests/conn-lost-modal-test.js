@@ -366,6 +366,24 @@ async function main() {
   check(global.connLost === true && opens === 2,
     "once the flow is done, the next detector raises it");
   timers.length = 0;
+  // The dialog's one line about the machine is the HOST's answer, not the page's
+  // note — and it is painted twice on purpose: once in the detector's own task, so
+  // an outage never shows up with a blank line, and again when the ask comes back.
+  // The note only ever held the LAST dial, so with a tab per machine this repaint
+  // is what keeps the dialog from naming a host the window was not on.
+  global.window.clutchApi.slotStatus = async () => ({
+    claimed: true, remote: true, url: "http://127.0.0.1:40555",
+    target: { host: "other.example", user: "ops", port: 6001 }, why: "",
+  });
+  resolveConnectionLost();
+  connectionLost("the remote went away");
+  check(connLostTargetEl.textContent === "Host: dev@box.example:2222",
+    "an outage goes up in the detector's own task, named by the note the page already has");
+  await flush();
+  check(connLostTargetEl.textContent === "Host: ops@other.example:6001",
+    "and the ask repaints it with the machine the host actually served");
+  delete global.window.clutchApi.slotStatus;
+  timers.length = 0;
   resolveConnectionLost();
 
   // ---- 5. the growing backoff: a host that is down is not hammered ----
@@ -519,17 +537,46 @@ async function main() {
   // ---- 8. the door itself: the same host, by name, through the picker's path ----
   reload("connLostRemoteIntent"); // §6 stubbed the decision, this section tests the door
   reload("connLostRedial");
-  check(JSON.stringify(connLostRemoteIntent()) ===
+  check(JSON.stringify(await connLostRemoteIntent()) ===
     JSON.stringify({ host: "box.example", user: "dev", port: "2222" }),
-  "the intent is the host the picker is on, port and all");
+  "with nothing to ask, the intent is the mirror of the last dial, port and all — the last resort, and it still answers");
   store.delete("clutch_ssh_connected");
-  check(connLostRemoteIntent() === null,
+  check((await connLostRemoteIntent()) === null,
   "no standing intent = nothing to re-attempt by name (the user left the picker disconnected)");
   store.set("clutch_ssh_connected", "1");
   const host = store.get("clutch_ssh_host");
   store.delete("clutch_ssh_host");
-  check(connLostRemoteIntent() === null, "and no remembered host is nothing to re-attempt either");
+  check((await connLostRemoteIntent()) === null, "and no remembered host is nothing to re-attempt either");
   store.set("clutch_ssh_host", host);
+
+  // …and the question "which machine?" is ASKED, not remembered. The mirror above
+  // says box.example; the host that served this window says another one, and that
+  // is the one to go back to (a tab per machine, and the mirror only ever held the
+  // LAST dial: it is how a window on A redialled B).
+  const api = global.window.clutchApi;
+  api.slotStatus = async () => ({
+    claimed: true, remote: true, url: "http://127.0.0.1:40555",
+    target: { host: "other.example", user: "ops", port: 6001 }, why: "",
+  });
+  check(JSON.stringify(await connLostRemoteIntent()) ===
+    JSON.stringify({ host: "other.example", user: "ops", port: "6001" }),
+  "the claim the host holds for this slot names the machine: the endpoint's own record beats the page's note");
+  // a dropped claim keeps its PIN (host-core's slotTargets outlives the claim), so
+  // the machine is still known while slotStatus has nothing to report
+  api.slotStatus = async () => ({ claimed: false, executor: null, remote: false, url: null, target: null, why: "" });
+  let pin = { kind: "executor", target: { host: "pinned.example", user: "dev", port: "2200" } };
+  api.getSlotTarget = async () => pin;
+  check(JSON.stringify(await connLostRemoteIntent()) ===
+    JSON.stringify({ host: "pinned.example", user: "dev", port: "2200" }),
+  "with the claim gone the pin still answers — it survives the drop that took the claim");
+  pin = { kind: "executor", id: "me@nowhere:22" }; // a pin by id names no host
+  check((await connLostRemoteIntent()).host === "box.example",
+  "and a pin that names only an endpoint id is no answer to 'which machine': the mirror is what is left");
+  api.slotStatus = async () => { throw new Error("the host is gone with the session"); };
+  check((await connLostRemoteIntent()).host === "box.example",
+  "an ask that throws is not an answer either: the door still opens on the last dial rather than on nothing");
+  delete api.slotStatus;
+  delete api.getSlotTarget;
 
   handleCalls = [];
   global.handleAnswer = true;
@@ -683,7 +730,7 @@ async function main() {
   "with nothing left over to greet the next outage");
   check(selects === selectsBefore + 2, "the picker claims no connection: there is none to claim");
   check(drops === dropsBefore + 1, "and nothing is dropped twice: the Cancel has no base left to retire");
-  check(switchCalls === 0 && connLostRemoteIntent() === null,
+  check(switchCalls === 0 && (await connLostRemoteIntent()) === null,
   "and nothing goes looking for a session: with the intent gone there is no host left to re-dial by name");
   check(store.get("clutch_ssh_host") === "box.example",
   "the Cancel ends this window's outage; it does not forget the host it was on");

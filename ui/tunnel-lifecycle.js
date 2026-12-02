@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: f548570ac01f7fe2e02ff2a1e0c14c5d4be93a7cfb7895e723ee85cac2e55f00
+// source sha256: 6a42ebb34ace401d3fbc57388e98c18af9d6639ed5458299f7842716bf75c9fb
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -73,6 +73,12 @@ function attach(ctx) {
             state.sftpHandle = null;
         }
         stopExecBridge();
+        // …and the hop's own announcement: whoever is waiting for this machine to come
+        // up must hear that it is not there any more, or it waits out its budget for a
+        // fact that has already been decided. Unconditional, and separate from the loss
+        // notification below: a teardown the renderer ASKED for is not a loss (nothing
+        // to drop, no dialog), and it is still a hop that is gone.
+        announceHop();
         // intentional disconnects are caller-managed; an unexpected death (the ssh
         // 'end' event) and a teardown the caller flags both notify
         if (notify)
@@ -95,9 +101,30 @@ function attach(ctx) {
         state.endListeners.add(cb);
         return () => state.endListeners.delete(cb);
     }
+    // ---- what this hop IS ----
+    //
+    // Three states, not two. A hop that is dialling has an ssh client and no URL yet,
+    // and calling that "active" is the proxy this whole channel exists to remove: every
+    // reader of `active` (the picker's "is this machine usable?", the ladder's isUp, the
+    // executor's capabilities, the outage dialog's "is the tunnel up?") then answers yes
+    // about a connection that cannot serve anything — a failed auth included, since the
+    // client object existed before sshd ever spoke. `up` means the gates PASSED: this
+    // hop's forward is listening and a supervisor answered through it.
+    function hopState() {
+        if (!state.sshClient)
+            return "down";
+        return state.currentUrl ? "up" : "dialling";
+    }
+    // The one answer about this hop, in the shape every caller reads. `active` keeps
+    // its name for the call sites that predate the tri-state and now means the honest
+    // thing (`up`); `lastOk` is when this hop last did something successfully, so a
+    // caller can tell "up, and answering" from "up, and nothing has happened since".
     function tunnelStatus() {
+        const up = hopState();
         return {
-            active: Boolean(state.sshClient),
+            state: up,
+            active: up === "up",
+            lastOk: state.lastOk || null,
             url: state.currentUrl,
             // WHICH host the live hop is for. Without it the page can only ask "is
             // anything up?", and a hop to another host answering that question is how a
@@ -112,6 +139,53 @@ function attach(ctx) {
             // read.
             execBridge: state.sshClient && ctx.bridge.port() ? "http://127.0.0.1:" + ctx.bridge.port() : null,
         };
+    }
+    // Somebody applied, successfully, on this hop: a gate, a patient re-ask, an exec
+    // over the bridge. Recorded next to the status it is the evidence for — the same
+    // move supervisor.py makes when it asks `poll()` instead of a timer.
+    function noteOk(what) {
+        state.lastOk = Date.now();
+        if (what)
+            tunnelLog(`[hop] ok: ${what}`);
+    }
+    // ---- and who hears it ----
+    //
+    // The counterpart of onTunnelEnd, on a different question. An end is a LOSS a
+    // window acts on (drop the claim, raise the dialog); a hop coming UP — or moving
+    // from dialling to up, or being named — is the answer somebody is WAITING for, and
+    // without it every such wait is a poll with a deadline that turns "slow" into
+    // "failed" (the page's hopLandedFor and resolveApiBase both were). The listener is
+    // registered per state (tunnel-core's hopListeners) and forwarded by ssh-tunnel to
+    // one aggregate callback, exactly as the end listeners are.
+    //
+    // announceHop is idempotent by construction: it says what the hop IS NOW and does
+    // nothing when that is what it said last time. So a call site can announce
+    // wherever something might have changed without having to know whether it did.
+    function announceHop() {
+        const now = {
+            id: state.id,
+            state: hopState(),
+            active: hopState() === "up",
+            url: state.currentUrl,
+            target: state.target ? { host: state.target.host, user: state.target.user, port: state.target.port } : null,
+        };
+        const key = JSON.stringify(now);
+        if (state.announced === key)
+            return false;
+        state.announced = key;
+        for (const cb of state.hopListeners) {
+            try {
+                cb(now);
+            }
+            catch (e) {
+                /* a listener may not break the hop under it */
+            }
+        }
+        return true;
+    }
+    function onHopChanged(cb) {
+        state.hopListeners.add(cb);
+        return () => state.hopListeners.delete(cb);
     }
     // ---- per-window session forwards ----
     // Each window gets its own forward to its session child's port; all die with the tunnel.
@@ -134,6 +208,9 @@ function attach(ctx) {
                         sock.destroy();
                         return;
                     }
+                    // the far side answered THROUGH this hop: the freshest evidence there is
+                    // that the wire is alive and the port behind it serves
+                    noteOk("the far side answered through a forwarded port");
                     sock.pipe(stream).pipe(sock);
                 });
             }
@@ -215,7 +292,10 @@ function attach(ctx) {
         const base = state.currentUrl;
         if (!base)
             return false;
-        return waitForServer(base + "/api/health", 20000);
+        const back = await waitForServer(base + "/api/health", 20000);
+        if (back)
+            noteOk("the far server was restarted and answers");
+        return back;
     }
     // The health poll failed, but the far host reports its server SERVING (or
     // cannot be asked at all): the casualty is THIS client's own forward — a stale
@@ -244,6 +324,8 @@ function attach(ctx) {
         if (!(ask && ask.kind === "refused")) {
             if (await waitForServer(state.currentUrl + "/api/health", HEAL_PATIENT_MS, HEAL_PATIENT_REQUEST_MS)) {
                 tunnelLog("[heal] the forward answered a patient ask; nothing to rebind");
+                noteOk("the far side answered a patient re-ask");
+                announceHop(); // the shape did not change; the evidence did
                 return true;
             }
         }
@@ -270,7 +352,13 @@ function attach(ctx) {
         // the same patience after the rebind: the fresh listener has to dial the far
         // side through the same wire, and a 3 s verdict on it re-opened the very
         // "cannot reach a far side that is still serving" teardown this exists to end
-        return waitForServer(state.currentUrl + "/api/health", HEAL_PATIENT_MS, HEAL_PATIENT_REQUEST_MS);
+        const back = await waitForServer(state.currentUrl + "/api/health", HEAL_PATIENT_MS, HEAL_PATIENT_REQUEST_MS);
+        if (back)
+            noteOk("the forward was rebound and answers");
+        // a rebind is a hop that may have LOOKED dead and is serving again: anybody
+        // waiting on this machine's shape is told, so it does not act on the older fact
+        announceHop();
+        return back;
     }
     // One heal tick: a failed poll is a QUESTION, not a verdict. It travels this
     // client's own forward to the far host, so "no answer" can mean three very
@@ -361,8 +449,13 @@ function attach(ctx) {
         let remoteTouched = false;
         try {
             const ask = await probeServer(state.currentUrl + "/api/health", HEAL_PROBE_MS, HEAL_REQUEST_MS);
-            if (ask.up)
+            if (ask.up) {
+                // the answer itself is the evidence: this round asked the hop's own forward
+                // and the far side answered through it
+                noteOk("the health poll answered");
+                announceHop();
                 return { why: null, remoteTouched };
+            }
             tunnelLog(`[heal] backend unreachable through the live tunnel (${ask.kind})`);
             // the far host's own verdict about its port: DOWN (nobody), WEDGED (bound,
             // silent), SERVING (answers) or UNMEASURABLE (no way to look) — asked
@@ -423,6 +516,10 @@ function attach(ctx) {
         notifyEnd,
         onTunnelEnd,
         tunnelStatus,
+        hopState,
+        announceHop,
+        noteOk,
+        onHopChanged,
         openSessionForward,
         reopenForward,
         restartRemoteServer,
@@ -438,6 +535,10 @@ module.exports = require("./tunnel-core").compatSurface("lifecycle", [
     "notifyEnd",
     "onTunnelEnd",
     "tunnelStatus",
+    "hopState",
+    "announceHop",
+    "noteOk",
+    "onHopChanged",
     "openSessionForward",
     "reopenForward",
     "restartRemoteServer",

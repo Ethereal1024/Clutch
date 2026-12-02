@@ -113,6 +113,15 @@ contextBridge.exposeInMainWorld("clutchTunnel", {
     ipcRenderer.on("tunnel:ended", cb);
     return () => ipcRenderer.removeListener("tunnel:ended", cb);
   },
+  // a hop CHANGED: { id, state: "down"|"dialling"|"up", active, url, target }.
+  // The announcement says WHEN to look — `status(where)` says what is true, and
+  // that is the one to act on: the payload is a moment, and another window may
+  // already have moved the hop on.
+  onHop: (cb) => {
+    const wrap = (_e, hop) => cb(hop);
+    ipcRenderer.on("tunnel:hop", wrap);
+    return () => ipcRenderer.removeListener("tunnel:hop", wrap);
+  },
   onProgress: (cb) => {
     const wrap = (_e, stage) => cb(stage);
     ipcRenderer.on("tunnel:progress", wrap);

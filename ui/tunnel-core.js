@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-core.ts and run `npm run build:host`.
-// source sha256: 39cdb6943537c6c0eee1b60abe7268cf63824bc653faa59ae4ce17bb5adac52e
+// source sha256: c8ead7f0cd4a9d6b56dcd746b2d2c4ce2f6f6fa6d4abaddcd68b2e232412b47a
 
 "use strict";
 // the tunnel's state object, its wire constants, and the log every phase writes to
@@ -83,6 +83,21 @@ function createTunnelState(id = null, pinned = false) {
         // whether a redial has anything to authenticate with — the hop's own record,
         // instead of a guess read back out of the settings mirror.
         usedSecret: undefined,
+        // When this hop last DID something successfully (ms since epoch; null = never):
+        // a gate passed, a heal round came back, a forward answered. It is the
+        // EVIDENCE behind the status — "is this hop alive?" answered by what it last
+        // managed to do, not by whether an ssh client object still exists.
+        lastOk: null,
+        // What this hop last ANNOUNCED (tunnel-lifecycle's announceHop), as the JSON of
+        // its own status. A number would have to name which field changed; the shape
+        // said in one string is enough for the one question a call site asks — "is
+        // this worth telling anybody?" — and it makes every announcement idempotent.
+        announced: null,
+        // Who hears that this hop CHANGED (up / dialling / down, its url, its target).
+        // Per state, forwarded by ssh-tunnel to the aggregate onHopChanged: the same
+        // shape as endListeners, and deliberately not the same channel — an END is a
+        // loss a window acts on, and a hop coming UP is not.
+        hopListeners: new Set(),
         sessionForwards: new Set(),
         endListeners: new Set(),
     };

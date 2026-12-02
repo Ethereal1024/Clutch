@@ -532,6 +532,11 @@ function createHostCore(deps) {
       // forwards, or a far host whose server is not answering. Nothing is
       // retired for that — the session the slot may still hold out there is not
       // provably gone, and the next hop is the answer for it.
+      // asked of the executor's own status, and `active` means the hop's gates
+      // passed — a forward listening and a supervisor answering through it — so
+      // this answers "did the tunnel get through?" and not "is there a client".
+      // A hop still dialling therefore reads "not up", which is what the window
+      // waiting on it needs to hear.
       const up = !!(ex.status() || {}).active;
       if (pinned || ex.remote) {
         // a session that will never start on the far side is a FAILURE of this

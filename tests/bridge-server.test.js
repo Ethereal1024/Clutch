@@ -98,6 +98,7 @@ function fakeTunnel() {
       state.stopped += 1;
     },
     onTunnelEnd: (cb) => state.endCbs.push(cb),
+    onHopChanged: () => {},
     tunnelLog: (...a) => state.logs.push(a.join(" ")),
   };
 }

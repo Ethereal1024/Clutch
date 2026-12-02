@@ -80,6 +80,21 @@ function createTunnelState(id = null, pinned = false) {
     // whether a redial has anything to authenticate with — the hop's own record,
     // instead of a guess read back out of the settings mirror.
     usedSecret: undefined as boolean | undefined,
+    // When this hop last DID something successfully (ms since epoch; null = never):
+    // a gate passed, a heal round came back, a forward answered. It is the
+    // EVIDENCE behind the status — "is this hop alive?" answered by what it last
+    // managed to do, not by whether an ssh client object still exists.
+    lastOk: null as number | null,
+    // What this hop last ANNOUNCED (tunnel-lifecycle's announceHop), as the JSON of
+    // its own status. A number would have to name which field changed; the shape
+    // said in one string is enough for the one question a call site asks — "is
+    // this worth telling anybody?" — and it makes every announcement idempotent.
+    announced: null as string | null,
+    // Who hears that this hop CHANGED (up / dialling / down, its url, its target).
+    // Per state, forwarded by ssh-tunnel to the aggregate onHopChanged: the same
+    // shape as endListeners, and deliberately not the same channel — an END is a
+    // loss a window acts on, and a hop coming UP is not.
+    hopListeners: new Set(),
     sessionForwards: new Set(),
     endListeners: new Set(),
   };

@@ -48,7 +48,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   //    somebody else might arrive — that would be a slower lie.
   let calls = 0;
   global.window = global.window || {};
-  const nothing = { clutchTunnel: { status: async () => (calls++, { active: false, url: null, target: null }) } };
+  const nothing = { clutchTunnel: { status: async () => (calls++, { state: "down", active: false, url: null, target: null }) } };
   const t0 = Date.now();
   const plain = await new Function("window", "return " + SRC)(nothing)("host.example", "alice", 22);
   const took = Date.now() - t0;
@@ -58,7 +58,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // 2. the winner landed: a live hop for THIS host is the success the user asked for
   const same = {
     clutchTunnel: {
-      status: async () => ({ active: true, url: "http://127.0.0.1:9/", target: { host: "host.example", user: "alice", port: 22 } }),
+      status: async () => ({ state: "up", active: true, url: "http://127.0.0.1:9/", target: { host: "host.example", user: "alice", port: 22 } }),
     },
   };
   check(
@@ -75,7 +75,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   //    move path in tunnel-connect refuses to tell, told here instead
   const other = {
     clutchTunnel: {
-      status: async () => ({ active: true, url: "http://127.0.0.1:9/", target: { host: "elsewhere.example", user: "alice", port: 22 } }),
+      status: async () => ({ state: "up", active: true, url: "http://127.0.0.1:9/", target: { host: "elsewhere.example", user: "alice", port: 22 } }),
     },
   };
   check(
@@ -83,31 +83,53 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     "another host's live tunnel does not answer for this one"
   );
 
-  // 4. the winner is still bootstrapping: a client on this host with no url yet is
+  // 4. the winner is still bootstrapping: a hop on this host that is DIALLING is
   //    the attempt this one lost to, a few seconds behind its dial — wait for it
-  //    rather than declare a failure it is about to disprove
+  //    rather than declare a failure it is about to disprove. The wait is woken by
+  //    the hop's own announcement (tunnel:hop, ui/src/host/ssh-tunnel.ts
+  //    onHopChanged) and the announcement only says LOOK: the answer is the status
+  //    it then asks, so a stale event cannot settle the question.
   let ticks = 0;
+  let wake = null;
+  let unsubscribed = false;
+  const machine = { host: "host.example", user: "alice", port: 22 };
   const soon = {
     clutchTunnel: {
       status: async () => {
         ticks += 1;
         const up = ticks >= 4;
-        return { active: true, url: up ? "http://127.0.0.1:9/" : null, target: { host: "host.example", user: "alice", port: 22 } };
+        return { state: up ? "up" : "dialling", active: up, url: up ? "http://127.0.0.1:9/" : null, target: machine };
+      },
+      // the shell's side of the channel: no clock and no budget — a subscription
+      onHop: (cb) => {
+        wake = cb;
+        return () => {
+          unsubscribed = true;
+          wake = null;
+        };
       },
     },
   };
   const started = Date.now();
-  check(
-    (await new Function("window", "return " + SRC)(soon)("host.example", "alice", 22)) === true,
-    "a hop for this host that is still starting is waited for"
-  );
-  check(Date.now() - started >= 300, "…for as long as it takes, within the budget");
+  const waiting = new Function("window", "return " + SRC)(soon)("host.example", "alice", 22);
+  await sleep(30);
+  check(typeof wake === "function" && ticks >= 2,
+    "a hop for this host that is still starting is waited for, on its own announcements rather than a 150 ms clock");
+  wake({ state: "dialling", target: machine }); // a look that finds it still starting
+  await sleep(10);
+  wake({ state: "up", target: machine }); // and the one that finds it up
+  check((await waiting) === true, "…and the hop coming up is the answer, not a deadline");
   check(ticks >= 4, "…asking again, not once");
+  check(unsubscribed === true, "…and it lets go of the channel the moment it has its verdict");
+  check(Date.now() - started < 1000, "…which took as long as the hop did, not as long as the budget");
 
-  // 5. a hop that never comes up does not hold the verdict forever
+  // 5. a hop that never comes up does not hold the verdict forever: silence still
+  //    has an answer, and it is the budget's — the subscription replaced the poll,
+  //    not the bound
   const never = {
     clutchTunnel: {
-      status: async () => ({ active: true, url: null, target: { host: "host.example", user: "alice", port: 22 } }),
+      status: async () => ({ state: "dialling", active: false, url: null, target: { host: "host.example", user: "alice", port: 22 } }),
+      onHop: () => () => {},
     },
   };
   const held = Date.now();

@@ -141,8 +141,8 @@ async function main() {
     "its machine record comes from the hop's own status, never from the id's text");
 
   // ---- 4. the far side starts its own supervisor; this client may only ask ----
-  check((await far.ready()) === true,
-    "ready() on a hop is not this client's to perform: the far host starts its own, so there is nothing to wait for");
+  check((await far.ready()) === false,
+    "ready() on a hop is not this client's to perform, and a hop that is NOT up has answered nothing — so it is not 'ready' either");
   check((await far.restart()) === true && calls.some((c) => c[0] === "restart"),
     "restart() asks THAT machine to reboot, rather than spawning anything here");
   const farFwd = await far.forward(30002);
@@ -157,6 +157,8 @@ async function main() {
     "a serving hop has a base, hosts a session and carries the exec bridge");
   check(far.status().active && far.status().url === FAR_BASE && far.target().host === FAR.host,
     "and its status says the same three things the page and the picker read");
+  check((await far.ready()) === true,
+    "with the gates passed (a url is a supervisor that answered through the forward) the far side IS ready — asked, not assumed");
   state.execBridge = null; // up, between forwards: the SSH-tools degradation
   check(far.capabilities().supervisor && !far.capabilities().exec,
     "a hop that is up but carries no exec bridge hosts a session and takes no command — the degradation, said as a capability");

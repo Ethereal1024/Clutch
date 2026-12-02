@@ -366,31 +366,80 @@ export function setFsConnectError(msg, statusEl, door) {
 //     pretending somebody else might arrive — that is a slower lie).
 //
 // The wait is only for the case in between: a hop for this host still bootstrapping
-// (active, no url yet), which is the winner this attempt lost to, a few seconds
-// behind its dial.
+// (dialling, no url yet), which is the winner this attempt lost to, a few seconds
+// behind its dial. That wait used to be a 150 ms poll for up to 5 s, which turned
+// "the winner is slow" into "connection failed" — a deadline, not a fact. The shell
+// now ANNOUNCES a hop's shape (`tunnel:hop`, ui/src/host/ssh-tunnel.ts
+// onHopChanged), so the announcement is the trigger and `status(where)` is still
+// the fact: an event is a moment, and another window may already have moved the
+// hop on. The budget stays as the answer to silence, not as the wait.
 export async function hopLandedFor(host, user, port, budgetMs = 5000) {
-  const st = window.clutchTunnel && window.clutchTunnel.status;
-  if (typeof st !== "function") return false;
-  const wantPort = Number(port) || 22;
-  const deadline = Date.now() + budgetMs;
-  for (;;) {
+  const api = window.clutchTunnel;
+  if (!api || typeof api.status !== "function") return false;
+  const want = { host: String(host), user: String(user), port: Number(port) || 22 };
+  // "yes" | "no" | "waiting" — the three answers the status can give about THIS
+  // machine, in the words the wait below needs
+  const ask = async () => {
     let s = null;
     try {
       // ask about THIS machine, not "the tunnel": with a hop per endpoint the
       // window's own hop may well be up and pointed somewhere else, and reading
       // its target would answer somebody else's question
-      s = await st({ host: String(host), user: String(user), port: wantPort });
+      s = await api.status(want);
     } catch (e) {
-      return false; // an unanswerable question is not a live hop
+      return "no"; // an unanswerable question is not a live hop
     }
     const t = s && s.target;
     const mine =
-      t && t.host === String(host) && t.user === String(user) && (Number(t.port) || 22) === wantPort;
-    if (s && mine && s.active && s.url) return true;
-    if (!s || !mine || !s.active) return false;
-    if (Date.now() >= deadline) return false;
-    await new Promise((r) => setTimeout(r, 150));
-  }
+      t && t.host === want.host && t.user === want.user && (Number(t.port) || 22) === want.port;
+    if (!s || !mine) return "no";
+    // the hop's own tri-state, not a boolean anybody has to interpret: `up` is the
+    // gates passed (a forward listening and a supervisor answering through it) and
+    // a url to reach it, `dialling` is the winner this attempt lost to, and `down`
+    // is nothing. A shell that predates the tri-state answers with `active`, which
+    // is the same fact as `up`.
+    const where = s.state || (s.active ? "up" : "down");
+    if (where === "up") return "yes";
+    return where === "dialling" ? "waiting" : "no";
+  };
+  const first = await ask();
+  if (first !== "waiting") return first === "yes";
+  // a shell that cannot announce has nothing to wake on: the dialling hop is its
+  // own answer, and waiting out the budget would only delay the verdict
+  const onHop = typeof api.onHop === "function" ? api.onHop : null;
+  if (!onHop) return false;
+  return new Promise((resolve) => {
+    let settled = false;
+    let off = () => {};
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        off();
+      } catch (e) {
+        /* the unsubscribe is best effort: the verdict is not */
+      }
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      ask().then((v) => finish(v === "yes"));
+    }, budgetMs);
+    // the subscription is made here, one turn after the ask above: a hop that came
+    // up in between is caught by the re-ask below, and one that comes up later by
+    // the announcement — which is what the loop this replaced could never be sure of
+    off = onHop((hop) => {
+      // another machine's news is not this question; the ask below decides anyway
+      if (hop && hop.target && hop.target.host !== want.host) return;
+      ask().then((v) => {
+        if (v !== "waiting") finish(v === "yes");
+      });
+    });
+    // …and the re-ask, for the window the announcement fell into
+    ask().then((v) => {
+      if (v !== "waiting") finish(v === "yes");
+    });
+  });
 }
 
 // "ssh:user@host:port" — the list's own spelling (conn-store.ts connLabel), read
