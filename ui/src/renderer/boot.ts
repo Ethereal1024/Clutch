@@ -19,6 +19,7 @@ import "./stream-text";
 import "./markdown";
 import "./diagram-viewer";
 import "./render-events";
+import "./settings-source";
 import "./settings";
 import "./update-panel";
 import "./conn-store";
@@ -48,6 +49,7 @@ import { adoptBase, claimTab, onTabAutoConnect } from "./slots";
 import { beginPaneLoad, showWelcome } from "./project";
 import { connectTabMachine } from "./conn-flow";
 import { corruptRecord, llmProfiles, notice } from "./settings";
+import { readHostSettings } from "./settings-source";
 import { tabActivate } from "./tab-bar";
 
 // A RESTORED tab whose file lives on a machine this window is not on dials that
@@ -109,14 +111,28 @@ export function storedLlmConfig() {
 // the config (fire-and-forget: the next session spawn / proxy request needs it).
 // A heal that did not happen is said out loud: the file it could not write is the
 // one every session child and the LLM proxy read.
+//
+// The promise is returned so the boot can ask the file what it holds AFTER a heal
+// has landed: before it, an absent file is the honest answer ("never configured"),
+// and that is not what the page should settle on when it has just rebuilt one.
 export function healSettingsMirror() {
   const cfg = storedLlmConfig();
-  if (!cfg) return; // nothing stored: nothing to heal from
-  if (!(window.clutchSettings && window.clutchSettings.ensure)) return;
+  if (!cfg) return Promise.resolve(false); // nothing stored: nothing to heal from
+  if (!(window.clutchSettings && window.clutchSettings.ensure)) return Promise.resolve(false);
   const failed = (why) => notice("Could not rebuild ~/.clutch/settings.json: " + why);
-  window.clutchSettings.ensure(cfg).then((r) => {
-    if (r && r.ok === false) failed(r.error || "the host refused it");
-  }, (e) => failed((e && e.message) || String(e)));
+  return Promise.resolve(window.clutchSettings.ensure(cfg)).then(
+    (r) => {
+      if (r && r.ok === false) {
+        failed(r.error || "the host refused it");
+        return false;
+      }
+      return !!(r && r.healed);
+    },
+    (e) => {
+      failed((e && e.message) || String(e));
+      return false;
+    }
+  );
 }
 
 // the host's own default `ui` block: fetched once at boot, before the first
@@ -178,7 +194,18 @@ export async function loadHostDefaults() {
     else if (bootTab.unreachable) notice(bootTab.unreachable, "info");
   }
   await loadHostDefaults(); // the host's own ui block, before any row is drawn
-  healSettingsMirror();
+  // What ~/.clutch/settings.json holds, asked before the panes that report it are
+  // drawn: the status bar's model and the components panel's mirror sentence used to
+  // come from this window's localStorage copy of the last save it made. Not awaited —
+  // the page paints the copy meanwhile and repaints on the answer (settings-source
+  // announces it) — but started now, so the answer usually beats the first paint.
+  readHostSettings();
+  // ...and asked again after a heal has landed, because a heal can have just CREATED
+  // the file the first answer found absent: "never configured" is true before it and
+  // a lie after it.
+  healSettingsMirror().then((healed) => {
+    if (healed) readHostSettings({ force: true });
+  });
   if (restoredTabs) {
     if (!bootTab || !state.apiBase) {
       // no session for the remembered tab: the welcome page is the honest view,

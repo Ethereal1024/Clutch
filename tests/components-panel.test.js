@@ -265,7 +265,7 @@ const COMPONENTS = [
 // What the connect's automatic components pass did is NOT a parameter: it is a
 // log line (ui/tunnel-bootstrap.js) and never part of a list, so a page cannot be
 // handed one. Section 39 keeps it that way.
-function page({ held = [], heldError = null, listError = null, target = LOCAL, entries = COMPONENTS, errors = [], unreachable = false, store = {}, session = {}, mirror = null, client = false, clientError = null, clientHeldError = null, heldPlace = "session", entryPlace = "session", settings = null, slot = "" } = {}) {
+function page({ held = [], heldError = null, listError = null, target = LOCAL, entries = COMPONENTS, errors = [], unreachable = false, store = {}, session = {}, mirror = null, client = false, clientError = null, clientHeldError = null, heldPlace = "session", entryPlace = "session", settings = null, slot = "", hostFile = { source_mirror: "", source_mirror_env: "" } } = {}) {
   const dom = makeDocument(IDS);
   const world = {
     listCalls: 0,
@@ -488,6 +488,28 @@ function page({ held = [], heldError = null, listError = null, target = LOCAL, e
       if (world.settingsControl) return world.settingsControl.promise;
       return world.settingsReply;
     },
+  };
+  // The settings FILE's one door (ui/src/renderer/settings-source.ts). The note under
+  // the mirror field claims something about where the reads GO, and that is decided by
+  // ~/.clutch/settings.json — net-fetch's mirrorPrefix answers the environment first —
+  // not by the copy this window keeps. `hostFile` is that file as the host would
+  // describe it: an object = the host answered, `{ error }` = the read failed, `null` =
+  // nobody has answered yet (which is not the same answer as "no mirror").
+  world.hostFile = hostFile;
+  world.hostListeners = [];
+  ctx.hostSettings = () => (world.hostFile && !world.hostFile.error ? world.hostFile : null);
+  ctx.hostSettingsFailure = () => (world.hostFile && world.hostFile.error) || "";
+  ctx.noteHostSettings = (patch) => {
+    const base = ctx.hostSettings() || {};
+    world.hostFile = Object.assign({}, base, patch || {});
+    for (const cb of world.hostListeners.slice()) cb(world.hostFile);
+  };
+  ctx.onHostSettings = (cb) => {
+    world.hostListeners.push(cb);
+    return () => {
+      const i = world.hostListeners.indexOf(cb);
+      if (i >= 0) world.hostListeners.splice(i, 1);
+    };
   };
   vm.createContext(ctx);
   vm.runInContext(CODE, ctx, { filename: "ui/src/renderer/components-panel.ts" });
@@ -1766,7 +1788,44 @@ const CODE = mod ? rendererScript("components-panel") : "";
     check(/no mirror/.test(note(fresh).textContent) && !bad(fresh), "and says so in the plain words of the thing it decides: the index and every manifest are read from github.com");
     const seeded = page({ store: { clutch_source_mirror: "https://mirror.example" } });
     check(box(seeded).value === "https://mirror.example", "a window that did set one comes back with the field filled from its own copy of it");
-    check(/read under https:\/\/mirror\.example/.test(note(seeded).textContent), "and the note names the prefix the index and every manifest are read under");
+    check(
+      /no mirror/.test(note(seeded).textContent) && !/read under/.test(note(seeded).textContent),
+      "but the line under it is about the FILE, not about that copy: a value this window remembers while the file holds none is not a mirror the reads are sent under"
+    );
+    // the same rule the other way — a mirror the FILE holds is named even though this
+    // window's copy is empty (another window saved it, or it was edited by hand, or it
+    // was set on the phone where this copy does not even live)
+    const filed = page({ hostFile: { source_mirror: "https://file.example/" } });
+    check(
+      /read under https:\/\/file\.example/.test(note(filed).textContent),
+      "a mirror the file holds is the one the line names, whatever this window's copy says"
+    );
+    // the environment wins over the file (net-fetch's mirrorPrefix answers it first),
+    // so the sentence has to be the environment's: naming the file's would be wrong in
+    // exactly the case the line exists for — a mirror that is not the one the user set
+    const envd = page({
+      hostFile: { source_mirror: "https://file.example/", source_mirror_env: "https://env.example" },
+    });
+    check(/read under https:\/\/env\.example/.test(note(envd).textContent), "and when this run's environment sets a mirror, that is the one it names");
+    // nobody has answered yet: "asking" is the honest line, and it is NOT "no mirror"
+    const pending = page({ hostFile: null });
+    check(
+      /asking/.test(note(pending).textContent) && !/no mirror/.test(note(pending).textContent),
+      "before the host has answered, the line says it is asking rather than claiming there is no mirror"
+    );
+    // a file that cannot be read is a fact to say out loud, not a quiet fallback
+    const unread = page({ hostFile: { error: "settings.json cannot be read" } });
+    check(bad(unread) && /cannot be read/.test(note(unread).textContent), "a settings file that cannot be read is named under the field, in the failure colour");
+    // the file can move while the pane is open (another window, a hand edit): the
+    // sentence follows the value it is about, and only when that value moves
+    const moved = page({ hostFile: { source_mirror: "https://one.example" } });
+    check(/read under https:\/\/one\.example/.test(note(moved).textContent), "the line starts on the mirror the file held when the pane opened");
+    const say = (p, file) => {
+      p.world.hostFile = file;
+      for (const cb of p.world.hostListeners.slice()) cb(file);
+    };
+    say(moved, { source_mirror: "https://two.example" });
+    check(/read under https:\/\/two\.example/.test(note(moved).textContent), "and follows it when another window (or a hand edit) moves the file");
 
     // a value that is not http(s) never reaches the file: obeying it would rewrite
     // every source into something that is not a URL, and the page would then blame

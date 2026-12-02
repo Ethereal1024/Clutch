@@ -138,6 +138,11 @@
     save: (data) => call("clutchSettings", "save", [data]),
     // rebuild the ~/.clutch/settings.json mirror when it is missing (self-heal)
     ensure: (data) => call("clutchSettings", "ensure", [data]),
+    // what that file holds, asked of it: the page's localStorage copy answers for the
+    // last save it made, not for what is configured (a save another window refused, a
+    // hand edit, and on the phone a different HOME altogether). A failed read arrives
+    // as a rejection, like every other verb here — readHostSettings reports it.
+    read: () => call("clutchSettings", "read", []),
   });
 
   // The two-argument verbs also accept the pre-tabs spelling, start(payload):

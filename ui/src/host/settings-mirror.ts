@@ -175,10 +175,52 @@ function forgetSshSecret(host, user, port) {
   fs.writeFileSync(p, JSON.stringify(cur, null, 2), { mode: 0o600 });
 }
 
+// ---- what the file HOLDS, for the page ----
+//
+// The page kept its own localStorage copy of these knobs and every reader of it
+// (the status bar's model, the components panel's "reads are sent under X",
+// settings.ts's own save) answered a question about the FILE out of that copy.
+// The copy is this window's memory of the last save IT made, which is wrong in
+// three ways the page cannot see: another window — or a text editor — wrote the
+// file since; the save was refused and the copy was written anyway; and on a
+// phone HOME is the app's filesDir, where the copy and the file are not even
+// about the same settings. So the page asks, and this is the answer.
+//
+// The same fold the loop and the proxied fetches read (readSettings → the active
+// profile), the source mirror as net-fetch will resolve it, and the key as a
+// BOOLEAN: a page needs to know that one is configured, never which one.
+// Unreadable THROWS — the caller answers with the reason — because "nothing set
+// yet" would be a claim about bytes nobody read.
+function describeSettings() {
+  const raw = readMirror();
+  const folded = activeProfile(raw);
+  const cur = folded && typeof folded === "object" ? folded : {};
+  const str = (v: any) => (typeof v === "string" ? v : "");
+  // net-fetch's mirrorPrefix() answers the environment first and the file second:
+  // a page that named the file's value while this run's environment overrode it
+  // would be wrong in the one case the sentence exists for (a mirror that is not
+  // the one the user set). Both are said, and which one is in force is the page's
+  // call to make from them.
+  const env = str(process.env.CLUTCH_SOURCE_MIRROR).trim().replace(/\/+$/, "");
+  return {
+    base_url: str(cur.base_url),
+    model: str(cur.model),
+    reasoning_effort: str(cur.reasoning_effort),
+    api_protocol: str(cur.api_protocol),
+    source_mirror: str(cur.source_mirror),
+    source_mirror_env: /^https?:\/\//i.test(env) ? env : "",
+    api_key_set: !!str(cur.api_key),
+    // absent is a real answer ("this machine has never been configured"), and
+    // different from an unreadable one, which does not come back at all
+    exists: !!raw,
+  };
+}
+
 module.exports = {
   writeSettingsMirror,
   ensureSettingsMirror,
   readSettings,
+  describeSettings,
   sshSecretId,
   getSshSecret,
   saveSshSecret,

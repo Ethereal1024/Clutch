@@ -52,6 +52,7 @@
 
 import { $ } from "./dom";
 import { askConfirm } from "./settings";
+import { hostSettings, hostSettingsFailure, noteHostSettings, onHostSettings } from "./settings-source";
 import { activeSlotId } from "./slots";
 
 export const plugBodyEl = $("#plug-body");
@@ -2286,6 +2287,12 @@ export function plugRead({ force = false } = {}) {
 // The knob is a decision with a network consequence, so it is one deliberate act
 // (the Save button, never the keystroke) and the line under it is the verdict:
 // what the reads are sent through now, or why the value was refused.
+//
+// The FIELD below comes back filled with what this window last wrote — a memory of
+// an act, which is all the input needs. The SENTENCE under it may not be built from
+// that memory: it is a claim about where the reads go, and the reads obey
+// ~/.clutch/settings.json (net-fetch's mirrorPrefix, environment first). So the
+// sentence asks the file, and until the file answers it says exactly that.
 export function plugMirrorStored() {
   try {
     return localStorage.getItem("clutch_source_mirror") || "";
@@ -2300,11 +2307,39 @@ export function plugMirrorNote(text, bad) {
   plugMirrorNoteEl.textContent = text;
 }
 
+// The mirror the reads are ACTUALLY sent under, from the file that decides it: the
+// environment's override when this run has one (net-fetch answers env first), the
+// file's own value otherwise. `null` = nobody has answered yet, which is not the
+// same answer as "" (no mirror).
+export function plugMirrorInForce() {
+  const s = hostSettings();
+  if (!s) return null;
+  return s.source_mirror_env || s.source_mirror || "";
+}
+
+// the mirror value the note currently under the field is ABOUT: the door's answer
+// (or a save) may rewrite the sentence only when the value it is about has moved,
+// otherwise a just-pressed Save's own wording would be replaced a moment later by
+// the same fact in its flatter form
+let plugMirrorNoteAbout = null;
+
 // What the line says when it is NOT the answer to a just-pressed Save: the mirror
 // in force, said as the sentence the reads follow ("read under X" / "read from
 // github.com") rather than as the value's own name for itself.
 export function plugMirrorIdleNote() {
-  const cur = plugMirrorStored();
+  const cur = plugMirrorInForce();
+  if (cur === null) {
+    const why = hostSettingsFailure();
+    plugMirrorNoteAbout = null;
+    plugMirrorNote(
+      why
+        ? `the mirror in force could not be read from ~/.clutch/settings.json: ${why}`
+        : "asking ~/.clutch/settings.json which mirror these reads are sent through…",
+      !!why
+    );
+    return;
+  }
+  plugMirrorNoteAbout = cur;
   plugMirrorNote(
     cur
       ? `the market index and every manifest are read under ${cur}`
@@ -2312,6 +2347,14 @@ export function plugMirrorIdleNote() {
     false
   );
 }
+
+// the file answered, or a save wrote it: follow the VALUE, so a mirror that another
+// window (or a hand edit) changed stops being described by this page's old sentence
+onHostSettings(() => {
+  const now = plugMirrorInForce();
+  if (now === null || now === plugMirrorNoteAbout) return;
+  plugMirrorIdleNote();
+});
 
 // The save: one value, one write, one re-read. A value that is not http(s) is
 // refused before anything is written — a mirror is the PREFIX of an http(s) URL, so
@@ -2346,13 +2389,23 @@ export async function plugMirrorSave() {
     plugMirrorNote(`could not save the mirror: ${(reply && reply.error) || "the host refused it"}`, true);
     return;
   }
+  // the host wrote it, so this IS what the file now holds: the page's own answer
+  // moves with the save (the door's cache), and the sentence below is about the
+  // value IN FORCE — which is the environment's mirror when this run has one, since
+  // net-fetch answers that first. Setting `about` before the cache moves is what keeps
+  // the announcement from rewriting a sentence that is already the right one.
+  const envFirst = (hostSettings() || ({} as any)).source_mirror_env || "";
+  plugMirrorNoteAbout = envFirst || value;
+  noteHostSettings({ source_mirror: value });
   try {
     localStorage.setItem("clutch_source_mirror", value);
   } catch (e) {
     /* a window that cannot remember it still reads under it for this session */
   }
   plugMirrorNote(
-    value
+    envFirst
+      ? `saved to ~/.clutch/settings.json — but this run's environment sets CLUTCH_SOURCE_MIRROR=${envFirst}, and that is what the reads obey until it is unset`
+      : value
       ? `the market index and every manifest are now read under ${value} — every digest is still checked against the release's own pin`
       : "no mirror: the market index and every manifest are read from github.com again",
     false

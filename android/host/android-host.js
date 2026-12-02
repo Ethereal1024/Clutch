@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 45d732f623d89c67b6d6e5e21fc009d175d5d0afbb68d5806999b76d8c966f10
+// source sha256: cfd6b81fcb6c57054fd9ed1dfcbc0fd14a71398f2832c4a5936e294d54a80b6f
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -35,7 +35,7 @@ const { createHostCore } = useUI("host-core.js");
 // machines ({host,user,port}) and this host turns one into the id the dial used,
 // exactly as ui/main.ts's endpointId does
 const { tunnelId, held } = useUI("tunnel-core.js");
-const { writeSettingsMirror, ensureSettingsMirror, getSshSecret, } = useUI("settings-mirror.js");
+const { writeSettingsMirror, ensureSettingsMirror, describeSettings, getSshSecret, } = useUI("settings-mirror.js");
 const { createComponentsView } = useUI("components-view.js");
 const { createTunnelLadder } = useUI("tunnel-ladder.js");
 // the About pane's update button: the same check/download the desktop runs, over
@@ -499,6 +499,18 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
             ensure: async (data) => {
                 try {
                     return ensureSettingsMirror(data, log);
+                }
+                catch (e) {
+                    return { ok: false, error: String((e && e.message) || e) };
+                }
+            },
+            // what the file holds, asked of the file: the page's localStorage copy of the
+            // same knobs answers for the last save THIS window made, and on a phone it
+            // does not even live where the file does (HOME is the app's filesDir). Same
+            // answer shape as the desktop's settings:read, key as a boolean.
+            read: async () => {
+                try {
+                    return { ok: true, settings: describeSettings() };
                 }
                 catch (e) {
                     return { ok: false, error: String((e && e.message) || e) };

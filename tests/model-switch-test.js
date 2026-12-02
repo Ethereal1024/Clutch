@@ -109,6 +109,20 @@ async function main() {
   const push = fnBody("pushSettings");
   check(push.indexOf("window.clutchSettings.save") < push.indexOf('apiFetch("/api/settings"'),
     "the mirror file is written BEFORE the live session is told: a save works with no session");
+  // ...and before this window's OWN copy, because the copy is a memory of the save and
+  // the file is the save: a copy written first outlives a refusal, which is the "it says
+  // saved and the next run still uses the old model" report in its other direction
+  check(push.indexOf("window.clutchSettings.save") < push.indexOf('localStorage.setItem("clutch_llm"'),
+    "and before this window's copy of it, so a refusal leaves no copy claiming it landed");
+  check(/noteHostSettings\(now\)/.test(push),
+    "a save the host confirmed moves the page's own answer with the file it wrote");
+  const bar = read("ui/src/renderer/status-bar.ts");
+  check(/onHostSettings\(paintModel\)/.test(bar),
+    "the status bar repaints when the FILE's answer arrives or moves");
+  check(/hostSettings\(\)/.test(bar),
+    "and reads the model from that answer, not from the localStorage copy it paints meanwhile");
+  check(/hostSettingsFailure\(\)/.test(bar),
+    "a settings file that cannot be read is what its title says, not 'no model configured'");
   check(/catch \(e\) \{\s*console\.warn\("\[settings\] the session did not take the update/.test(push),
     "a session that cannot answer is not a failed save");
 

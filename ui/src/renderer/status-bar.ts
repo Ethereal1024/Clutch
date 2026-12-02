@@ -18,6 +18,7 @@
 
 import { $ } from "./dom";
 import { llmProfiles } from "./settings";
+import { hostSettings, hostSettingsFailure, onHostSettings } from "./settings-source";
 
 const sbStatus  = $("#sb-status")  as HTMLElement;
 const sbBackend = $("#sb-backend") as HTMLElement;
@@ -56,26 +57,44 @@ document.addEventListener("clutch:backend-changed", (ev: Event) => {
 });
 
 // ---- model ----
-// The active profile's model, read through the ONE reader of that record
-// (settings.ts llmProfiles), so a record that will not parse is reported there
-// instead of being shown as "no model configured" — which is a claim about the
-// user's settings that a failed parse cannot make.
-function readActiveModel(): string {
+// The model this window will actually run, asked of the record that decides it:
+// ~/.clutch/settings.json (the loop and the LLM proxy read that file, settings-mirror's
+// fold). The profile record below is this window's copy of the last save IT made, and
+// it used to be the whole answer — so a save another window made, or a file edited by
+// hand, left the bar naming a model nothing was running. It is still the immediate
+// paint (the bar must not be blank while the host is asked), and it is replaced the
+// moment the file answers. `llmProfiles` is the one reader that REPORTS a record it
+// cannot parse instead of showing it as "no model configured".
+function readProfileModel(): string {
   const active = localStorage.getItem("clutch_llm_active");
   if (!active) return "";
   const p = llmProfiles()[active];
   return (p && p.model) || "";
 }
 
+function readActiveModel(): string {
+  const host = hostSettings();
+  if (host) return host.model || "";
+  return readProfileModel();
+}
+
 function paintModel() {
   const m = readActiveModel();
   sbModel.textContent = m || "—";
-  sbModel.title = m ? "model: " + m : "no model configured";
+  const bad = hostSettingsFailure();
+  sbModel.title = bad
+    ? "the model could not be read from ~/.clutch/settings.json: " + bad
+    : m
+    ? "model: " + m
+    : "no model configured";
 }
 
 // repaint when settings are saved (the settings modal fires storage events in
 // the same tab via a manual dispatch, since storage events are cross-tab only)
 document.addEventListener("clutch:settings-saved", paintModel);
+// and when the FILE's own answer arrives or moves (settings-source is the one door
+// onto it: a save in another window, a hand edit, the boot's first answer)
+onHostSettings(paintModel);
 window.addEventListener("storage", (ev) => {
   if (ev.key === "clutch_llm_profiles" || ev.key === "clutch_llm_active") paintModel();
 });

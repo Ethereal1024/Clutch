@@ -35,6 +35,7 @@ const { tunnelId, held } = useUI("tunnel-core.js");
 const {
   writeSettingsMirror,
   ensureSettingsMirror,
+  describeSettings,
   getSshSecret,
 } = useUI("settings-mirror.js");
 const { createComponentsView } = useUI("components-view.js");
@@ -514,6 +515,17 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       ensure: async (data) => {
         try {
           return ensureSettingsMirror(data, log);
+        } catch (e) {
+          return { ok: false, error: String((e && e.message) || e) };
+        }
+      },
+      // what the file holds, asked of the file: the page's localStorage copy of the
+      // same knobs answers for the last save THIS window made, and on a phone it
+      // does not even live where the file does (HOME is the app's filesDir). Same
+      // answer shape as the desktop's settings:read, key as a boolean.
+      read: async () => {
+        try {
+          return { ok: true, settings: describeSettings() };
         } catch (e) {
           return { ok: false, error: String((e && e.message) || e) };
         }

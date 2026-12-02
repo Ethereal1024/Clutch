@@ -136,6 +136,59 @@ async function main() {
   withMirror = JSON.parse(fs.readFileSync(SETTINGS, "utf-8"));
   assert.strictEqual(withMirror.source_mirror, "", "an empty string clears the knob back to github.com");
 
+  // 7. settings:read — the answer the PAGE asks for instead of reading its own
+  // localStorage copy (the status bar's model, the components panel's "reads are sent
+  // under X", and settings.ts's own save). Three things it must get right: the fold the
+  // loop actually reads, the key as a BOOLEAN (a page never needs the secret), and
+  // "unreadable" reported rather than folded into "nothing configured".
+  const read = handlers.get("settings:read");
+  assert(read, "settings:read is registered");
+  fs.writeFileSync(
+    SETTINGS,
+    JSON.stringify({
+      base_url: "https://file.example",
+      model: "file-model",
+      api_key: "sk-secret",
+      reasoning_effort: "high",
+      api_protocol: "responses",
+      source_mirror: "https://mirror.example",
+      custom: "keep",
+      ssh_secrets: { "u@h:22": "pw" },
+    })
+  );
+  delete process.env.CLUTCH_SOURCE_MIRROR;
+  let got = await read(null);
+  assert.strictEqual(got.ok, true, "a healthy file answers");
+  assert.strictEqual(got.settings.model, "file-model", "with the model the loop will run");
+  assert.strictEqual(got.settings.base_url, "https://file.example", "and the endpoint it will post to");
+  assert.strictEqual(got.settings.api_protocol, "responses", "and the wire knob");
+  assert.strictEqual(got.settings.source_mirror, "https://mirror.example", "and the mirror the reads go through");
+  assert.strictEqual(got.settings.api_key_set, true, "the key is reported as configured");
+  assert.ok(!("api_key" in got.settings), "and never as the secret itself: a page that could read it would have to be trusted with it");
+  assert.strictEqual(got.settings.exists, true, "an existing file says so");
+
+  // the environment beats the file for the mirror (net-fetch's mirrorPrefix answers it
+  // first): both are named, so the page can say which one is in force
+  process.env.CLUTCH_SOURCE_MIRROR = "https://env.example/";
+  got = await read(null);
+  assert.strictEqual(got.settings.source_mirror_env, "https://env.example", "an environment mirror is reported beside the file's");
+  delete process.env.CLUTCH_SOURCE_MIRROR;
+
+  // absent is an answer ("this machine has never been configured") — different from
+  // unreadable, which must not come back as a document at all
+  fs.rmSync(SETTINGS);
+  got = await read(null);
+  assert.strictEqual(got.ok, true, "an absent file answers");
+  assert.strictEqual(got.settings.exists, false, "as never configured");
+  assert.strictEqual(got.settings.model, "", "with no model");
+  assert.strictEqual(got.settings.api_key_set, false, "and no key");
+
+  fs.writeFileSync(SETTINGS, "{not json");
+  got = await read(null);
+  assert.strictEqual(got.ok, false, "an unreadable file does not answer as an empty one");
+  assert.match(got.error, /cannot be read/, "it says why: " + got.error);
+  assert.strictEqual(fs.readFileSync(SETTINGS, "utf-8"), "{not json", "and reading it changed nothing");
+
   fs.rmSync(FAKE_HOME, { recursive: true, force: true });
   console.log("settings mirror: all passed");
   return 0;

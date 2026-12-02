@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 689c0585571bac23c790b5f72c553b3f2b64c88cee90131d61f45b09fcdb6ab0
+// sources sha256: ca015d7a562f84b17e17452b267086c5e5274a1ed7b370ccd6d2bef45f573597
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -43,7 +43,7 @@
       }
       return d.result;
     }
-    const listeners3 = /* @__PURE__ */ new Map();
+    const listeners4 = /* @__PURE__ */ new Map();
     let stream2 = null;
     function ensureStream() {
       if (stream2) return;
@@ -56,7 +56,7 @@
           console.error("[bridge-shim] dropped an event frame that is not JSON (" + (e && e.message || e) + "):", m.data);
           return;
         }
-        const set = listeners3.get(d.event);
+        const set = listeners4.get(d.event);
         if (!set) return;
         for (const cb of [...set]) {
           try {
@@ -68,10 +68,10 @@
     }
     function subscribe(channel, cb) {
       ensureStream();
-      let set = listeners3.get(channel);
+      let set = listeners4.get(channel);
       if (!set) {
         set = /* @__PURE__ */ new Set();
-        listeners3.set(channel, set);
+        listeners4.set(channel, set);
       }
       set.add(cb);
       return () => set.delete(cb);
@@ -99,7 +99,12 @@
     expose("clutchSettings", {
       save: (data) => call("clutchSettings", "save", [data]),
       // rebuild the ~/.clutch/settings.json mirror when it is missing (self-heal)
-      ensure: (data) => call("clutchSettings", "ensure", [data])
+      ensure: (data) => call("clutchSettings", "ensure", [data]),
+      // what that file holds, asked of it: the page's localStorage copy answers for the
+      // last save it made, not for what is configured (a save another window refused, a
+      // hand edit, and on the phone a different HOME altogether). A failed read arrives
+      // as a rejection, like every other verb here — readHostSettings reports it.
+      read: () => call("clutchSettings", "read", [])
     });
     function runArgs(slotOrPayload, maybePayload) {
       if (typeof slotOrPayload === "string") return [slotOrPayload, maybePayload];
@@ -186,6 +191,73 @@
     els.mode.textContent = agentMode;
     els.mode.classList.toggle("chat-mode", agentMode === "chat");
     els.mode.title = agentMode === "chat" ? "chat: read-only analysis \xB7 click for work mode (full access). Applies to the next run." : "work: full access \xB7 click for chat mode (read-only analysis). Applies to the next run.";
+  }
+
+  // src/renderer/settings-source.ts
+  var answer = null;
+  var failure = "";
+  var asked = null;
+  var listeners = [];
+  function hostSettings() {
+    return answer;
+  }
+  function hostSettingsFailure() {
+    return failure;
+  }
+  function notify() {
+    for (const cb of listeners.slice()) {
+      try {
+        cb(answer);
+      } catch (e) {
+      }
+    }
+  }
+  function onHostSettings(cb) {
+    listeners.push(cb);
+    return () => {
+      const i = listeners.indexOf(cb);
+      if (i >= 0) listeners.splice(i, 1);
+    };
+  }
+  function readHostSettings(opts) {
+    const force = !!(opts && opts.force);
+    if (!force) {
+      if (answer || failure) return Promise.resolve(answer);
+      if (asked) return asked;
+    }
+    const door = window.clutchSettings;
+    if (!door || typeof door.read !== "function") {
+      failure = "this shell cannot be asked what its settings file holds";
+      notify();
+      return Promise.resolve(null);
+    }
+    asked = Promise.resolve().then(() => door.read()).then(
+      (reply) => {
+        asked = null;
+        if (!reply || reply.ok === false) {
+          failure = reply && reply.error || "the host did not answer";
+          answer = null;
+        } else {
+          answer = reply.settings || null;
+          failure = "";
+        }
+        notify();
+        return answer;
+      },
+      (e) => {
+        asked = null;
+        failure = e && e.message || String(e);
+        answer = null;
+        notify();
+        return null;
+      }
+    );
+    return asked;
+  }
+  function noteHostSettings(settings) {
+    answer = Object.assign({}, answer || {}, settings || {});
+    failure = "";
+    notify();
   }
 
   // src/renderer/state.ts
@@ -668,7 +740,7 @@
     };
   }
   var pane = paneWelcome();
-  var listeners = [];
+  var listeners2 = [];
   function currentPane() {
     return pane;
   }
@@ -682,13 +754,13 @@
     return pane.view === "load" && pane.progress ? pane.progress.pct : null;
   }
   function onPaneChange(fn) {
-    listeners.push(fn);
+    listeners2.push(fn);
   }
   function setPane(next) {
     const was = pane;
     pane = next;
     render();
-    for (const fn of listeners) fn(pane);
+    for (const fn of listeners2) fn(pane);
     if (was.view === "load" && next.view !== "load") {
       const events = byId("events");
       if (events) events.dispatchEvent(new CustomEvent("clutch:pane-settled"));
@@ -2851,14 +2923,14 @@
     return pre;
   }
   async function hostCall(promise) {
-    const answer = await promise;
-    if (answer && answer.ok === false) {
-      const err = new Error(answer.error || "the host refused the call");
-      err.code = answer.code || "host_error";
-      if (answer.owner) err.owner = answer.owner;
+    const answer2 = await promise;
+    if (answer2 && answer2.ok === false) {
+      const err = new Error(answer2.error || "the host refused the call");
+      err.code = answer2.code || "host_error";
+      if (answer2.owner) err.owner = answer2.owner;
       throw err;
     }
-    return answer;
+    return answer2;
   }
   var pendingTask = "";
   function beginSend(task) {
@@ -2954,17 +3026,17 @@
     const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
     if (!currentProject || busy) return;
     if (driving.has(slotId)) return;
-    let answer;
+    let answer2;
     try {
-      answer = await hostCall(host.state(slotId, { mode: agentMode, project: currentProject }));
+      answer2 = await hostCall(host.state(slotId, { mode: agentMode, project: currentProject }));
     } catch (e) {
       console.warn("[resume] no fold to resume from:", e && e.message || e);
       return;
     }
-    if (!answer || !answer.result || answer.result.phase !== "open") return;
+    if (!answer2 || !answer2.result || answer2.result.phase !== "open") return;
     setStatus("running");
     if (typeof setTabRunning === "function") setTabRunning(slotId, true);
-    if (answer.driven) return;
+    if (answer2.driven) return;
     try {
       driving.add(slotId);
       try {
@@ -4220,16 +4292,16 @@
       if (oldest) settledClaims.delete(oldest);
     }
     settlingClaim = true;
-    let answer = null;
+    let answer2 = null;
     try {
-      answer = await api.settleClaim(tab.id, project, owner);
+      answer2 = await api.settleClaim(tab.id, project, owner);
     } catch (e) {
       settledClaims.delete(key);
       return;
     } finally {
       settlingClaim = false;
     }
-    if (answer && (answer.verdict === "reclaimed" || answer.verdict === "free")) {
+    if (answer2 && (answer2.verdict === "reclaimed" || answer2.verdict === "free")) {
       if (state.activeTabId === tab.id && currentProject) await reloadActiveProject(tab);
     }
   }
@@ -5556,7 +5628,7 @@
     const GAP = 4, EDGE = 8, MAX_H = 240, MIN_H = 72, MIN_W = 120, MAX_W = 460;
     const opts = [];
     let selected = null;
-    const listeners3 = [];
+    const listeners4 = [];
     const isOpen = () => root.classList.contains("open");
     const onScreen = (r) => r.bottom > 0 && r.top < window.innerHeight;
     function place() {
@@ -5617,7 +5689,7 @@
           selected = opt.value;
           render2();
           close();
-          if (changed) for (const fn of listeners3) fn();
+          if (changed) for (const fn of listeners4) fn();
         });
         pop.appendChild(row);
       }
@@ -5668,7 +5740,7 @@
         root.classList.toggle("disabled", !!b);
       },
       addEventListener(_ev, fn) {
-        listeners3.push(fn);
+        listeners4.push(fn);
       },
       focus() {
         btn.focus();
@@ -5953,8 +6025,6 @@
     };
     if (key) payload.api_key = key;
     try {
-      if (key) localStorage.setItem("clutch_api_key", key);
-      localStorage.setItem("clutch_llm", JSON.stringify({ model, base_url: llmUrl }));
       if (window.clutchSettings && window.clutchSettings.save) {
         const reply = await window.clutchSettings.save({
           api_key: key,
@@ -5963,10 +6033,24 @@
           reasoning_effort: payload.reasoning_effort,
           api_protocol: payload.api_protocol
         });
-        if (reply && reply.ok === false) {
-          throw new Error("~/.clutch/settings.json was not written: " + (reply.error || "the host refused it"));
+        if (!reply || reply.ok === false) {
+          throw new Error(
+            "~/.clutch/settings.json was not written: " + (reply && reply.error || "the host refused it")
+          );
         }
+        const now = {
+          base_url: llmUrl,
+          model,
+          reasoning_effort: payload.reasoning_effort,
+          api_protocol: payload.api_protocol
+        };
+        if (key) now.api_key_set = true;
+        noteHostSettings(now);
+      } else {
+        console.warn("[settings] no host door: this save is remembered by this window only");
       }
+      if (key) localStorage.setItem("clutch_api_key", key);
+      localStorage.setItem("clutch_llm", JSON.stringify({ model, base_url: llmUrl }));
       try {
         await apiFetch("/api/settings", { method: "POST", body: payload });
       } catch (e) {
@@ -6040,12 +6124,12 @@
       confirmResolve = resolve;
     });
   }
-  function closeConfirm(answer) {
+  function closeConfirm(answer2) {
     if (!confirmResolve) return;
     const resolve = confirmResolve;
     confirmResolve = null;
     closeModal(confirmModal);
-    resolve(answer);
+    resolve(answer2);
   }
   $("#confirm-ok").addEventListener("click", () => closeConfirm(true));
   $("#confirm-cancel").addEventListener("click", () => closeConfirm(false));
@@ -7183,25 +7267,25 @@
     updatePlan = null;
     updatePhase = "check";
     updateSay("Checking\u2026", "asking the release page which build is newest\u2026", { disabled: true });
-    const answer = await bridge.check(updateVersion());
+    const answer2 = await bridge.check(updateVersion());
     updatePhase = "";
-    if (!answer || !answer.ok) {
-      updateSay("Try again", "the check failed: " + (answer && answer.error || "no answer"), { error: true });
+    if (!answer2 || !answer2.ok) {
+      updateSay("Try again", "the check failed: " + (answer2 && answer2.error || "no answer"), { error: true });
       return;
     }
-    updatePlan = answer;
-    const latest = updateTag(answer.latest);
-    const current = updateTag(answer.current) || "this build";
-    if (answer.available && answer.asset) {
-      const size = updateSize(answer.asset.size);
+    updatePlan = answer2;
+    const latest = updateTag(answer2.latest);
+    const current = updateTag(answer2.current) || "this build";
+    if (answer2.available && answer2.asset) {
+      const size = updateSize(answer2.asset.size);
       updateSay(
         "Install " + (latest || "the update"),
-        "Clutch " + (latest || "a newer build") + " is out" + (answer.key ? " for " + answer.key : "") + (size ? " (" + size + ")" : "") + ". Press Install: it downloads here, checks the file against the release, then opens the installer.",
+        "Clutch " + (latest || "a newer build") + " is out" + (answer2.key ? " for " + answer2.key : "") + (size ? " (" + size + ")" : "") + ". Press Install: it downloads here, checks the file against the release, then opens the installer.",
         {}
       );
       return;
     }
-    if (answer.reason === "up to date") {
+    if (answer2.reason === "up to date") {
       updateSay(
         "Check for updates",
         "this is the newest release: Clutch " + current + (latest && latest !== current ? " (latest is " + latest + ")" : "") + ".",
@@ -7209,7 +7293,7 @@
       );
       return;
     }
-    updateSay("Check for updates", "nothing to install: " + (answer.reason || "the release has no build for " + answer.key) + ".", {});
+    updateSay("Check for updates", "nothing to install: " + (answer2.reason || "the release has no build for " + answer2.key) + ".", {});
   }
   async function downloadUpdate(bridge) {
     const asset = updatePlan && updatePlan.asset || {};
@@ -7234,18 +7318,18 @@
     const label = updateTag(updatePlan && updatePlan.latest);
     const shell = updateShell();
     updateSay("Installing\u2026", "starting the installer\u2026", { disabled: true });
-    let answer = null;
+    let answer2 = null;
     if (shell) {
       try {
-        answer = JSON.parse(String(shell.installApk(file)));
+        answer2 = JSON.parse(String(shell.installApk(file)));
       } catch (e) {
-        answer = { error: "the phone's installer answered something unreadable: " + (e && e.message || e) };
+        answer2 = { error: "the phone's installer answered something unreadable: " + (e && e.message || e) };
       }
     } else {
-      answer = await bridge.install(file);
+      answer2 = await bridge.install(file);
     }
     updatePhase = "";
-    if (answer && answer.needsPermission) {
+    if (answer2 && answer2.needsPermission) {
       updateSay(
         "Install",
         "the phone has to allow installs from Clutch first: turn it on in the screen that just opened, then press Install again \u2014 the download is kept.",
@@ -7253,8 +7337,8 @@
       );
       return;
     }
-    if (!answer || !answer.ok) {
-      updateSay("Install", "the installer did not start: " + (answer && answer.error || "no answer"), { error: true });
+    if (!answer2 || !answer2.ok) {
+      updateSay("Install", "the installer did not start: " + (answer2 && answer2.error || "no answer"), { error: true });
       return;
     }
     updateFile = "";
@@ -7265,7 +7349,7 @@
       });
       return;
     }
-    if (answer.quits === false) {
+    if (answer2.quits === false) {
       updateSay("Installing\u2026", "the installer is open: finish it there, then start Clutch again for " + name + ".", {
         disabled: true
       });
@@ -8746,13 +8830,34 @@
     plugMirrorNoteEl.className = "plug-mirror-note" + (bad ? " error" : "");
     plugMirrorNoteEl.textContent = text;
   }
+  function plugMirrorInForce() {
+    const s = hostSettings();
+    if (!s) return null;
+    return s.source_mirror_env || s.source_mirror || "";
+  }
+  var plugMirrorNoteAbout = null;
   function plugMirrorIdleNote() {
-    const cur = plugMirrorStored();
+    const cur = plugMirrorInForce();
+    if (cur === null) {
+      const why = hostSettingsFailure();
+      plugMirrorNoteAbout = null;
+      plugMirrorNote(
+        why ? `the mirror in force could not be read from ~/.clutch/settings.json: ${why}` : "asking ~/.clutch/settings.json which mirror these reads are sent through\u2026",
+        !!why
+      );
+      return;
+    }
+    plugMirrorNoteAbout = cur;
     plugMirrorNote(
       cur ? `the market index and every manifest are read under ${cur}` : "no mirror: the market index and every manifest are read from github.com",
       false
     );
   }
+  onHostSettings(() => {
+    const now = plugMirrorInForce();
+    if (now === null || now === plugMirrorNoteAbout) return;
+    plugMirrorIdleNote();
+  });
   async function plugMirrorSave() {
     const raw = plugMirrorInput ? plugMirrorInput.value.trim() : "";
     if (raw && !/^https?:\/\//i.test(raw)) {
@@ -8780,12 +8885,15 @@
       plugMirrorNote(`could not save the mirror: ${reply && reply.error || "the host refused it"}`, true);
       return;
     }
+    const envFirst = (hostSettings() || {}).source_mirror_env || "";
+    plugMirrorNoteAbout = envFirst || value;
+    noteHostSettings({ source_mirror: value });
     try {
       localStorage.setItem("clutch_source_mirror", value);
     } catch (e) {
     }
     plugMirrorNote(
-      value ? `the market index and every manifest are now read under ${value} \u2014 every digest is still checked against the release's own pin` : "no mirror: the market index and every manifest are read from github.com again",
+      envFirst ? `saved to ~/.clutch/settings.json \u2014 but this run's environment sets CLUTCH_SOURCE_MIRROR=${envFirst}, and that is what the reads obey until it is unset` : value ? `the market index and every manifest are now read under ${value} \u2014 every digest is still checked against the release's own pin` : "no mirror: the market index and every manifest are read from github.com again",
       false
     );
     plugState.result = null;
@@ -9074,18 +9182,25 @@
   document.addEventListener("clutch:backend-changed", (ev) => {
     paintBackend(ev.detail);
   });
-  function readActiveModel() {
+  function readProfileModel() {
     const active = localStorage.getItem("clutch_llm_active");
     if (!active) return "";
     const p = llmProfiles()[active];
     return p && p.model || "";
   }
+  function readActiveModel() {
+    const host = hostSettings();
+    if (host) return host.model || "";
+    return readProfileModel();
+  }
   function paintModel() {
     const m = readActiveModel();
     sbModel.textContent = m || "\u2014";
-    sbModel.title = m ? "model: " + m : "no model configured";
+    const bad = hostSettingsFailure();
+    sbModel.title = bad ? "the model could not be read from ~/.clutch/settings.json: " + bad : m ? "model: " + m : "no model configured";
   }
   document.addEventListener("clutch:settings-saved", paintModel);
+  onHostSettings(paintModel);
   window.addEventListener("storage", (ev) => {
     if (ev.key === "clutch_llm_profiles" || ev.key === "clutch_llm_active") paintModel();
   });
@@ -9108,7 +9223,7 @@
 
   // src/renderer/commands.ts
   var registry = /* @__PURE__ */ new Map();
-  var listeners2 = /* @__PURE__ */ new Set();
+  var listeners3 = /* @__PURE__ */ new Set();
   function register(def) {
     registry.set(def.id, def);
   }
@@ -9141,7 +9256,7 @@
     return registry.has(id);
   }
   function onChange(cb) {
-    listeners2.add(cb);
+    listeners3.add(cb);
   }
   function matches(e, spec) {
     const parts = spec.toLowerCase().split("+");
@@ -9635,12 +9750,22 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
   }
   function healSettingsMirror() {
     const cfg = storedLlmConfig();
-    if (!cfg) return;
-    if (!(window.clutchSettings && window.clutchSettings.ensure)) return;
+    if (!cfg) return Promise.resolve(false);
+    if (!(window.clutchSettings && window.clutchSettings.ensure)) return Promise.resolve(false);
     const failed = (why) => notice("Could not rebuild ~/.clutch/settings.json: " + why);
-    window.clutchSettings.ensure(cfg).then((r) => {
-      if (r && r.ok === false) failed(r.error || "the host refused it");
-    }, (e) => failed(e && e.message || String(e)));
+    return Promise.resolve(window.clutchSettings.ensure(cfg)).then(
+      (r) => {
+        if (r && r.ok === false) {
+          failed(r.error || "the host refused it");
+          return false;
+        }
+        return !!(r && r.healed);
+      },
+      (e) => {
+        failed(e && e.message || String(e));
+        return false;
+      }
+    );
   }
   async function loadHostDefaults() {
     try {
@@ -9667,7 +9792,10 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
       else if (bootTab.unreachable) notice(bootTab.unreachable, "info");
     }
     await loadHostDefaults();
-    healSettingsMirror();
+    readHostSettings();
+    healSettingsMirror().then((healed) => {
+      if (healed) readHostSettings({ force: true });
+    });
     if (restoredTabs) {
       if (!bootTab || !state.apiBase) {
         state.activeTabId = null;

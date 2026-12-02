@@ -40,6 +40,11 @@ contextBridge.exposeInMainWorld("clutchSettings", {
   save: (data) => ipcRenderer.invoke("settings:save", data),
   // rebuild the ~/.clutch/settings.json mirror when it is missing (self-heal)
   ensure: (data) => ipcRenderer.invoke("settings:ensure", data),
+  // what that file HOLDS, asked of it. The knobs have a localStorage copy too, but a
+  // copy answers "what did this window last save", not "what is configured" — the
+  // file is what the next session and the LLM proxy read, and another window or a
+  // text editor may have written it since. `api_key_set` is a boolean on purpose.
+  read: () => ipcRenderer.invoke("settings:read"),
 });
 
 // the plugin list's channel: what each of the two places holds, what can be given

@@ -11,7 +11,7 @@ const { createHostCore } = require("./host-core");
 // lock file itself
 const sessions = require("./supervisor-client");
 const { createComponentsView } = require("./components-view");
-const { writeSettingsMirror, ensureSettingsMirror, getSshSecret } = require("./settings-mirror");
+const { writeSettingsMirror, ensureSettingsMirror, describeSettings, getSshSecret } = require("./settings-mirror");
 const { createTunnelLadder } = require("./tunnel-ladder");
 // the one place a tunnel key is BUILT (tunnel-core tunnelId): the page names a
 // host, the shell derives the id, and both sides then compare the same string
@@ -653,6 +653,22 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle("settings:ensure", async (_e, data) => {
       try {
         return ensureSettingsMirror(data, tunnelLog);
+      } catch (e) {
+        return { ok: false, error: String((e && e.message) || e) };
+      }
+    });
+
+    // What the file HOLDS — a read, so a failure comes back inside the answer (the
+    // page says it out loud) instead of rejecting an invoke it can only log. The
+    // page kept its own localStorage copy of these knobs and used it to answer
+    // three questions about the FILE: which model is running, which mirror the reads
+    // go through, and whether a save landed. A copy cannot answer any of them once
+    // another window (or a text editor) has written the file, and on Android it is
+    // not even the same path. The key comes back as a boolean: the page needs to
+    // know one is configured, never which one.
+    ipcMain.handle("settings:read", async () => {
+      try {
+        return { ok: true, settings: describeSettings() };
       } catch (e) {
         return { ok: false, error: String((e && e.message) || e) };
       }

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/preload.ts and run `npm run build:host`.
-// source sha256: e3578b14cc52d0dd68268dfdc128b8569f7bb4476725a0ffc74bee8d833efe2e
+// source sha256: 08356c90ae8d51319160c3054b8dd0ed245805b2ed4554cb67f58da158d1b85c
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -42,6 +42,11 @@ contextBridge.exposeInMainWorld("clutchSettings", {
     save: (data) => ipcRenderer.invoke("settings:save", data),
     // rebuild the ~/.clutch/settings.json mirror when it is missing (self-heal)
     ensure: (data) => ipcRenderer.invoke("settings:ensure", data),
+    // what that file HOLDS, asked of it. The knobs have a localStorage copy too, but a
+    // copy answers "what did this window last save", not "what is configured" — the
+    // file is what the next session and the LLM proxy read, and another window or a
+    // text editor may have written it since. `api_key_set` is a boolean on purpose.
+    read: () => ipcRenderer.invoke("settings:read"),
 });
 // the plugin list's channel: what each of the two places holds, what can be given
 // either one, the writes (an install onto one, a removal off it, and the switch

@@ -13,6 +13,7 @@
 import { apiFetch } from "./app";
 import { els } from "./els";
 import { $ } from "./dom";
+import { noteHostSettings, type HostSettings } from "./settings-source";
 import { state } from "./state";
 import { addEvent } from "./stream-events";
 import { reducedMotion } from "./stream-text";
@@ -613,12 +614,14 @@ export async function pushSettings() {
   };
   if (key) payload.api_key = key;
   try {
-    // The LOOP reads the mirror file (settings-mirror), not the session. Save it
-    // FIRST: a window with no session yet (the welcome screen, a tab whose
-    // session died) must still be able to change the model for its next run —
-    // posting to a session that is not there used to fail the whole save.
-    if (key) localStorage.setItem("clutch_api_key", key);
-    localStorage.setItem("clutch_llm", JSON.stringify({ model, base_url: llmUrl }));
+    // The FILE first — and it is the only step that can say NO, so it is the only
+    // one whose answer may be reported as "saved". The loop reads the mirror file
+    // (settings-mirror), not the session, and not this window's copy: a window with
+    // no session yet (the welcome screen, a tab whose session died) must still be
+    // able to change the model for its next run, and a save that wrote the copy
+    // before the file is exactly the "it says saved and the next run still uses the
+    // old model" report — the host's refusal came after the copy had already
+    // announced success.
     if (window.clutchSettings && window.clutchSettings.save) {
       const reply = await window.clutchSettings.save({
         api_key: key,
@@ -629,13 +632,30 @@ export async function pushSettings() {
       });
       // The host answers {ok:false, error} when the file was NOT written (an
       // unreadable settings.json it will not overwrite, no permission, a full
-      // disk). Reporting the save as done over that answer is the "it says saved
-      // and the next run still uses the old model" report: the session's answer
-      // is best effort, this file is not.
-      if (reply && reply.ok === false) {
-        throw new Error("~/.clutch/settings.json was not written: " + (reply.error || "the host refused it"));
+      // disk). Nothing below this point may claim otherwise.
+      if (!reply || reply.ok === false) {
+        throw new Error(
+          "~/.clutch/settings.json was not written: " + ((reply && reply.error) || "the host refused it")
+        );
       }
+      // the file answered, so the page's own answer is that file: the bar and the
+      // panel repaint from here instead of from the copy written below
+      const now: Partial<HostSettings> = {
+        base_url: llmUrl,
+        model,
+        reasoning_effort: payload.reasoning_effort,
+        api_protocol: payload.api_protocol,
+      };
+      if (key) now.api_key_set = true;
+      noteHostSettings(now);
+    } else {
+      // no door at all: the value is remembered by this window and by nothing else,
+      // and the next run reads the file. Said out loud rather than reported as a save.
+      console.warn("[settings] no host door: this save is remembered by this window only");
     }
+    // the replica, now that there is a written fact to replicate
+    if (key) localStorage.setItem("clutch_api_key", key);
+    localStorage.setItem("clutch_llm", JSON.stringify({ model, base_url: llmUrl }));
     // ...then tell the LIVE session (its tool surface/prompt section), best
     // effort: a session that cannot answer is not a failed save, because the
     // next run is built from the file that was just written.
@@ -644,8 +664,9 @@ export async function pushSettings() {
     } catch (e) {
       console.warn("[settings] the session did not take the update; the next run will:", e);
     }
-    // the status bar paints the active model from localStorage; storage events
-    // do not fire in the tab that wrote it, so the save announces itself
+    // the status bar paints the active model from the file's answer; that answer
+    // (and anything else that reads it) may also have moved for a listener that is
+    // not in this call, so the save announces itself too
     document.dispatchEvent(new CustomEvent("clutch:settings-saved"));
     return true;
   } catch (e) {
