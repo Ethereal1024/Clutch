@@ -5,8 +5,10 @@ session supervisor (agent/supervisor.py) today, the workspace daemon and other
 residents later. It owns, thread-safely:
 
 - spawn: child process on a random port (banner discovered from stdout), with
-  the Windows kill-on-close Job assigned BEFORE the banner wait, and a
-  fail-fast refusal when the kill guarantee is required but unavailable
+  the Windows kill-on-close Job assigned BEFORE the banner wait, a fail-fast
+  refusal when the kill guarantee is required but unavailable, and a banner wait
+  that ENDS WITH THE CHILD — "it exited" and "it is slow" are different answers,
+  and only the caller (which holds the child) can say which it is
 - stop: the soft→hard→Job-close ladder (agent.procmgr.kill)
 - beat: optional heartbeat liveness, enforced by the reaper only for records
   that declare ``beat_required``
@@ -50,6 +52,10 @@ from agent.procmgr.stdio import log
 STALE_S = 300.0
 REAP_INTERVAL_S = 2.0
 IDLE_TIMEOUT_S = 8.0  # no children for this long -> self-exit
+# How often the banner wait looks away from the queue to ask whether the child
+# is still there (wait_port): short enough that a dead child is reported at
+# once, long enough that a slow start costs nothing but a poll.
+_BANNER_POLL_S = 0.1
 
 
 @dataclass
@@ -91,7 +97,19 @@ class ManagedProcess:
 def wait_port(proc: subprocess.Popen, banner_re: re.Pattern, timeout_s: float) -> int | None:
     """Read the child's stdout until the port banner appears, forwarding lines
     to our stdout so the pipe never fills. Banner detection is decoupled from
-    forwarding so a blocked stdout can't delay the banner."""
+    forwarding so a blocked stdout can't delay the banner.
+
+    Returns the port, or None when the wait ended without one — and it ends as
+    soon as the CHILD does, not when the clock does. A child that exited at once
+    (a missing library, a bad argument, an interpreter that is not there) closes
+    its stdout, so the reader thread has nothing left to say: waiting out
+    ``timeout_s`` and then reporting the same "no port" as a merely slow child is
+    the guess this function used to make, and it sent every reader looking for a
+    slow machine instead of at an exit status the caller already holds. The
+    caller owns ``proc`` and is the one that can say WHICH of the two happened
+    (spawn: "exited before printing its port (status N)" vs "never printed"), so
+    the distinction is deliberately made there.
+    """
     q: "queue.Queue[int]" = queue.Queue()
     sink: "queue.Queue[str]" = queue.Queue()
 
@@ -119,10 +137,18 @@ def wait_port(proc: subprocess.Popen, banner_re: re.Pattern, timeout_s: float) -
 
     threading.Thread(target=reader, daemon=True).start()
     threading.Thread(target=forwarder, daemon=True).start()
-    try:
-        return q.get(timeout=timeout_s)
-    except queue.Empty:
-        return None
+    deadline = time.monotonic() + timeout_s
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        try:
+            # a banner already queued wins over a child that exited right after
+            # printing it, so the port is not thrown away with the process
+            return q.get(timeout=min(_BANNER_POLL_S, left))
+        except queue.Empty:
+            if proc.poll() is not None:
+                return None  # it exited: no banner is coming, whatever the clock says
 
 
 class ProcessSupervisor:
@@ -200,7 +226,15 @@ class ProcessSupervisor:
         if spec.banner_re is not None:
             port = wait_port(proc, spec.banner_re, spec.start_timeout_s)
             if port is None:
-                log(f"[{self.label}] child never printed its port")
+                # the two endings are different facts, and this is the only layer
+                # that holds both halves (wait_port has the banner, we have the
+                # child): it exited -> say so with its status; still running ->
+                # it is merely late, and that is a slow machine, not a mistake
+                exited = proc.poll()
+                if exited is not None:
+                    log(f"[{self.label}] child exited before printing its port (status {exited})")
+                else:
+                    log(f"[{self.label}] child never printed its port")
                 kill.stop_process(proc, guarantee)
                 return None
         record = self._make_record(

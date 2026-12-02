@@ -23,6 +23,7 @@ CLUTCH_RENDEZVOUS_IDLE keeps a failure from leaving a long-lived daemon.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -31,6 +32,7 @@ import tempfile
 from pathlib import Path
 
 from agent.config import Config
+from agent.core import procstat
 from agent.tools import catalog, components, modules, rendezvous, statement
 from agent.tools.inst import render, unwrap
 from agent.tools.registry import ToolRegistry, build_tools
@@ -395,7 +397,57 @@ def _interpreter_probe() -> None:
             os.environ["CLUTCH_PYTHON"] = real_override
 
 
+def check_record_identity_writers() -> None:
+    """Both daemons write their own identity into the record they publish.
+
+    This is the half no host can supply: a pid is a recycled number, so the only
+    witness of "which process wrote this file" is the process itself. The two
+    packages are stdlib-only, so each parses /proc/self/stat for itself — and
+    this test loads them from the CHECKOUT as files, because the host deliberately
+    never imports a component; a test is not the host.
+
+    What is pinned is what a reader needs: the tick is this process's, the boot is
+    this boot's, and both are strings (a record's field, not a live object).
+    """
+    here = Path(__file__).resolve().parents[1]
+    for rel, name in (
+        ("clutch-workspace/clutch_workspace/discovery.py", "probe_ws_discovery"),
+        ("clutch-skills/clutch_skills/discovery.py", "probe_sk_discovery"),
+    ):
+        path = here / rel
+        if not path.is_file():
+            check(False, f"{rel} is missing from the checkout")
+        spec = importlib.util.spec_from_file_location(name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as d:
+            # a discovery directory of its own: this must not touch the user's
+            path_env = mod._ENV_DISCOVERY_DIR
+            saved = os.environ.get(path_env)
+            os.environ[path_env] = str(Path(d) / "records")
+            try:
+                written = json.loads(mod.write(d, 4321).read_text(encoding="utf-8"))
+            finally:
+                if saved is None:
+                    os.environ.pop(path_env, None)
+                else:
+                    os.environ[path_env] = saved
+        check(written.get("pid") == os.getpid(), f"{rel}: the record still names the pid")
+        check(
+            written.get("starttime") == (procstat.starttime(os.getpid()) or ""),
+            f"{rel}: the daemon writes its own start tick ({written.get('starttime')!r})",
+        )
+        check(
+            written.get("boot_id") == procstat.boot_id(),
+            f"{rel}: …and the boot the tick belongs to ({written.get('boot_id')!r})",
+        )
+
+
 def main() -> int:
+    # 0. the record's identity, before any daemon: the writers are the half the
+    #    host cannot supply, so they are pinned from the source the daemon runs
+    check_record_identity_writers()
+
     # 2a. which interpreter a packaged host drives a `-m` component with — asked
     #     first, because everything below is a component this host can only drive
     #     when it has one
@@ -515,6 +567,44 @@ def main() -> int:
         check(
             svc.vars() == {"port": str(record["port"]), "token": record["token"], "pid": str(record["pid"])},
             "the record's facts are what a statement is handed (port/token/pid)",
+        )
+
+        # 4b. the record's IDENTITY, not just its pid number. A pid is a number
+        #     the kernel recycles (this repo's own short-lived session children
+        #     are what feeds the pool), so "is that daemon still running?" is a
+        #     question about a PROCESS, and the daemon is the one party that can
+        #     write the answer down: it publishes its own start tick and the boot
+        #     that tick belongs to. The host compares them with the kernel
+        #     (agent/core/procstat.py) instead of signalling a number.
+        if "starttime" in record:
+            check(
+                record.get("starttime") == (procstat.starttime(record["pid"]) or ""),
+                "the daemon serving here published its own start tick: "
+                f"record {record.get('starttime')!r}, kernel {procstat.starttime(record['pid'])!r}",
+            )
+            check(record.get("boot_id") == procstat.boot_id(), "and the boot that tick belongs to")
+        else:
+            # Which COPY of a component this host runs is the install layer's
+            # answer, and an install laid down before the field existed serves
+            # without one. That record is honoured on the evidence it carries
+            # (pinned right below), and the writers themselves are pinned from
+            # the checkout above — so this is the documented older-record path,
+            # not a hole: what must never happen is a live number being taken
+            # for a live daemon, and that is the check below it.
+            print("SKIP: the daemon serving here is an install that predates the identity field")
+        if procstat.starttime(os.getpid()):
+            # the number is live, the identity is somebody else's: that is a
+            # stale record being ridden forever, the failure this closes
+            check(
+                rendezvous._live_record(dict(record, starttime="1")) is None,
+                "a record whose number now belongs to a stranger is NOT a live daemon",
+            )
+        else:
+            print("SKIP: no /proc on this host — the recycled-pid verdict needs a process table")
+        check(
+            rendezvous._live_record({k: v for k, v in record.items() if k not in ("starttime", "boot_id")})
+            is not None,
+            "a record written before the field still rides on the evidence it has",
         )
         command = render(READ_FILE, {"path": "hello.txt"}, vars=svc.vars(), defaults={"max_chars": 20000})
         r = unwrap(LocalTransport(workspace).run(command, 30), service="the workspace service")

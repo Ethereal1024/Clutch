@@ -47,6 +47,14 @@ Nothing here speaks the component's protocol. HOW a daemon is called is the
 declaration's `command`; the host's whole contribution to it is facts — a port,
 a token, a pid — and the record's shape, which is the one thing the host
 dictates (see `_read_record`).
+
+"Is the daemon that wrote this record still running?" is asked of the KERNEL, not
+of a number (see `_named_alive`): the daemon writes its own identity — the start
+tick that a recycled pid can never carry — because it is the only party that can
+(`clutch_workspace/discovery.py`, `clutch_skills/discovery.py`), and the host
+compares it with agent/core/procstat.py instead of signalling a number read off
+the disk. A record without one is still honoured, on the weaker evidence it
+carries, because a daemon older than the field is not a broken record.
 """
 
 from __future__ import annotations
@@ -63,6 +71,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..core import procstat
 from . import catalog, channel, components, modules
 from .localshell import local_shell
 
@@ -185,12 +194,19 @@ class Service:
     any protocol: a statement that wants an HTTP header, a path, or a query
     spells all of it in the component's own text (inst.render quotes a host
     value like any other word, so `-H 'X-Clutch-Token: {token}'` is the shape).
+
+    `started` and `boot` are the daemon's identity in the record (procstat):
+    they are how a second call tells THIS process from the next one to hold its
+    number, and they are host-side facts like the rest — `vars()` does not hand
+    them to a statement, because a component has no use for its own identity.
     """
 
     module: str
     port: int
     token: str
     pid: int
+    started: str = ""  # start tick from the record; "" for a daemon older than the field
+    boot: str = ""  # the boot that tick belongs to; "" when the writer had none
 
     def vars(self) -> dict[str, str]:
         """The host placeholders a statement template may use (see inst.render)."""
@@ -373,6 +389,23 @@ def _child(handle: Handle | None, pid: int) -> subprocess.Popen | None:
     return handle.proc if handle is not None and handle.service.pid == pid else None
 
 
+def _still_there(handle: Handle) -> bool:
+    """Is the daemon this handle describes STILL the process that answered?
+
+    Two kinds of evidence, and the stronger one wins where it exists: our own
+    child is asked of the OS that owns it (`proc.poll()` — it also REAPS an
+    exited child, which is why the handle exists at all), while a daemon we only
+    adopted is asked of the kernel by the identity in its record. Neither is the
+    pid number alone, which is what this used to be: a number outlives the
+    process that had it, so an adopted handle could keep pointing at a stranger
+    for the life of this host process.
+    """
+    if handle.proc is not None:
+        return handle.proc.poll() is None
+    svc = handle.service
+    return _named_alive(svc.pid, svc.started, svc.boot)
+
+
 def service(root: str | Path, module: str, protect: Iterable[Path | str] = ()) -> Service:
     """The live service for this workspace, starting one when needed.
 
@@ -397,7 +430,7 @@ def service(root: str | Path, module: str, protect: Iterable[Path | str] = ()) -
     key = (module, resolved)
     with _LOCK:
         handle = _HANDLES.get(key)
-        if handle is not None and _pid_alive(handle.service.pid) and _covers(handle.fences, wanted):
+        if handle is not None and _still_there(handle) and _covers(handle.fences, wanted):
             return handle.service
         record = _read_record(resolved, record_of)
         live = _service(module, record) if record is not None else None
@@ -543,14 +576,24 @@ def _read_record(root: str, service: catalog.Service) -> dict | None:
 
 def _live_record(payload: Any) -> dict | None:
     """The record's payload when it names a daemon that is ALIVE right now (None
-    otherwise): the shape check and the pid check every reader of a record makes,
-    in one place, because a record outlives the daemon that wrote it."""
+    otherwise): the shape check and the identity check every reader of a record
+    makes, in one place, because a record outlives the daemon that wrote it.
+
+    "Alive" is the kernel's answer about the process the record NAMES, never the
+    number it carries (`_named_alive`). Signal-0 on a number was the weaker
+    question, and it was wrong in both directions on this machine: a recycled
+    pid made a dead daemon's record read as live — `service()` rode it, every
+    call failed against a port nothing listened on, and nothing ever restarted it
+    — while a fresh daemon that happened to land on the old number looked like
+    the old one still running. A daemon writes its own start tick for exactly
+    this reason; a record too old to have one is judged on what it does carry.
+    """
     if not isinstance(payload, dict) or payload.get("version") != RECORD_VERSION:
         return None
     port, pid, token = payload.get("port"), payload.get("pid"), payload.get("token")
     if not (isinstance(port, int) and 0 < port <= 65535 and isinstance(token, str) and token):
         return None
-    if not (isinstance(pid, int) and _pid_alive(pid)):
+    if not isinstance(pid, int) or not _named_alive(pid, _field(payload, "starttime"), _field(payload, "boot_id")):
         return None
     return payload
 
@@ -617,10 +660,58 @@ def _write_note(root: str, service: catalog.Service, pid: int, fences: tuple[str
 
 
 def _service(module: str, record: dict) -> Service:
-    return Service(module=module, port=int(record["port"]), token=str(record["token"]), pid=int(record["pid"]))
+    return Service(
+        module=module,
+        port=int(record["port"]),
+        token=str(record["token"]),
+        pid=int(record["pid"]),
+        started=_field(record, "starttime"),
+        boot=_field(record, "boot_id"),
+    )
+
+
+def _field(payload: dict, key: str) -> str:
+    """One of a record's identity fields, "" when it is absent or not a string: a
+    daemon older than the field wrote no identity, and a junk value is no
+    identity either — both fall back to the weaker check, never to a verdict."""
+    value = payload.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def _named(payload: dict | None) -> tuple[int, str] | None:
+    """(pid, start tick) for a record payload — the pair that names ONE process,
+    where a pid alone names a number. None when there is no record to name."""
+    if payload is None:
+        return None
+    return (int(payload["pid"]), _field(payload, "starttime"))
+
+
+def _named_alive(pid: int, started: str, boot: str) -> bool:
+    """Is the process (pid, started) of boot `boot` running now?
+
+    agent/core/procstat.py is the answer to "is this still YOU?" — the same
+    three-valued one project_lock.py and lock_reconcile.py already use, and the
+    reason it is three-valued matters here: a host that cannot see the process
+    table (macOS, a foreign kernel) says "unknown", and only then is the bare
+    pid probe below the only evidence there is. Doubt is never read as a
+    verdict, in either direction.
+    """
+    verdict = procstat.state(pid, started, boot)
+    if verdict == "unknown":
+        return _pid_alive(pid)
+    return verdict == "live"
 
 
 def _pid_alive(pid: int) -> bool:
+    """The weak liveness probe: does ANY process hold this number?
+
+    Kept for the one case procstat cannot answer — a host with no process table
+    to read — and for the zombie rule, which matters because our own child stays
+    a zombie until it is reaped: without it, "release() stopped the daemon"
+    cannot be observed on POSIX for a child of our own (kill(pid, 0) succeeds
+    until somebody waits). It is never the FIRST question any more (see
+    _named_alive).
+    """
     if pid <= 0:
         return False
     try:
@@ -631,9 +722,7 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
-    # a zombie has exited: it only waits to be reaped, and it serves nothing.
-    # Without this, "release() stopped the daemon" cannot be observed on POSIX
-    # for a child of our own (kill(pid, 0) succeeds until somebody waits).
+    # a zombie has exited: it only waits to be reaped, and it serves nothing
     return not _is_zombie(pid)
 
 
@@ -702,13 +791,15 @@ def _start(
     the host does not call the component to ask (it knows no call). The record
     it waits for has to be NEW: a daemon we could not ride is left running (see
     `service`), and its record is still on disk while our child boots; adopting
-    that one would claim, in the note below, a fence it never wore.
+    that one would claim, in the note below, a fence it never wore. "New" is the
+    identity, not the number (`_named`): a child that lands on the pid its
+    predecessor had is a new daemon, and its record is its own.
     """
     resolved = resolve(mod.name)
     if resolved is None:
         raise RendezvousError(unavailable_reason(mod.name))
     before = _read_record(root, service)
-    was = before["pid"] if before is not None else None
+    was = _named(before)
     cmd = [*resolved.argv, "--workspace", root, "--idle", _idle()]
     for glob in fences:
         cmd += ["--protect", glob]
@@ -722,7 +813,7 @@ def _start(
         if proc.poll() is not None:
             raise RendezvousError(f"the {mod.name} daemon exited during startup (status {proc.returncode})")
         record = _read_record(root, service)
-        if record is not None and record["pid"] != was:
+        if record is not None and _named(record) != was:
             svc = _service(mod.name, record)
             # the fence travels with the record, for the host processes that
             # did not spawn this daemon: without the note they would have to
