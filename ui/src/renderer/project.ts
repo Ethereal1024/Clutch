@@ -629,8 +629,8 @@ export async function retryTab(tab) {
 
 // ---- a tab on the wrong machine ----------------------------------------------
 //
-// agent/api/project.py answers "not a .clc project file" for a path that is not a
-// .clc, and — on the machine whose session ran the open — for one that is not
+// agent/api/project.py answers `not_a_project` for a path that is not a .clc, and
+// `no_such_file` — on the machine whose session ran the open — for one that is not
 // there. The second half is a fact about ONE machine and nothing more: it does not
 // say the path is bad, and it does not say where the file is.
 //
@@ -688,7 +688,19 @@ async function holdsFile(c: { machine: Machine; base: string }, path: string): P
       base: c.base,
       timeout: 10000,
     });
-    return !!(st && st.type === "file");
+    if (!st || st.type !== "file") return false;
+    // A machine that HOLDS a file is a machine that could OPEN it, and `project`
+    // in this same payload is that answer: the host's own verdict, from the
+    // function /api/project/open refuses by. So the page no longer decides what a
+    // project is — it used to, right here, and case-INsensitively (`/\.clc$/i`),
+    // which made a `Design.CLC` a file one machine could "heal" and no host would
+    // open. A host from before the field (it answers the open with one sentence
+    // where this one answers a code) says nothing about it, and for that one
+    // generation the suffix is the only answer there is: the field when it is
+    // there, the old rule only when it is absent — tool-client.ts's shape, code
+    // first and prose only as the fallback.
+    if (st.project === undefined) return /\.clc$/i.test(String(path));
+    return st.project === true;
   } catch (e) {
     return false;
   }
@@ -701,19 +713,19 @@ async function holdsFile(c: { machine: Machine; base: string }, path: string): P
 // machines about. A session this window's upgrade has not reached yet answers the
 // older way, one sentence for both; refusing to diagnose it would leave a tab a
 // claim could have healed on the wrong machine, so the sentence is read there —
-// and machineWithFile still refuses the non-.clc half on its own.
+// and the non-project half is refused by holdsFile anyway, on the host's `project`
+// verdict for a host that has one.
 function missingOnThisMachine(e) {
   if (e && e.code) return e.code === "no_such_file";
   return /not a \.clc/i.test(String((e && e.message) || ""));
 }
 
 // The machine that HAS this tab's file, other than the one the open just ran on:
-// the answer the refusal could not give. null when the path is not a .clc at all
-// (the other half of the host's message, which no machine can heal) or when no
-// live machine holds it — the caller then invents nothing.
+// the answer the refusal could not give. null when nothing live holds it — the
+// caller then invents nothing.
 async function machineWithFile(tab): Promise<{ machine: Machine; base: string } | null> {
   const path = tab && tab.path;
-  if (!path || !/\.clc$/i.test(String(path))) return null;
+  if (!path) return null;
   const live = await liveMachines();
   if (!live.length) return null;
   // asked together: N hops are one wait, not a queue of timeouts

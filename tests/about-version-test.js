@@ -159,9 +159,14 @@ const MAC_UA =
 const ODD_UA = "curl/8.5.0";
 
 // a page holding just what the pane touches: the stamp on window, the user agent,
-// the session's base address, and a document whose rows record what they were told
+// the session's base address, the phone shell (when there is one — env.ts's
+// `phoneShell`, which the module imports and this runner therefore has to provide),
+// and a document whose rows record what they were told
 function makePane(opts) {
-  const o = Object.assign({ version: VERSION, ua: ELECTRON_UA, backend: "http://127.0.0.1:8787", rows: [] }, opts);
+  const o = Object.assign(
+    { version: VERSION, ua: ELECTRON_UA, backend: "http://127.0.0.1:8787", shell: null, rows: [] },
+    opts
+  );
   const written = {};
   const rows = {};
   for (const id of o.rows) {
@@ -177,6 +182,11 @@ function makePane(opts) {
   const ctx = {
     window: { CLUTCH_VERSION: o.version },
     navigator: { userAgent: o.ua },
+    // env.ts's `phoneShell`, imported by settings.ts and stripped with the import:
+    // the shell registers itself on the page (an `installApk` function is the whole
+    // test there too), so a page that has one says so here and a page without one
+    // says nothing
+    phoneShell: o.shell,
     state: { apiBase: o.backend },
     document: { getElementById: (id) => rows[id] || null },
   };
@@ -204,9 +214,14 @@ function makePane(opts) {
     makePane({ ua: ELECTRON_UA }).call("aboutPlatform") === "Linux · Electron 22.3.26 · Chromium 108",
     "the desktop names its shell and engine: 'Linux · Electron 22.3.26 · Chromium 108'"
   );
+  const PHONE_SHELL = { installApk() {} };
   check(
-    makePane({ ua: ANDROID_UA }).call("aboutPlatform") === "Android 13 · Android WebView · Chromium 108",
+    makePane({ ua: ANDROID_UA, shell: PHONE_SHELL }).call("aboutPlatform") === "Android 13 · Android WebView · Chromium 108",
     "the phone names the system it is running in and the engine that WebView is (the same renderer, a different host) — the number alone would not say which"
+  );
+  check(
+    makePane({ ua: ANDROID_UA }).call("aboutPlatform") === "Android 13 · browser · Chromium 108",
+    "and 'Android WebView' is the SHELL's answer, not the user agent's: Chromium on Android with no phone shell under it is a browser, which is what it used to be called wrongly"
   );
   check(
     makePane({ ua: DESKTOP_UA }).call("aboutPlatform") === "Linux · browser · Chromium 120",

@@ -192,6 +192,28 @@ function validName(name) {
   return null;
 }
 
+// `agent/project.is_project_path`: is this path a project FILE — the thing an
+// open will open? The rule is the host's, and here the host is this process, so
+// the same rule is spelled once for this side and then SHIPPED: /api/fs/list
+// marks every entry with it and /api/fs/stat answers it for the path bar, exactly
+// as the Python host does (agent/browsing.py). The page therefore never decides
+// what a project is, whichever deployment it is talking to — and the picker
+// cannot offer to open something this host would refuse.
+//
+// The suffix is the whole test, in both hosts: the open reads the header and
+// tolerates an odd or empty one rather than refusing a file it does not
+// recognise, so the picker may not be stricter than the open.
+function isProjectPath(path) {
+  const text = String(path == null ? "" : path).replace(/\\/g, "/");
+  const slash = text.lastIndexOf("/");
+  const name = slash < 0 ? text : text.slice(slash + 1);
+  // pathlib's `suffix`, which is what the Python side measures: the dot has to
+  // come AFTER the first character, or it is the name's own leading dot rather
+  // than an extension — a file called `.clc` is not a project in either host.
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && name.slice(dot) === ".clc";
+}
+
 // The listing order A/C have always used: directories first, then by lowercased
 // name. The final code-point tiebreak is this port's own (Python's sort was
 // stable over the OS's arbitrary iteration order, so `Alpha` vs `alpha` was
@@ -283,6 +305,10 @@ function createBrowser(options = {}) {
         // link targets would need one readlink exec per symlink; the tree leaves
         // them null too, and the UI only labels them
         link: null,
+        // the host's verdict on the name, the same one an open gates on — a
+        // directory is not a project even when it is called `x.clc` (the `ls -1AF`
+        // "/" mark is the kind, and it is already in hand here)
+        project: !entry.isDir && isProjectPath(entry.name),
       }));
     return {
       path: target,
@@ -320,7 +346,7 @@ function createBrowser(options = {}) {
 
   // Stat a path: does it exist, and is it a directory, a file, or nothing?
   // The UI uses this to route an address-bar input: a directory → navigate,
-  // a .clc file → open, absent → offer to create. One `test` pipeline so the
+  // a project file → open, absent → offer to create. One `test` pipeline so the
   // round trip is a single exec.
   async function fsStat(raw = "") {
     const target = await dirFor(raw);
@@ -330,7 +356,12 @@ function createBrowser(options = {}) {
       { timeout: FS_LIST_TIMEOUT }
     );
     const kind = answer.code === 0 ? String(answer.stdout).trim() : "none";
-    return { path: target, type: kind === "dir" || kind === "file" ? kind : "none", error: null };
+    const type = kind === "dir" || kind === "file" ? kind : "none";
+    // `project` is measured on the path that was just described, not on the word
+    // `ls` gave back: a directory called `x.clc` is not a project, and neither is
+    // a path that is not there yet. Same envelope as the Python host's
+    // stat_payload (agent/browsing.py), which is where the picker reads it.
+    return { path: target, type, project: type === "file" && isProjectPath(target), error: null };
   }
 
   return {
@@ -755,6 +786,7 @@ module.exports = {
   compareEntries,
   visible,
   validName,
+  isProjectPath,
   repr,
   POSIX_SCRATCH_DIRS,
   IO_TIMEOUT,

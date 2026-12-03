@@ -17,8 +17,10 @@
 // it exports. ui/build-renderer.js bundles the whole renderer (entry boot.ts).
 
 import { $ } from "./dom";
+import { activeSlotId, machineLabel, slotMachine } from "./slots";
 import { llmProfiles } from "./settings";
 import { hostSettings, hostSettingsFailure, onHostSettings } from "./settings-source";
+import { state } from "./state";
 
 const sbStatus  = $("#sb-status")  as HTMLElement;
 const sbBackend = $("#sb-backend") as HTMLElement;
@@ -36,20 +38,33 @@ document.addEventListener("clutch:status-changed", (ev: Event) => {
 });
 
 // ---- backend ----
-function hostPort(base: string | null): string {
+// What this row calls the backend. The MACHINE is asked of the host, which is the
+// only one that knows it (`slotStatus().target` — slots.ts slotMachine); the base is
+// only the address the window dials. On a tunnel those are two different things: the
+// base is a forward on THIS machine ("http://127.0.0.1:59123"), so reading the host
+// out of it named the local end of the pipe and said nothing about where the work is
+// happening. So the row shows the machine when the host names one, the address
+// otherwise (a session on this machine, or a host that cannot answer yet), and the
+// full base is the title either way.
+function addressOf(base: string | null): string {
   if (!base) return "—";
   try {
-    const u = new URL(base);
-    return u.host; // "127.0.0.1:8891" or "hostname:port"
+    return new URL(base).host; // "127.0.0.1:8891" or "hostname:port"
   } catch {
-    return base.replace(/^https?:\/\//, "").replace(/\/$/, "").slice(0, 40);
+    return base.slice(0, 40); // not a URL: show it as it was handed over
   }
 }
 
 function paintBackend(base: string | null) {
-  const label = hostPort(base);
-  sbBackend.textContent = label;
+  sbBackend.textContent = addressOf(base);
   sbBackend.title = base || "no backend";
+  if (!base) return;
+  slotMachine(activeSlotId()).then((m) => {
+    // the window moved while the host was asked: this answer is about a backend it
+    // no longer has, and the row belongs to the newer one
+    if (state.apiBase !== base) return;
+    if (m) sbBackend.textContent = machineLabel(m);
+  }, () => {});
 }
 
 document.addEventListener("clutch:backend-changed", (ev: Event) => {

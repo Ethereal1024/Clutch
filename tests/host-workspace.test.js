@@ -28,7 +28,7 @@ const { check, summary } = require("./harness");
 
 const FIX = path.resolve(__dirname, "fixtures", "conformance");
 const HOST = path.resolve(__dirname, "..", "ui", "host");
-const { createBrowser, createWorkspace } = require(path.join(HOST, "fs.js"));
+const { createBrowser, createWorkspace, isProjectPath } = require(path.join(HOST, "fs.js"));
 const { createApi } = require(path.join(HOST, "api.js"));
 const { createProject, streamOpen } = require(path.join(HOST, "clc.js"));
 
@@ -511,6 +511,26 @@ async function main() {
   create = await api.handle("POST", "/api/project/new", JSON.stringify({ dir: root, name: "fresh-one" }));
   check(create.status === 200, `new: a free name still creates (got ${create.status}: ${JSON.stringify(create.body)})`);
   check(fs.existsSync(path.join(root, "fresh-one.clc")), "new: and the file is on the far side");
+
+  // ---- what a project IS, on this host, in one table ----------------------
+  // The same table is asserted against the Python host in tests/picker_api_test.py
+  // (`is_project_path`): two hosts answer the picker's payloads, so "is this a
+  // project" has to be one rule in both. The edges are the ones a suffix test gets
+  // wrong — pathlib's `suffix` ignores a name's own leading dot, and the suffix is
+  // case-SENSITIVE (the page's old `/\.clc$/i` is exactly what this replaces).
+  for (const [name, want] of [
+    ["demo.clc", true],
+    ["my.project.clc", true],
+    ["Design.CLC", false],
+    ["demo.clc.bak", false],
+    [".clc", false],
+    ["clc", false],
+    ["notes.txt", false],
+  ]) {
+    check(isProjectPath(name) === want, `project path: ${JSON.stringify(name)} → ${want}`);
+  }
+  check(isProjectPath(`/home/u/p/${"demo.clc"}`) === true, "project path: a whole path is measured by its last segment");
+  check(isProjectPath(`/home/u/p.clc/demo`) === false, "project path: a .clc in the DIRECTORY part does not make the entry one");
 
   // ---- every case the marker claims was actually replayed ----------------
   for (const [cid, entry] of cases) check(entry.seen, `${cid}: replayed`);

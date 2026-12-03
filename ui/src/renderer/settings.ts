@@ -13,6 +13,7 @@
 import { apiFetch } from "./app";
 import { els } from "./els";
 import { $ } from "./dom";
+import { phoneShell } from "./env";
 import { noteHostSettings, type HostSettings } from "./settings-source";
 import { state } from "./state";
 import { addEvent } from "./stream-events";
@@ -439,10 +440,12 @@ export function aboutVersion() {
   return v || "dev build";
 }
 
-// The system, the shell and the engine, parsed off the user agent — the only
-// version facts a page in a WebView has for free. Electron names itself there, and
-// so does the Android WebView ("; Android 13; …) Version/4.0 Chrome/108…"); a
-// plain desktop browser is neither, and says so.
+// The system, the shell and the engine, for the About row. The OS version and the
+// Chromium version are UA facts and only the UA carries them (a WebView is handed
+// no other report of its own engine). Which SHELL this is, though, is a fact about
+// this page and it is asked structurally — the phone's shell registered itself
+// (env.ts `phoneShell`), Electron names itself in the UA because its version is
+// what the row is for.
 export function aboutPlatform() {
   const ua = String((navigator && navigator.userAgent) || "");
   const grab = (re) => {
@@ -457,7 +460,7 @@ export function aboutPlatform() {
     : /Mac OS X|Macintosh/.test(ua) ? "macOS"
     : /Linux|X11/.test(ua) ? "Linux"
     : "unknown system";
-  const shell = electron ? "Electron " + electron : android ? "Android WebView" : "browser";
+  const shell = phoneShell ? "Android WebView" : electron ? "Electron " + electron : "browser";
   return [system, shell, chrome ? "Chromium " + chrome : ""].filter(Boolean).join(" · ");
 }
 

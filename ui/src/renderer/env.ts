@@ -23,9 +23,24 @@ export let agentMode = localStorage.getItem("clutch_mode") || "work";
 
 // Android shell (user report #2): the phone has no local backend of its own —
 // the agent runs behind the SSH tunnel, so every "Local" affordance is dead
-// weight there. UA sniff, no bridge plumbing: the WebView UA always carries
-// the Android token, Electron/desktop UAs never do.
-export const IS_ANDROID = /\bAndroid\b/.test(navigator.userAgent || "");
+// weight there. The shell SAYS so: MainActivity registers its `clutchShell`
+// interface (UpdateInstaller, android/app/src/main/java/io/clutch/mobile) on the
+// WebView before the page is loaded, and that object — installApk and all — is
+// the one thing on this page only the phone's shell puts there. Electron's
+// preload installs window.clutchApi and registers no shell; a plain browser has
+// neither. `updateShell()` (update-panel.ts) is the same test, which is why the
+// object lives here rather than the answer: one object, one name for it.
+//
+// The user agent is NOT asked. A UA is a string this page does not own — Chromium
+// on a phone says "Android" while having no phone shell under it, and a WebView
+// whose UA the OEM rewrote says nothing at all — so "which shell am I in" was
+// being answered by a fact about neither.
+export const phoneShell = (() => {
+  const s = (globalThis as any).clutchShell;
+  return s && typeof s.installApk === "function" ? s : null;
+})();
+
+export const IS_ANDROID = !!phoneShell;
 
 export function setMode(mode) {
   agentMode = mode === "chat" ? "chat" : "work";

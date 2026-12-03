@@ -83,6 +83,19 @@ export function machineLabel(m: Machine | null | undefined): string {
   return m.user ? `${m.user}@${m.host}:${m.port}` : `${m.host}:${m.port}`;
 }
 
+// Which machine the HOST says this slot's session is on (`slotStatus().target`,
+// host-core.ts) — the same answer the picker's ✓ and a tab's own "lives on …" are
+// drawn from. null when the host names no machine: a session on this one, or a host
+// that cannot answer. Callers say what they know in that case; nothing here guesses.
+export async function slotMachine(slotId: string = activeSlotId()): Promise<Machine | null> {
+  if (!(window.clutchApi && window.clutchApi.slotStatus)) return null;
+  try {
+    return tunnelTarget(await window.clutchApi.slotStatus(slotId));
+  } catch (e) {
+    return null; // a question that cannot be answered names no machine
+  }
+}
+
 // A machine as the store or an IPC answer spells it, or undefined when it is not
 // one at all (a store from before the field, a hand-edited value).
 export function asMachine(v: any): Machine | null | undefined {

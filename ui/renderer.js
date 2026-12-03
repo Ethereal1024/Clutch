@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 6aad11f2a65d1c75454d80c19e29be309bfeec9fa45dd94f2c8f984e5f53a6c2
+// sources sha256: c6fafd3817106b620bf2f1b19d3675f9b6cddb8bd4d27574278d8cb6b00b70b5
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -184,7 +184,11 @@
 
   // src/renderer/env.ts
   var agentMode = localStorage.getItem("clutch_mode") || "work";
-  var IS_ANDROID = /\bAndroid\b/.test(navigator.userAgent || "");
+  var phoneShell = (() => {
+    const s = globalThis.clutchShell;
+    return s && typeof s.installApk === "function" ? s : null;
+  })();
+  var IS_ANDROID = !!phoneShell;
   function setMode(mode) {
     agentMode = mode === "chat" ? "chat" : "work";
     localStorage.setItem("clutch_mode", agentMode);
@@ -964,6 +968,14 @@
     if (!m) return "this machine";
     return m.user ? `${m.user}@${m.host}:${m.port}` : `${m.host}:${m.port}`;
   }
+  async function slotMachine(slotId = activeSlotId()) {
+    if (!(window.clutchApi && window.clutchApi.slotStatus)) return null;
+    try {
+      return tunnelTarget(await window.clutchApi.slotStatus(slotId));
+    } catch (e) {
+      return null;
+    }
+  }
   function asMachine(v) {
     if (v === void 0) return void 0;
     if (v === null || v === false) return null;
@@ -1728,7 +1740,7 @@
           const fresh = e.path === fsCreatedPath;
           row = fsRow(label, fresh ? "dir just-created" : "dir", () => loadDir(e.path));
           if (fresh) created = row;
-        } else if (e.name.endsWith(".clc") && fsMode === "open") {
+        } else if (e.project && fsMode === "open") {
           row = fsRow(label, "file clc", () => {
             closeFsBrowser();
             openProject(e.path);
@@ -1843,7 +1855,7 @@
       if (data.type === "dir") {
         loadDir(data.path);
       } else if (data.type === "file") {
-        if (data.path.endsWith(".clc") && (fsMode === "open" || fsMode === "new")) {
+        if (data.project && (fsMode === "open" || fsMode === "new")) {
           closeFsBrowser();
           openProject(data.path);
         } else {
@@ -4470,7 +4482,9 @@
         base: c.base,
         timeout: 1e4
       });
-      return !!(st && st.type === "file");
+      if (!st || st.type !== "file") return false;
+      if (st.project === void 0) return /\.clc$/i.test(String(path));
+      return st.project === true;
     } catch (e) {
       return false;
     }
@@ -4481,7 +4495,7 @@
   }
   async function machineWithFile(tab) {
     const path = tab && tab.path;
-    if (!path || !/\.clc$/i.test(String(path))) return null;
+    if (!path) return null;
     const live = await liveMachines();
     if (!live.length) return null;
     const held = await Promise.all(live.map((c) => holdsFile(c, path)));
@@ -5978,7 +5992,7 @@
     const android = grab(/Android\s+([\d.]+)/);
     const chrome = grab(/(?:Chrome|Chromium)\/(\d+)/);
     const system = android ? "Android " + android : /Windows/.test(ua) ? "Windows" : /Mac OS X|Macintosh/.test(ua) ? "macOS" : /Linux|X11/.test(ua) ? "Linux" : "unknown system";
-    const shell = electron ? "Electron " + electron : android ? "Android WebView" : "browser";
+    const shell = phoneShell ? "Android WebView" : electron ? "Electron " + electron : "browser";
     return [system, shell, chrome ? "Chromium " + chrome : ""].filter(Boolean).join(" \xB7 ");
   }
   function aboutBackend() {
@@ -6519,9 +6533,9 @@
   }
   function sshTargetOf(v) {
     if (!v || !v.startsWith("ssh:") || v.includes("__connected__")) return null;
-    const [user, hostPort2] = v.slice(4).split("@");
-    if (!user || !hostPort2) return null;
-    const [host, port] = hostPort2.split(":");
+    const [user, hostPort] = v.slice(4).split("@");
+    if (!user || !hostPort) return null;
+    const [host, port] = hostPort.split(":");
     if (!host) return null;
     return { user, host, port: port || "22" };
   }
@@ -7264,8 +7278,7 @@
     return bridge && typeof bridge.check === "function" ? bridge : null;
   }
   function updateShell() {
-    const shell = window.clutchShell;
-    return shell && typeof shell.installApk === "function" ? shell : null;
+    return phoneShell;
   }
   function updateVersion() {
     return String(window.CLUTCH_VERSION == null ? "" : window.CLUTCH_VERSION).trim();
@@ -9227,19 +9240,23 @@
   document.addEventListener("clutch:status-changed", (ev) => {
     paintStatus(ev.detail);
   });
-  function hostPort(base) {
+  function addressOf(base) {
     if (!base) return "\u2014";
     try {
-      const u = new URL(base);
-      return u.host;
+      return new URL(base).host;
     } catch {
-      return base.replace(/^https?:\/\//, "").replace(/\/$/, "").slice(0, 40);
+      return base.slice(0, 40);
     }
   }
   function paintBackend(base) {
-    const label = hostPort(base);
-    sbBackend.textContent = label;
+    sbBackend.textContent = addressOf(base);
     sbBackend.title = base || "no backend";
+    if (!base) return;
+    slotMachine(activeSlotId()).then((m) => {
+      if (state.apiBase !== base) return;
+      if (m) sbBackend.textContent = machineLabel(m);
+    }, () => {
+    });
   }
   document.addEventListener("clutch:backend-changed", (ev) => {
     paintBackend(ev.detail);

@@ -34,6 +34,7 @@ from agent.base import Broadcaster, RunState
 from agent.browsing import valid_name
 from agent.config import Config
 from agent.core.project_lock import ProjectLock
+from agent.project import is_project_path
 from agent.server import build
 from tests.testsupport import check, http_get, http_post
 
@@ -78,6 +79,30 @@ def name_policy() -> None:
         check(valid_name(bad) is not None, f"{why} is refused as a name")
 
 
+def project_path_rule() -> None:
+    """What a project IS — the same table tests/host-workspace.test.js asserts for
+    the JS host, because both hosts answer the picker's payloads.
+
+    This is the rule the page used to spell for itself, twice and inconsistently
+    (fs-browser.ts case-sensitively, project.ts with `/i`), so the row the picker
+    offered to open and the open that refused it could be two opinions about one
+    path. Now it is `is_project_path`, and /api/fs/list, /api/fs/stat and
+    /api/project/open all measure a path against this one function.
+    """
+    for name, want in (
+        ("demo.clc", True),
+        ("my.project.clc", True),
+        ("Design.CLC", False),
+        ("demo.clc.bak", False),
+        (".clc", False),  # pathlib's suffix: a name's own leading dot is not an extension
+        ("clc", False),
+        ("notes.txt", False),
+    ):
+        check(is_project_path(name) is want, f"project path: {name!r} → {want}")
+    check(is_project_path("/home/u/p/demo.clc") is True, "a whole path is measured by its last segment")
+    check(is_project_path("/home/u/p.clc/demo") is False, "a .clc in the directory part does not make the entry one")
+
+
 def mkdir_route(base: str) -> None:
     tmp = Path(tempfile.mkdtemp())
     st, got = _post(base, "/api/fs/mkdir", {"dir": str(tmp), "name": "notes"})
@@ -118,6 +143,33 @@ def stat_route(base: str) -> None:
 
     st, got = _get(base, "/api/fs/stat?path=" + quote(str(tmp / "here.clc")))
     check(st == 200 and got.get("type") == "file", f"an existing file is a file: {got}")
+    check(got.get("project") is True, f"and a .clc file is a PROJECT, in the host's own words: {got}")
+
+    # `project` is the host's verdict and it rides along, because the page must not
+    # spell the rule itself: it used to test the suffix in two places (one of them
+    # case-insensitively), so a row the picker offered to open and the open that
+    # refused it were two different opinions about the same path.
+    (tmp / "here.txt").write_text("x", encoding="utf-8")
+    (tmp / "folder.clc").mkdir()
+    for path, kind, why in (
+        (tmp / "here.txt", "file", "a file that is not a project at all"),
+        (tmp / "folder.clc", "dir", "a DIRECTORY named like one: the suffix is not the whole answer"),
+        (tmp, "dir", "the directory itself"),
+    ):
+        st, got = _get(base, "/api/fs/stat?path=" + quote(str(path)))
+        check(
+            st == 200 and got.get("type") == kind and got.get("project") is False,
+            f"{why} is not a project ({got})",
+        )
+
+    st, got = _get(base, "/api/fs/list?path=" + quote(str(tmp)))
+    entries = {e["name"]: e for e in got.get("entries") or []}
+    check(
+        entries.get("here.clc", {}).get("project") is True
+        and entries.get("folder.clc", {}).get("project") is False
+        and entries.get("here.txt", {}).get("project") is False,
+        f"and a listing says the same thing about every row it draws ({entries})",
+    )
 
     fresh = tmp / "not-yet.clc"
     st, got = _get(base, "/api/fs/stat?path=" + quote(str(fresh)))
@@ -199,6 +251,7 @@ def create_route(base: str) -> None:
 
 def main() -> None:
     name_policy()
+    project_path_rule()
     base, srv = _serve()
     try:
         mkdir_route(base)

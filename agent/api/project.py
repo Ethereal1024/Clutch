@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..core.project_lock import ProjectOpenConflict
 from ..events import event_to_json
-from ..project import ProjectExists, create_project, open_project_lazy
+from ..project import ProjectExists, create_project, is_project_path, open_project_lazy
 
 
 class ProjectMixin:
@@ -88,7 +88,7 @@ class ProjectMixin:
         # another one the window can reach. They used to share one sentence, so the
         # page had to read the prose (and could not tell them apart at all); the
         # answer now names which one it is.
-        if full.suffix != ".clc":
+        if not is_project_path(full):
             return self._json({"error": "not a .clc project file", "code": "not_a_project"}, status=400)
         if not full.is_file():
             return self._json({"error": "no such file here", "code": "no_such_file"}, status=400)

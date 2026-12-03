@@ -345,17 +345,23 @@ function twoTabs(ctx) {
   const withFile = projectFn("machineWithFile");
   check(/window\.clutchTunnel\.list/.test(projectFn("liveMachines")),
     "the candidate machines are the window's LIVE hops, not its connection history");
-  check(/!\/\\\.clc\$\/i\.test\(String\(path\)\)/.test(withFile),
-    "a path that is not a .clc is the host's other message: no machine can heal it, so nothing is asked");
+  check(!/\\\.clc/.test(withFile),
+    "what a project IS is not decided here: the page used to test the suffix itself (case-insensitively, " +
+    "so a Design.CLC was heal-able and never openable) — that verdict comes back in the host's own stat payload");
+  check(/if \(!path\) return null;/.test(withFile),
+    "a record with no path is still nothing to ask about");
   check(/sameMachine\(live\[i\]\.machine, tab\.machine\)/.test(withFile),
     "and the machine the open already failed on is not an answer — a second try there repeats the refusal");
   check(!/rememberedMachine|localStorage/.test(withFile),
     "nothing is remembered or guessed: the answer is a host's own /api/fs/stat");
   const probe = projectFn("holdsFile");
   check(/\/api\/fs\/stat\?path=/.test(probe) && /encodeURIComponent\(path\)/.test(probe) &&
-        /st\.type === "file"/.test(probe),
+        /st\.type !== "file"/.test(probe),
     "each live machine is asked whether this exact FILE is there (a workspace-relative /api/fs/stat), " +
     "not whether some directory exists");
+  check(/st\.project === true/.test(probe) && /st\.project === undefined/.test(probe),
+    "and whether it is a project is the host's `project` field in that same answer — the suffix rule survives " +
+    "only for a host that does not answer the field at all (an install from before it)");
   check(/catch \(e\) \{[\s\S]{0,80}return false;/.test(probe),
     "and a machine that will not answer is not a holder: silence must never become a machine");
 

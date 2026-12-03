@@ -51,7 +51,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource, uiModules, stateStub } = require("./harness.js");
+const { check, summary, slicer, uiSource, uiModules, runnableSnippet, stateStub } = require("./harness.js");
 
 async function main() {
   const APP = uiSource(); // the renderer, every module in page load order
@@ -1015,6 +1015,80 @@ async function main() {
   check(/function hidePickerBody\(\) \{\s*state\.fsListToken\+\+;\s*setFsListing\(false\);/.test(fnBody("hidePickerBody")) &&
     /function closeFsBrowser\(\) \{\s*setFsListing\(false\);/.test(fnBody("closeFsBrowser")),
     "the fold retires the wait, and so does closing the picker: the door comes back either way");
+
+  // ---- 8e) a project is what the HOST says it is ----
+  // `.clc` is ONE rule and the host is where it lives (agent/browsing.py
+  // stat_payload / _fs_list_local, ui/host/fs.js fsList / fsStat): both payloads
+  // carry `project`, so the row that opens and the address bar's open read that
+  // field and never spell the suffix a second time. The listing below is a host that
+  // disagrees with every NAME — notes.txt IS a project, design.clc is NOT — which is
+  // exactly what a page classifying by the suffix could not reproduce.
+  const rows = []; // every row the listing drew, in order
+  global.fsRow = (label, kind, onClick) => {
+    const row = { label, kind, onClick: onClick || null };
+    rows.push(row);
+    return row;
+  };
+  const opened = []; // what a project row or the address bar asked to open
+  global.openProject = (p) => opened.push(p);
+  global.clearCreateOffer = () => {};
+  global.fsMode = "open";
+  global.fsPath = "/home/me";
+  global.fsFirstLoad = false;
+  global.fsEntries = [];
+  global.fsRows = [];
+  global.fsCreatedPath = "";
+  global.fsNewFolder = null;
+  rows.length = 0;
+  fsList.children.length = 0;
+  hidePickerBody();
+  const browsed = loadDir("");
+  listings.shift().resolve({
+    path: "/home/me",
+    parent: null,
+    entries: [
+      { name: "notes.txt", dir: false, path: "/home/me/notes.txt", project: true },
+      { name: "design.clc", dir: false, path: "/home/me/design.clc", project: false },
+      { name: "sub", dir: true, path: "/home/me/sub", project: false },
+    ],
+  });
+  await browsed;
+  const kinds = rows.map((r) => r.label + ":" + r.kind).join("|");
+  check(kinds === "notes.txt:file clc|design.clc:file plain|sub:dir",
+    `a row is a project, a plain file, or a folder by the host's own word (got ${kinds})`);
+  check(typeof rows[0].onClick === "function" && rows[1].onClick === null,
+    "and only the file the host calls a project is a row that opens one: a plain file is a line of text");
+  rows[0].onClick();
+  check(opened.length === 1 && opened[0] === "/home/me/notes.txt",
+    "the row opens the path the host named, not a path with .clc put on the end of it");
+
+  // the address bar is the same question, and reads the same field: a relative name
+  // resolves against the folder being browsed, and the answer is what opens
+  (0, eval)(runnableSnippet(fnBody("resolvePathInput"))); // its `as HTMLInputElement` is a type, not code
+  global.pendingCreate = "";
+  global.lastStatInput = "";
+  fsFilenameInput.value = "notes.txt";
+  const opening = resolvePathInput();
+  const openAsk = listings.shift();
+  openAsk.resolve({ path: "/home/me/notes.txt", type: "file", project: true });
+  await opening;
+  check(opened.length === 2 && opened[1] === "/home/me/notes.txt",
+    "the address bar opens what the host calls a project, even under a name that is not .clc");
+
+  fsFilenameInput.value = "design.clc";
+  const refusing = resolvePathInput();
+  const refuseAsk = listings.shift();
+  refuseAsk.resolve({ path: "/home/me/design.clc", type: "file", project: false });
+  await refusing;
+  const parentAsk = listings.shift();
+  check(opened.length === 2 && !!parentAsk,
+    "while a .clc the host does NOT call a project is not opened: the bar lands on the folder holding it");
+  parentAsk.resolve({ path: "/home/me", parent: null, entries: [
+    { name: "readme.md", dir: false, path: "/home/me/readme.md", project: false },
+  ] });
+  await flush();
+  check(opened.length === 2,
+    "and the folder's own listing opens nothing on the way: one file, one decision");
 
   // ---- 9) the source: what must NOT be there any more ----
   check(!/autoReconnectAndroid/.test(APP),

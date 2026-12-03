@@ -25,7 +25,7 @@ const os = require("os");
 const path = require("path");
 const vm = require("vm");
 const crypto = require("crypto");
-const { check, summary, uiModules, rendererScript } = require("./harness.js");
+const { check, summary, uiModules, rendererScript, runnableSnippet } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const UI = path.join(ROOT, "ui");
@@ -613,6 +613,20 @@ async function section9b() {
 // on.
 const PANEL = rendererScript("update-panel");
 
+// update-panel.ts reads the phone shell through env.ts's `phoneShell` (the import
+// is stripped when a module is cut out of the bundle), so the runner evaluates the
+// REAL expression from env.ts rather than a second spelling of "is this a phone".
+// A page whose shell registered installApk has one; any other page has none.
+const PHONE_SHELL = (() => {
+  const env = read(UI, "src", "renderer", "env.ts");
+  const at = env.search(/const phoneShell = /);
+  if (at < 0) throw new Error("env.ts no longer declares `phoneShell` — update-core's panel slice needs it");
+  const tail = env.slice(at);
+  // through runnableSnippet: the expression is TypeScript (`as any`) until esbuild
+  // has seen it, and a vm context runs plain JavaScript
+  return runnableSnippet(tail.slice(0, tail.indexOf("})();") + 5));
+})();
+
 function panel(bridges = {}) {
   const els = new Map();
   function element(id) {
@@ -637,6 +651,8 @@ function panel(bridges = {}) {
   if ("version" in bridges && bridges.version !== null) box.CLUTCH_VERSION = bridges.version;
   if (bridges.update) box.clutchUpdate = bridges.update;
   if (bridges.shell) box.clutchShell = bridges.shell;
+  // ...and the shell becomes env.ts's `phoneShell`, by running env.ts's own line
+  vm.runInContext(PHONE_SHELL, box);
   vm.runInContext(PANEL, box, { filename: "update-panel.ts" });
 
   return {

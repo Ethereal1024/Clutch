@@ -69,7 +69,7 @@ function world(opts) {
       },
     },
     // what apiFetch does for a caller that names a base: one GET, bounded by a
-    // deadline, throwing when the endpoint cannot answer
+    // deadline, throwing when the endpoint cannot reach its host
     apiFetch: async (url, init) => {
       const base = init && init.base;
       calls.asked.push({ base, url });
@@ -77,7 +77,14 @@ function world(opts) {
       const at = String(url).indexOf("path=");
       const asked = at < 0 ? "" : decodeURIComponent(String(url).slice(at + 5));
       const has = holders.get(base);
-      return { path: asked, type: has && has.has(asked) ? "file" : "none", error: null };
+      const type = has && has.has(asked) ? "file" : "none";
+      const answer = { path: asked, type, error: null };
+      // the host's own verdict on the path, exactly as /api/fs/stat ships it
+      // (agent/browsing.py stat_payload, ui/host/fs.js fsStat). `oldHost` is the
+      // generation before the field: it answers "file" and says nothing about
+      // whether the file is a project.
+      if (!opts.oldHost) answer.project = type === "file" && asked.endsWith(".clc");
+      return answer;
     },
     // a probe with a directory-shaped answer must not be mistaken for a file
   });
@@ -157,7 +164,7 @@ async function main() {
       "and the tab's record is left exactly as it was");
   }
 
-  // ---- 5) a path that is not a .clc is not a machine question ---------------
+  // ---- 5) a path the host says is not a project is not a machine question ----
   {
     const { ctx, calls } = world({
       hops: [hop("http://127.0.0.1:35929", HERO)],
@@ -165,9 +172,26 @@ async function main() {
     });
     const there = await ctx.machineWithFile(tabOf({ ...REGION }, "/home/hero/notes.txt"));
     check(there === null,
-      "the host's 'not a .clc' is the other half of its one message: no machine can heal a non-project path");
-    check(calls.lists === 0 && calls.asked.length === 0,
-      "so no hop is enumerated and nothing is asked");
+      "the machine HAS the file, and it answers `project: false` for it: a machine that would refuse " +
+      "the open is not the machine to re-claim the tab on");
+    check(calls.lists === 1 && calls.asked.length === 1,
+      "…and the answer is the host's, so the page asks instead of refusing on its own reading of the " +
+      "suffix (lists=" + calls.lists + ", asked=" + calls.asked.length + ")");
+  }
+
+  // ---- 5b) a host from before the field: the suffix is all there is ---------
+  {
+    const held = ["/home/hero/table_tennis/tennis.clc", "/home/hero/notes.txt"];
+    const { ctx } = world({
+      hops: [hop("http://127.0.0.1:35929", HERO)],
+      holders: { "http://127.0.0.1:35929": held },
+      oldHost: true,
+    });
+    check((await ctx.machineWithFile(tabOf({ ...REGION }))) !== null,
+      "a host that answers `file` and says nothing about `project` is a host from before that field, " +
+      "and its .clc is still healed: the field when it is there, the old suffix rule only when it is absent");
+    check((await ctx.machineWithFile(tabOf({ ...REGION }, "/home/hero/notes.txt"))) === null,
+      "and the same old rule still refuses the non-project half there");
   }
 
   // ---- 6) silence is not a verdict ------------------------------------------
@@ -206,8 +230,11 @@ async function main() {
     check(!/localStorage|rememberedMachine/.test(live + projectFn("machineWithFile")),
       "nothing in the diagnosis reads the connection list or any remembered host");
     const probe = projectFn("holdsFile");
-    check(/st\.type === "file"/.test(probe) && /timeout: 10000/.test(probe),
+    check(/st\.type !== "file"/.test(probe) && /timeout: 10000/.test(probe),
       "the answer must be the FILE itself, and the question is bounded: a failed open cannot hang the pane");
+    check(/st\.project === true/.test(probe) && /st\.project === undefined/.test(probe),
+      "whether it is a project is the host's field, not the page's regex — and only a host that does not " +
+      "answer the field at all gets the old suffix reading");
   }
 
   summary("machine-of-file", "the machine that HAS the file is asked for, not remembered");

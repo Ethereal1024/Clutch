@@ -180,6 +180,25 @@ def _create_project_locked(path: Path, name: str, model: str, workspace) -> Proj
     return Project(path=path, meta=meta, log=log)
 
 
+def is_project_path(path) -> bool:
+    """Is this path a project FILE — the thing /api/project/open will open?
+
+    The rule is one rule and it is the host's: a project is a `.clc`. It lives here,
+    beside the open that enforces it, because the picker has to draw the same
+    verdict: /api/fs/list marks each entry with it (agent/browsing.py) and
+    /api/fs/stat answers it for the path bar, so a row the picker offers to open and
+    an open that refuses cannot be the same path. The page used to spell this itself
+    — three times, and one of them case-insensitively (`\\.clc$/i` in project.ts),
+    so a `MyProject.CLC` was openable from a tab's diagnosis and refused by the host.
+
+    The suffix is the whole test: content is not consulted. An open reads the header
+    and tolerates an empty or odd one (a legacy file, a hand-made one) rather than
+    refusing a file whose bytes this build does not recognise, and the picker may not
+    be stricter than the open.
+    """
+    return Path(str(path)).suffix == ".clc"
+
+
 def open_project_lazy(path: Path, on_progress=None, workspace=None, read_only: bool = False) -> Project:
     """Open an existing .clc lazily: read only the header and the model WINDOW —
     everything at or after the newest compaction line (its start is persisted as

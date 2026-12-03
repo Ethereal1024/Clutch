@@ -5,13 +5,16 @@ host's own filesystem.
 The JSON shapes here are the UI's interface contract and are built in exactly
 one place per shape, so the surfaces cannot drift:
 
-  dir listing   {path, parent, entries: [{name, path, dir, link}], error}
-  stat result   {path, type: "dir"|"file"|"none", error}
+  dir listing   {path, parent, entries: [{name, path, dir, link, project}], error}
+  stat result   {path, type: "dir"|"file"|"none", project, error}
   tree node     {name, path, dir, link, children?}
   mkdir result  {path, error}                (error null on success)
 
-Handler keeps only query parsing + self._json(); everything below is pure
-enough to reason about from the payload alone.
+`project` is the host's verdict on a file (`project.is_project_path`), not the
+page's: the picker paints a row from it and /api/project/open measures the same
+path against the same function, so the two cannot disagree about what is openable.
+It is false for a directory, and false for `type: "none"` — nothing is a project
+before it exists.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .project import is_project_path
 from .tools.workspace import Workspace
 
 # ---- shared response contract ----
@@ -76,19 +80,26 @@ def _fs_list_local(raw: str, show_hidden: bool) -> dict[str, Any]:
         listing = sorted(root.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
     except OSError as e:
         return dir_error(f"cannot list directory: {e}")
-    entries = [
-        {
-            "name": e.name,
-            "path": str(e),
-            "dir": e.is_dir(),
-            # realpath, not e.resolve(): a symlink LOOP makes Path.resolve() raise
-            # RuntimeError (3.10), which would take down the whole listing over
-            # one unresolvable entry. realpath hands back the loop path itself.
-            "link": os.path.realpath(e) if e.is_symlink() else None,
-        }
-        for e in listing
-        if entry_visible(e.name, e.is_dir(), show_hidden)
-    ]
+    entries = []
+    for e in listing:
+        is_dir = e.is_dir()  # once per entry: the filter, the row, and `project` all ask
+        if not entry_visible(e.name, is_dir, show_hidden):
+            continue
+        entries.append(
+            {
+                "name": e.name,
+                "path": str(e),
+                "dir": is_dir,
+                # realpath, not e.resolve(): a symlink LOOP makes Path.resolve() raise
+                # RuntimeError (3.10), which would take down the whole listing over
+                # one unresolvable entry. realpath hands back the loop path itself.
+                "link": os.path.realpath(e) if e.is_symlink() else None,
+                # the host's verdict, from the function /api/project/open gates on.
+                # A directory is not a project even when it is CALLED x.clc, so the
+                # kind is asked first — the suffix alone is not the whole answer.
+                "project": (not is_dir) and is_project_path(e.name),
+            }
+        )
     parent = str(root.parent) if root.parent != root else None
     return dir_payload(str(root), parent, entries)
 
@@ -104,8 +115,20 @@ def stat_payload(path: str, kind: str) -> dict[str, Any]:
     directory, a regular file, or `none`. Anything that is neither (a fifo, a
     socket, a broken symlink: what a local `test -f` would not match either)
     reads as `none`, because the picker can only open a project from a file.
+
+    `project` rides along so the picker never has to decide what a project is:
+    it is `project.is_project_path` — the same function /api/project/open refuses
+    a path by — measured on the path it just described. A directory is not one
+    (a folder may well be called `x.clc`), and `none` is not one (nothing is a
+    project before it exists), so both are false by construction rather than by
+    the caller remembering to pass false.
     """
-    return {"path": path, "type": kind if kind in ("dir", "file") else "none", "error": None}
+    return {
+        "path": path,
+        "type": kind if kind in ("dir", "file") else "none",
+        "project": kind == "file" and is_project_path(path),
+        "error": None,
+    }
 
 
 def fs_stat(raw: str) -> dict[str, Any]:

@@ -442,7 +442,7 @@ export async function loadDir(path, remember = true, refetched = false) {
         const fresh = e.path === fsCreatedPath;
         row = fsRow(label, fresh ? "dir just-created" : "dir", () => loadDir(e.path));
         if (fresh) created = row;
-      } else if (e.name.endsWith(".clc") && fsMode === "open") {
+      } else if (e.project && fsMode === "open") {
         row = fsRow(label, "file clc", () => {
           closeFsBrowser();
           openProject(e.path);
@@ -613,7 +613,12 @@ async function resolvePathInput() {
     if (data.type === "dir") {
       loadDir(data.path);
     } else if (data.type === "file") {
-      if (data.path.endsWith(".clc") && (fsMode === "open" || fsMode === "new")) {
+      // `project` is the host's own verdict on this path — the field it answers in
+      // this very payload (agent/browsing.py stat_payload, ui/host/fs.js fsStat) —
+      // so the row that opens and the open that accepts are one decision, not two
+      // spellings of the suffix that could drift (this used to test `.clc` here,
+      // case-sensitively, while project.ts tested it case-INsensitively).
+      if (data.project && (fsMode === "open" || fsMode === "new")) {
         closeFsBrowser();
         openProject(data.path);
       } else {

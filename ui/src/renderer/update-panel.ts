@@ -32,6 +32,8 @@
 // "error" is the only state whose line is a FAILURE the user has to act on, so it is
 // the only one that takes the alert colour (.about-update-note.error).
 
+import { phoneShell } from "./env";
+
 export const UPDATE_BUTTON_ID = "about-update-btn";
 export const UPDATE_NOTE_ID = "about-update-note";
 
@@ -49,16 +51,16 @@ export let updateFile = ""; // a verified download that is waiting for its Insta
 // The two bridges. `clutchUpdate` is the common one: the Electron preload and the
 // Android host's window both expose it, so check and download are the same call on
 // both. `clutchShell` is the phone's own escape hatch — an APK is installed by the
-// phone, not by node — and its presence is also how this file tells which platform
-// it is painting for.
+// phone, not by node — and its presence is also how the page tells which platform
+// it is painting for, which is why the object itself (not just this test) is env.ts's
+// `phoneShell`: one shell, one name, and IS_ANDROID is that same answer.
 export function updateBridge() {
   const bridge = window.clutchUpdate;
   return bridge && typeof bridge.check === "function" ? bridge : null;
 }
 
 export function updateShell() {
-  const shell = window.clutchShell;
-  return shell && typeof shell.installApk === "function" ? shell : null;
+  return phoneShell;
 }
 
 // The number this check is compared against is the one the pane is showing:

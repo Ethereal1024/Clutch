@@ -7,25 +7,29 @@
             "dir": true,
             "link": null,
             "name": "sub",
-            "path": "<ROOT>/sub"
+            "path": "<ROOT>/sub",
+            "project": false
           },
           {
             "dir": false,
             "link": null,
             "name": "alpha.txt",
-            "path": "<ROOT>/alpha.txt"
+            "path": "<ROOT>/alpha.txt",
+            "project": false
           },
           {
             "dir": false,
             "link": null,
             "name": "demo.clc",
-            "path": "<ROOT>/demo.clc"
+            "path": "<ROOT>/demo.clc",
+            "project": true
           },
           {
             "dir": false,
             "link": null,
             "name": "gamma.txt",
-            "path": "<ROOT>/gamma.txt"
+            "path": "<ROOT>/gamma.txt",
+            "project": false
           }
         ],
         "error": null,
