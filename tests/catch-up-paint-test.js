@@ -26,7 +26,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, runnableSnippet, stateStub, installLoopNotes } = require("./harness.js");
+const { check, summary, runnableSnippet, stateStub, installLoopNotes, installPaneLoading } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -94,6 +94,7 @@ Object.defineProperty(stream, "scrollTop", {
 
 global.eventsEl = eventsEl;
 global.stream = stream;
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub();
 global.state.apiBase = "http://host/api";  // setStatus's run-button guard
 global.pageSink = null;

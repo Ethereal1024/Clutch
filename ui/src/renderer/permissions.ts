@@ -11,7 +11,7 @@
 import { apiFetch } from "./app";
 import { els } from "./els";
 import { $ } from "./dom";
-import { closeModal } from "./settings";
+import { closeModal, openModal } from "./settings";
 import { state } from "./state";
 import { setStatus } from "./stream-view";
 import { extractCommand, otherArgs } from "./tool-render";
@@ -70,7 +70,7 @@ export function openPerm(ev) {
   } else {
     argsEl.textContent = txt;
   }
-  permModal.classList.remove("hidden", "closing");
+  openModal(permModal);
   setStatus("waiting");
   if (trustArmed()) startTrustCountdown(); // armed: the prompt answers itself in 10s
 }

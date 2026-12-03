@@ -353,7 +353,7 @@ export function openLlmProfileEditor(name = null) {
   reasoningEffortInput.value = (p && p.reasoning_effort) || "";
   setApiProtocol(p && p.api_protocol);
   clearLlmProfileError();
-  llmProfileModal.classList.remove("hidden", "closing");
+  openModal(llmProfileModal);
   profileNameInput.focus();
 }
 export function closeLlmProfileEditor() {
@@ -414,7 +414,7 @@ $("#llm-profile-del").addEventListener("click", async () => {
 });
 
 export async function openSettings() {
-  modal.classList.remove("hidden", "closing");
+  openModal(modal);
   // url/key/model fields live in the profile editor; nothing to prefill here
   renderLlmProfiles(localStorage.getItem("clutch_llm_active") || "");
   paintAbout(); // no read, no wait: the pane's three facts are already on this page
@@ -692,16 +692,51 @@ export function dismissOnOverlayPress(overlayEl, onClose) {
 // mid-slide, a longer one paints a frame of a modal that is already gone.
 export const MODAL_CLOSE_MS = 200;
 
+/* A modal has three states, and they live HERE because this is where the middle one
+   is paid for: `open`, `closing` (MODAL_CLOSE_MS of slide), `closed`. The classes are
+   what the sheet draws; the record is `_modalPhase`, written by the two functions
+   below and read by modalOpen.
+
+   It used to be neither: the phase WAS the class list, so "is this modal open" was
+   answered by `hidden` and `closing` together, and every reader had to know that a
+   modal which is closing still has no `hidden` on it yet. That is how the file
+   picker stayed "open" for the 200 ms of its own dismissal — long enough for the
+   reconnect that came through to re-list a directory behind a picker the user had
+   just closed (backend-lifecycle.ts refreshBrowsedMachine). The 200 ms is the
+   animation's business; no reader outside this block should be able to see it. */
+
+// Which phase this overlay is in. Never painted: derived from markup is "closed",
+// because every modal in this page starts hidden, and a modal only ever becomes
+// open through openModal below.
+export function modalPhase(overlayEl) {
+  return (overlayEl && overlayEl._modalPhase) || "closed";
+}
+
+export function modalOpen(overlayEl) {
+  return modalPhase(overlayEl) === "open";
+}
+
+// Every opener says this instead of `classList.remove("hidden", "closing")`: the
+// record and the paint move together, and a modal reopened during its own close
+// takes itself back from the timer below (phase !== "closing", so it does nothing).
+export function openModal(overlayEl) {
+  if (!overlayEl) return;
+  overlayEl._modalPhase = "open";
+  overlayEl.classList.remove("hidden", "closing");
+}
+
 // animated close: fade the overlay, then land display:none when done
 export function closeModal(overlayEl, onDone = null) {
-  if (!overlayEl || overlayEl.classList.contains("hidden") || overlayEl.classList.contains("closing")) return;
+  if (!overlayEl || !modalOpen(overlayEl)) return; // closed, or already on its way
   const finish = () => {
     // reopened before the animation finished: this stale timer must not hide it
-    if (!overlayEl.classList.contains("closing")) return;
+    if (overlayEl._modalPhase !== "closing") return;
+    overlayEl._modalPhase = "closed";
     overlayEl.classList.remove("closing");
     overlayEl.classList.add("hidden");
     if (onDone) onDone();
   };
+  overlayEl._modalPhase = "closing";
   overlayEl.classList.add("closing");
   if (reducedMotion()) finish();
   else setTimeout(finish, MODAL_CLOSE_MS);
@@ -767,7 +802,7 @@ export function askConfirm({ title, text, ok = "OK", cancel = "Cancel" }) {
   $("#confirm-text").textContent = text;
   $("#confirm-ok").textContent = ok;
   $("#confirm-cancel").textContent = cancel;
-  confirmModal.classList.remove("hidden", "closing");
+  openModal(confirmModal);
   $("#confirm-ok").focus();
   return new Promise((resolve) => {
     confirmResolve = resolve;
@@ -784,7 +819,7 @@ $("#confirm-ok").addEventListener("click", () => closeConfirm(true));
 $("#confirm-cancel").addEventListener("click", () => closeConfirm(false));
 dismissOnOverlayPress(confirmModal, () => closeConfirm(false));
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || confirmModal.classList.contains("hidden")) return;
+  if (e.key !== "Escape" || !modalOpen(confirmModal)) return;
   closeConfirm(false);
 });
 

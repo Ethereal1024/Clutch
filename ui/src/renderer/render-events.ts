@@ -13,6 +13,7 @@ import { els } from "./els";
 import { switchBackendActiveSlot, switchBackendResolved } from "./backend-lifecycle";
 import { connectionLost } from "./conn-lost";
 import { NOTE_PROSE, loopNoteKind } from "./loop-notes";
+import { paneLoading } from "./pane";
 import { openPerm } from "./permissions";
 import { currentProject, pageSink } from "./project";
 import { TASK_BASE_H, notice } from "./settings";
@@ -45,7 +46,7 @@ export function appendCompletion(status, summary) {
     (pageSink || eventsEl).appendChild(note);
   }
   // live runs re-pin to the completion divider; never yank a user who scrolled up
-  if (!stream.classList.contains("loading")) {
+  if (!paneLoading()) {
     // never yank mid-glide: the user's jump animation owns the scroll until it lands
     if (gliding) return;
     if (state.followTail) stream.scrollTop = stream.scrollHeight;

@@ -12,7 +12,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource, stateStub, runnableSnippet, installRecordLedger } = require("./harness.js");
+const { check, summary, slicer, uiSource, stateStub, runnableSnippet, installRecordLedger, installPaneLoading } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const src = uiSource(); // the renderer, every module in page load order
@@ -23,6 +23,7 @@ let cancelledRaf = [];
 let appended = [];
 // the shared state leaf (ui/src/renderer/state.ts), at its declared
 // defaults: what used to be module-level globals is a field of this object
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub();
 global.cancelAnimationFrame = (id) => { cancelledRaf.push(id); };
 global.autoScroll = () => {};

@@ -18,7 +18,7 @@
 // way a group can come back into view).
 
 import { $ } from "./dom";
-import { NARROW_Q, setShellPanel, shellPanel, showShellPanel } from "./workspace-panel";
+import { shellPanelOnScreen, showShellPanel } from "./workspace-panel";
 import { pluginTabShown } from "./components-panel";
 
 // the partition is the reader's, so it is remembered by group and not by tab: two
@@ -266,9 +266,7 @@ document.addEventListener("clutch:panel-shown", () => {
 // group — and a second press, with both already on screen, puts the group away,
 // the way every other item in that menu toggles.
 export function revealPlugins() {
-  const onScreen = NARROW_Q.matches
-    ? shellPanel.classList.contains("drawer-open")
-    : !shellPanel.classList.contains("panel-hidden");
+  const onScreen = shellPanelOnScreen();
   if (!onScreen) {
     // showing the panel announces itself (`clutch:panel-shown`), so a group that
     // was already open is read on the way back without a line of its own here

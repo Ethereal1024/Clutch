@@ -31,7 +31,7 @@ const fs = require("fs");
 const path = require("path");
 const {
   check, summary, slicer, uiSource, uiModules, runnableSnippet, stateStub, installRecordLedger,
-  installCountdown, installLoopNotes,
+  installCountdown, installLoopNotes, installPaneLoading,
 } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
@@ -117,6 +117,7 @@ global.SUPERVISOR_BASE = "http://127.0.0.1:8890";
 // the window's own mutable state, at the defaults state.ts declares: every field
 // the sliced functions read or write is on ONE object now (state leaves)
 global.state = stateStub();
+installPaneLoading(); // the pane's load record: a transcript until a case says otherwise
 global.busy = false;
 global.SSE_RUN_LOST = RUN_LOST; // the renderer's own wording, declared above
 global.localStorage = {
@@ -368,7 +369,7 @@ clearStream();
 setStatus("running");
 switchBackend("http://127.0.0.1:31007");
 check(global.state.sseRunAtRisk === true, "a run was in flight when the session moved");
-global.stream.classList.contains = (c) => c === "loading"; // the /api/project/open card
+pane = { view: "load", tabId: "", label: "", where: "", progress: null }; // the /api/project/open card
 statusFrame("idle");
 check(global.state.sseRunLostPending === true,
   "the idle that reveals the loss is heard even with the load card up");
@@ -377,7 +378,7 @@ addEvent({ type: "replayed", count: 0 });
 const rebuilt = completion();
 check(rebuilt && /nothing is running now/.test(rebuilt.note),
   "the closing block answers it, exactly as it does on a live pane");
-global.stream.classList.contains = () => false;
+pane = { view: "tab", tabId: "" }; // the card is down: a transcript is on screen
 
 check(notices.length === 0, "and not one toast was raised anywhere in this journey");
 

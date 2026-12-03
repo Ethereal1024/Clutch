@@ -102,11 +102,23 @@ let collapseCalls = 0;
 let toggleCalls = 0;
 let scrollCalls = 0;
 const streamNode = makeNode("div");
-streamNode.classList.add("loading"); // the page starts on the project-open path
+// What the pane is doing: a LOAD (the project-open path, the page's first state) or a
+// transcript. This is pane.ts's own answer, and the runner asks it through the module
+// boundary the file really uses (auto-fold.ts runInFlight / foldsLandClosed), instead of
+// through the class the pane paints on #stream — `streamNode` keeps that class so the
+// assertions below still read like the page, but the boolean is what decides.
+let paneIsLoading = true;
+const setLoading = (on) => {
+  paneIsLoading = on;
+  if (on) streamNode.classList.add("loading");
+  else streamNode.classList.remove("loading");
+};
+setLoading(true);
 
 const ctx = {
   console,
   pageSink: null,
+  paneLoading: () => paneIsLoading, // pane.ts: which view the pane is carrying
   paging: false, // the pager's flag (js/project.js loadOlder); false: nobody is paging
   busy: false, // the view's own "a run is in flight" (js/stream-view.js setStatus)
   catchUp: false, // a reconnect replaying the log over the pane (js/stream-view.js)
@@ -127,6 +139,9 @@ const ctx = {
     fold.classList.remove("open");
     fold.classList.add("hidden");
   },
+  // is this fold open? (stream-text.ts foldOpen): the stub's folds carry their state
+  // in the class list, exactly as this runner has always driven them
+  foldOpen: (fold) => !fold.classList.contains("hidden"),
   toggleFold: (fold) => {
     toggleCalls++;
     const wasHidden = fold.classList.contains("hidden");
@@ -159,10 +174,9 @@ const foldOf = (p) => p.children.find((c) => c.matches(".turn-fold"));
 // the rows inside a fold: wrapper → fold → .fold-inner (the clip) → .fold-body (the
 // element the close slides) → the rows
 const bodyOf = (w) => w.children[1].children[0].children[0];
-const setLoading = (on) => (on ? streamNode.classList.add("loading") : streamNode.classList.remove("loading"));
 
 // ---- 1) a live, finished turn ----
-streamNode.classList.remove("loading");
+setLoading(false);
 const user = row("event user", "fix the failing test");
 const tool = row("event tool_group", "read_file …");
 const think = row("event thinking", "the test reads the fixture …");
@@ -213,7 +227,7 @@ const ra = row("event text", "old answer");
 const rd = row("completion", "completed");
 p = pane([ru, rt, ra, rd]);
 ctx.eventsEl = p;
-streamNode.classList.add("loading");
+setLoading(true);
 collapseCalls = 0;
 ctx.autoFoldTurn();
 const rfold = foldOf(p).children[1];
@@ -326,7 +340,7 @@ check(p.children.length === 3 && foldOf(p) === undefined,
 // loadOlder), so an animation still in flight would carry the rows out from under
 // that measurement. ----
 ctx.paging = true;
-streamNode.classList.remove("loading"); // a project that is not replaying: only the pager is at work
+setLoading(false); // a project that is not replaying: only the pager is at work
 collapseCalls = 0;
 const pt = row("event user", "an older task");
 const pm = row("event tool_group", "bash …");
@@ -404,9 +418,9 @@ const ansG = row("event text", "old answer");
 const divG = row("completion", "completed");
 p = pane([noticeG, oldMid, ansG, divG]);
 ctx.eventsEl = p;
-streamNode.classList.add("loading"); // a reopened project folds this region on replay
+setLoading(true); // a reopened project folds this region on replay
 ctx.autoFoldTurn();
-streamNode.classList.remove("loading");
+setLoading(false);
 check(foldOf(p) !== undefined && divG.dataset.turnFolded === "1",
       "the window's first region folds on open, and the region is marked on its divider");
 
@@ -521,7 +535,7 @@ check(p.children.length === shape9.length && p.children.every((c, i) => c === sh
 // 9c) a replay of the same records lands on the same shape, closed
 const rp = pane([]);
 ctx.eventsEl = rp;
-streamNode.classList.add("loading");
+setLoading(true);
 const rT = row("event user", "fix the failing test");
 const rW = row("event tool_group", "read_file …");
 const rE = row("completion", "error");
@@ -534,7 +548,7 @@ const rA = row("event text", "Fixed: the fixture path was wrong.");
 const rD = row("completion", "completed");
 for (const el of [rU, rWb, rA, rD]) rp.appendChild(el);
 ctx.autoFoldTurn();
-streamNode.classList.remove("loading");
+setLoading(false);
 const rf9 = foldOf(rp);
 check(rp.children.length === 4 && rp.children[0] === rT && rp.children[1] === rf9 &&
       rp.children[2] === rA && rp.children[3] === rD &&
@@ -1204,7 +1218,7 @@ ctx.busy = false;
 // the block the live rows made, for the rest of the run. The end of a replay is
 // therefore a fold moment of its own (foldSettledPane), announced as
 // `clutch:pane-settled`.
-streamNode.classList.remove("loading");
+setLoading(false);
 ctx.busy = false;
 ctx.catchUp = false;
 ctx.pageSink = null;

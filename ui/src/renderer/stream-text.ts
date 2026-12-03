@@ -9,6 +9,7 @@
 // loads the page over file://, where Chromium refuses module scripts.
 
 import { highlightCode, typesetMath } from "./markdown";
+import { paneLoading } from "./pane";
 import { pageSink } from "./project";
 import { renderMarkdown } from "./render-events";
 import { state } from "./state";
@@ -59,7 +60,7 @@ export function paintTextBlock(el, text, settled = false) {
   bodyEl.innerHTML = renderMarkdown(text);
   el._mathDone = false; // fresh content: the flush owes a math pass
   highlightCode(el, true);
-  if (settled && !stream.classList.contains("loading")) {
+  if (settled && !paneLoading()) {
     typesetMath(el);
     el._mathDone = true;
   }
@@ -72,7 +73,7 @@ export function flushTextRender() {
   if (state.textRenderRaf) {
     cancelAnimationFrame(state.textRenderRaf);
     renderTextBlock(true);
-  } else if (state.lastTextEl && !state.lastTextEl._mathDone && !stream.classList.contains("loading")) {
+  } else if (state.lastTextEl && !state.lastTextEl._mathDone && !paneLoading()) {
     // content is current (a render landed within the throttle window) but the
     // math pass was deferred while streaming: run it exactly once here — the
     // _mathDone flag keeps bursty non-text events (tool_call_delta chunks)
@@ -120,7 +121,7 @@ export function renderThinkingBlock(force = false) {
   if (!full) return;
   full._content = state.thinkingContent; // the block's own copy; survives step_start resets
   const fold = state.thinkingEl.querySelector(".fold");
-  if (fold && !fold.classList.contains("hidden")) {
+  if (fold && foldOpen(fold)) {
     // open: the text a reader is watching grows by what was not drawn yet
     const drawn = full._drawn;
     if (typeof drawn === "number" && drawn > 0 && drawn <= state.thinkingContent.length) {
@@ -264,7 +265,7 @@ export function animateFold(el, from, to, onDone) {
     cancelFoldAnim(el);
     onDone();
     // the fold's height settled (or was cancelled): re-pin the tail if latched
-    if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+    if (state.followTail && !paneLoading()) autoScroll();
   };
   if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     el.style.height = to + "px";
@@ -303,12 +304,13 @@ export function collapseDiff(pre) {
 }
 
 // grid-rows accordion: animate 0fr<->1fr so large text never reflows per frame
-export function wrapFold(contentEl) {
+export function wrapFold(contentEl, open = false) {
   const inner = document.createElement("div");
   inner.className = "fold-inner";
   inner.appendChild(contentEl);
   const fold = document.createElement("div");
-  fold.className = "fold hidden";
+  fold._open = open; // the record (foldOpen), painted by the same line as its class
+  fold.className = open ? "fold open" : "fold hidden";
   fold.appendChild(inner);
   return fold;
 }
@@ -320,7 +322,7 @@ export function reducedMotion() {
 // keep the view pinned to the tail each frame while a fold/diff expands
 export function followTailDuring(anim) {
   let raf = requestAnimationFrame(function tick() {
-    if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+    if (state.followTail && !paneLoading()) autoScroll();
     raf = requestAnimationFrame(tick);
   });
   const stop = () => cancelAnimationFrame(raf);
@@ -336,7 +338,7 @@ export function foldFraction(fold) {
   // only a move this function started carries the two fractions; the diff body's
   // own height animation shares the same slot on its own element
   if (!fold._foldAnim || typeof fold._foldFrom !== "number") {
-    return fold.classList.contains("hidden") ? 0 : 1;
+    return foldOpen(fold) ? 1 : 0;
   }
   return fold._foldFrom + (fold._foldTo - fold._foldFrom) * foldProgress(fold);
 }
@@ -350,9 +352,14 @@ export function foldBodyY(fold) {
 
 // Where the fold is GOING. Mid-flight that is not what its class list says — the
 // list holds neither `hidden` nor `open` while a fold moves — so a second click
-// there used to re-run the move the reader had just asked to reverse.
+// there used to re-run the move the reader had just asked to reverse. `_open` is
+// that destination, and it is the ONLY record: every fold is born in `wrapFold` or
+// `createTurnFold`, both of which write it there, and every mover (foldAnim,
+// landFold, auto-fold's closeBlock/openBlock) writes it before the class. A fold
+// with no `_open` is therefore a fold nobody made here, and it reads closed rather
+// than guessing an intent out of a class list this function no longer consults.
 export function foldOpen(fold) {
-  return fold._foldAnim ? !!fold._foldTarget : !fold.classList.contains("hidden");
+  return fold._open === true;
 }
 
 // The one mover behind both directions. The destination is a CLASS and it is
@@ -399,7 +406,8 @@ export function foldAnim(fold, open, onDone = null) {
   // scroll back; the lag is read HERE, with the box at its start height and the
   // destination class not on yet, which is the geometry the move begins from.
   const lag = open || !foldHead(fold) ? 0 : headLag(fold);
-  fold.classList.toggle("open", open); // the class carries the end state
+  fold._open = open; // the record carries the end state
+  fold.classList.toggle("open", open); // ...and the class is how the sheet paints it
   if (reducedMotion()) {
     fold.style.height = "";
     fold.style.gridTemplateRows = "";
@@ -500,6 +508,7 @@ export function landFold(el) {
   el._foldFrom = el._foldTo = 0;
   el._scrollLag = 0;
   if (el.classList.contains("fold")) {
+    el._open = open;
     el.classList.toggle("open", open);
     el.classList.toggle("hidden", !open);
   }

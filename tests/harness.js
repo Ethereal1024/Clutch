@@ -255,9 +255,29 @@ function installLoopNotes(ctx) {
   vm.runInThisContext(snippet, { filename: "ui/src/renderer/loop-notes.ts" });
 }
 
+// The pane's load record (pane.ts): "is #stream carrying a load rather than a
+// transcript?" is the pane's own answer, and the streaming layer now ASKS for it
+// (`paneLoading`) instead of reading the `loading` class back off the element. A
+// runner that drives a slice of that layer has no pane machine, so this installs
+// the REAL predicate over the record it derives from: `pane` is the page's
+// current PaneState, and the scenario sets it the way the pane would —
+// `pane = { view: "load", ... }` while a tab opens, `pane = { view: "tab" }` once
+// a transcript is on screen. The default is a transcript, because nothing under
+// test is a load unless the runner says so.
+function installPaneLoading(ctx) {
+  const vm = require("vm");
+  const { fnBody } = slicer(fs.readFileSync(sourcePath("pane"), "utf8"));
+  const snippet = runnableSnippet('var pane = { view: "tab", tabId: "" };\n' + fnBody("paneLoading"));
+  if (ctx) {
+    vm.runInContext(snippet, ctx);
+    return ctx;
+  }
+  vm.runInThisContext(snippet, { filename: "ui/src/renderer/pane.ts (paneLoading)" });
+}
+
 module.exports = {
   check, summary, slicer, uiSource, uiModules,
   rendererScript, loadRendererModule, stripModuleSyntax, runnableSnippet, stateStub,
-  installRecordLedger, installCountdown, installLoopNotes,
+  installRecordLedger, installCountdown, installLoopNotes, installPaneLoading,
   get failures() { return failures; },
 };

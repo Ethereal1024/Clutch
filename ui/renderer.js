@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 52b0b9664552f029984e8aab45e1f0f9a1a4d5bfe3f40b5e10147bc8d1c50b7d
+// sources sha256: 6aad11f2a65d1c75454d80c19e29be309bfeec9fa45dd94f2c8f984e5f53a6c2
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -352,6 +352,203 @@
     // the block currently collecting consecutive tool_calls (for merging)
     toolGroupEl: null
   };
+
+  // src/renderer/pane.ts
+  var HOP_SHARE = 0.4;
+  var REPLAY_PHASES = {
+    parse: [0, 0.5],
+    render: [0.5, 0.9],
+    typeset: [0.9, 1]
+  };
+  function paneWelcome() {
+    return { view: "welcome" };
+  }
+  function paneTab(tabId) {
+    return { view: "tab", tabId: tabId || "" };
+  }
+  function paneLoad(tabId, label, where = "") {
+    return { view: "load", tabId: tabId || "", label: label || "", where: where || "", progress: { pct: null, note: "" } };
+  }
+  function paneBlocked(tabId, text, machine = null) {
+    return {
+      view: "blocked",
+      tabId: tabId || null,
+      text: text || "",
+      machine: machine || null,
+      shown: true
+    };
+  }
+  var pane = paneWelcome();
+  var listeners2 = [];
+  function currentPane() {
+    return pane;
+  }
+  function paneShowsTab(tabId) {
+    return pane.view === "tab" && !!tabId && pane.tabId === tabId;
+  }
+  function paneBlockedTabId() {
+    return pane.view === "blocked" ? pane.tabId : null;
+  }
+  function paneLoadPct() {
+    return pane.view === "load" && pane.progress ? pane.progress.pct : null;
+  }
+  function paneLoading() {
+    return pane.view === "load";
+  }
+  function onPaneChange(fn) {
+    listeners2.push(fn);
+  }
+  function setPane(next) {
+    const was = pane;
+    pane = next;
+    render();
+    for (const fn of listeners2) fn(pane);
+    if (was.view === "load" && next.view !== "load") {
+      const events = byId("events");
+      if (events) events.dispatchEvent(new CustomEvent("clutch:pane-settled"));
+    }
+  }
+  function byId(id) {
+    return document.getElementById(id);
+  }
+  function render() {
+    const state2 = pane;
+    const stream2 = byId("stream");
+    if (stream2) {
+      stream2.dataset.pane = state2.view;
+      stream2.dataset.tabId = state2.view === "tab" || state2.view === "load" ? state2.tabId : "";
+      stream2.classList.toggle("loading", state2.view === "load");
+    }
+    const visible = state2.view === "blocked" && !state2.shown ? "" : state2.view;
+    for (const el of Array.from(document.querySelectorAll("[data-view]"))) {
+      el.classList.toggle("hidden", el.getAttribute("data-view") !== visible);
+    }
+    if (state2.view === "load") renderLoad(state2);
+    else stopBar();
+    if (state2.view === "blocked") renderBlocked(state2);
+    if (state2.view !== "tab") {
+      const jump = byId("jump-bottom");
+      if (jump) jump.classList.add("hidden");
+    }
+  }
+  function renderLoad(state2) {
+    const title = byId("tab-load-title");
+    if (title) title.textContent = state2.label;
+    const where = byId("tab-load-where");
+    if (where) where.textContent = state2.where;
+    const barEl = byId("open-progress");
+    if (!barEl) return;
+    const progress = state2.progress;
+    barEl.classList.toggle("hidden", !progress);
+    if (!progress) {
+      stopBar();
+      return;
+    }
+    const note = byId("open-progress-note");
+    if (note) note.textContent = progress.note || "";
+    const fill = barEl.querySelector(".open-progress-fill");
+    const label = barEl.querySelector(".open-progress-label");
+    if (!fill) return;
+    if (progress.pct === null) {
+      stopBar();
+      fill.classList.add("indeterminate");
+      fill.style.width = "";
+      if (label) label.textContent = "";
+      return;
+    }
+    const whole = Math.round(Math.max(0, Math.min(100, progress.pct)));
+    fill.classList.remove("indeterminate");
+    const fresh = !bar || bar.tabId !== state2.tabId;
+    bar = { fill, label, tabId: state2.tabId };
+    if (fresh) {
+      barShown = 0;
+      barPainted = -1;
+    }
+    barTarget = whole;
+    paintBar();
+    if (!barStop && barShown !== barTarget) {
+      barAt = 0;
+      barStop = nextFrame(barFrame);
+    }
+  }
+  var CHASE_TAU_MS = 130;
+  var CHASE_MIN_PCT = 0.35;
+  function chasePct(shown, target, dtMs) {
+    const to = Math.max(0, Math.min(100, Number(target) || 0));
+    const from = Math.max(0, Math.min(100, Number(shown) || 0));
+    if (!(to > from)) return to;
+    const k = 1 - Math.exp(-Math.max(0, Number(dtMs) || 0) / CHASE_TAU_MS);
+    return Math.min(to, Math.max(from + (to - from) * k, from + CHASE_MIN_PCT));
+  }
+  var bar = null;
+  var barTarget = 0;
+  var barShown = 0;
+  var barPainted = -1;
+  var barStop = null;
+  var barAt = 0;
+  function nextFrame(cb) {
+    if (typeof requestAnimationFrame === "function") {
+      const id2 = requestAnimationFrame(cb);
+      return () => cancelAnimationFrame(id2);
+    }
+    const id = setTimeout(() => cb(Date.now()), 16);
+    return () => clearTimeout(id);
+  }
+  function paintBar() {
+    if (!bar) return;
+    const whole = Math.round(barShown);
+    if (whole === barPainted) return;
+    barPainted = whole;
+    bar.fill.style.width = whole + "%";
+    if (bar.label) bar.label.textContent = whole + "%";
+  }
+  function barFrame(now) {
+    barStop = null;
+    if (!bar || pane.view !== "load") {
+      bar = null;
+      return;
+    }
+    const dt = barAt ? Math.max(1, now - barAt) : 16;
+    barAt = now;
+    barShown = chasePct(barShown, barTarget, dt);
+    paintBar();
+    if (barShown < barTarget) barStop = nextFrame(barFrame);
+  }
+  function stopBar() {
+    if (barStop) barStop();
+    barStop = null;
+    bar = null;
+    barTarget = 0;
+    barShown = 0;
+    barPainted = -1;
+    barAt = 0;
+  }
+  function renderBlocked(state2) {
+    const text = byId("tab-blocked-text");
+    if (text) text.textContent = state2.text;
+  }
+  function setProgress(progress) {
+    if (pane.view !== "load") return;
+    setPane({ ...pane, progress });
+  }
+  function reportHopStage(stagePct, note) {
+    setProgress({
+      pct: stagePct === null ? null : stagePct * HOP_SHARE,
+      note: note || ""
+    });
+  }
+  function paneHopSettled(up) {
+    if (pane.view !== "load") return;
+    setProgress(up ? { pct: paneLoadPct(), note: "Opening project\u2026" } : null);
+  }
+  function paneReplayProgress(phase, frac) {
+    if (pane.view !== "load") return;
+    const [from, to] = REPLAY_PHASES[phase];
+    const f = Math.max(0, Math.min(1, Number(frac) || 0));
+    const start = paneLoadPct() ?? 0;
+    const end = start + (100 - start) * (from + (to - from) * f);
+    setProgress({ pct: end, note: pane.progress ? pane.progress.note : "" });
+  }
 
   // src/renderer/loop-notes.ts
   var NOTE_PROSE = {
@@ -728,200 +925,6 @@
       }
     } catch (e) {
     }
-  }
-
-  // src/renderer/pane.ts
-  var HOP_SHARE = 0.4;
-  var REPLAY_PHASES = {
-    parse: [0, 0.5],
-    render: [0.5, 0.9],
-    typeset: [0.9, 1]
-  };
-  function paneWelcome() {
-    return { view: "welcome" };
-  }
-  function paneTab(tabId) {
-    return { view: "tab", tabId: tabId || "" };
-  }
-  function paneLoad(tabId, label, where = "") {
-    return { view: "load", tabId: tabId || "", label: label || "", where: where || "", progress: { pct: null, note: "" } };
-  }
-  function paneBlocked(tabId, text, machine = null) {
-    return {
-      view: "blocked",
-      tabId: tabId || null,
-      text: text || "",
-      machine: machine || null,
-      shown: true
-    };
-  }
-  var pane = paneWelcome();
-  var listeners2 = [];
-  function currentPane() {
-    return pane;
-  }
-  function paneShowsTab(tabId) {
-    return pane.view === "tab" && !!tabId && pane.tabId === tabId;
-  }
-  function paneBlockedTabId() {
-    return pane.view === "blocked" ? pane.tabId : null;
-  }
-  function paneLoadPct() {
-    return pane.view === "load" && pane.progress ? pane.progress.pct : null;
-  }
-  function onPaneChange(fn) {
-    listeners2.push(fn);
-  }
-  function setPane(next) {
-    const was = pane;
-    pane = next;
-    render();
-    for (const fn of listeners2) fn(pane);
-    if (was.view === "load" && next.view !== "load") {
-      const events = byId("events");
-      if (events) events.dispatchEvent(new CustomEvent("clutch:pane-settled"));
-    }
-  }
-  function byId(id) {
-    return document.getElementById(id);
-  }
-  function render() {
-    const state2 = pane;
-    const stream2 = byId("stream");
-    if (stream2) {
-      stream2.dataset.pane = state2.view;
-      stream2.dataset.tabId = state2.view === "tab" || state2.view === "load" ? state2.tabId : "";
-      stream2.classList.toggle("loading", state2.view === "load");
-    }
-    const visible = state2.view === "blocked" && !state2.shown ? "" : state2.view;
-    for (const el of Array.from(document.querySelectorAll("[data-view]"))) {
-      el.classList.toggle("hidden", el.getAttribute("data-view") !== visible);
-    }
-    if (state2.view === "load") renderLoad(state2);
-    else stopBar();
-    if (state2.view === "blocked") renderBlocked(state2);
-    if (state2.view !== "tab") {
-      const jump = byId("jump-bottom");
-      if (jump) jump.classList.add("hidden");
-    }
-  }
-  function renderLoad(state2) {
-    const title = byId("tab-load-title");
-    if (title) title.textContent = state2.label;
-    const where = byId("tab-load-where");
-    if (where) where.textContent = state2.where;
-    const barEl = byId("open-progress");
-    if (!barEl) return;
-    const progress = state2.progress;
-    barEl.classList.toggle("hidden", !progress);
-    if (!progress) {
-      stopBar();
-      return;
-    }
-    const note = byId("open-progress-note");
-    if (note) note.textContent = progress.note || "";
-    const fill = barEl.querySelector(".open-progress-fill");
-    const label = barEl.querySelector(".open-progress-label");
-    if (!fill) return;
-    if (progress.pct === null) {
-      stopBar();
-      fill.classList.add("indeterminate");
-      fill.style.width = "";
-      if (label) label.textContent = "";
-      return;
-    }
-    const whole = Math.round(Math.max(0, Math.min(100, progress.pct)));
-    fill.classList.remove("indeterminate");
-    const fresh = !bar || bar.tabId !== state2.tabId;
-    bar = { fill, label, tabId: state2.tabId };
-    if (fresh) {
-      barShown = 0;
-      barPainted = -1;
-    }
-    barTarget = whole;
-    paintBar();
-    if (!barStop && barShown !== barTarget) {
-      barAt = 0;
-      barStop = nextFrame(barFrame);
-    }
-  }
-  var CHASE_TAU_MS = 130;
-  var CHASE_MIN_PCT = 0.35;
-  function chasePct(shown, target, dtMs) {
-    const to = Math.max(0, Math.min(100, Number(target) || 0));
-    const from = Math.max(0, Math.min(100, Number(shown) || 0));
-    if (!(to > from)) return to;
-    const k = 1 - Math.exp(-Math.max(0, Number(dtMs) || 0) / CHASE_TAU_MS);
-    return Math.min(to, Math.max(from + (to - from) * k, from + CHASE_MIN_PCT));
-  }
-  var bar = null;
-  var barTarget = 0;
-  var barShown = 0;
-  var barPainted = -1;
-  var barStop = null;
-  var barAt = 0;
-  function nextFrame(cb) {
-    if (typeof requestAnimationFrame === "function") {
-      const id2 = requestAnimationFrame(cb);
-      return () => cancelAnimationFrame(id2);
-    }
-    const id = setTimeout(() => cb(Date.now()), 16);
-    return () => clearTimeout(id);
-  }
-  function paintBar() {
-    if (!bar) return;
-    const whole = Math.round(barShown);
-    if (whole === barPainted) return;
-    barPainted = whole;
-    bar.fill.style.width = whole + "%";
-    if (bar.label) bar.label.textContent = whole + "%";
-  }
-  function barFrame(now) {
-    barStop = null;
-    if (!bar || pane.view !== "load") {
-      bar = null;
-      return;
-    }
-    const dt = barAt ? Math.max(1, now - barAt) : 16;
-    barAt = now;
-    barShown = chasePct(barShown, barTarget, dt);
-    paintBar();
-    if (barShown < barTarget) barStop = nextFrame(barFrame);
-  }
-  function stopBar() {
-    if (barStop) barStop();
-    barStop = null;
-    bar = null;
-    barTarget = 0;
-    barShown = 0;
-    barPainted = -1;
-    barAt = 0;
-  }
-  function renderBlocked(state2) {
-    const text = byId("tab-blocked-text");
-    if (text) text.textContent = state2.text;
-  }
-  function setProgress(progress) {
-    if (pane.view !== "load") return;
-    setPane({ ...pane, progress });
-  }
-  function reportHopStage(stagePct, note) {
-    setProgress({
-      pct: stagePct === null ? null : stagePct * HOP_SHARE,
-      note: note || ""
-    });
-  }
-  function paneHopSettled(up) {
-    if (pane.view !== "load") return;
-    setProgress(up ? { pct: paneLoadPct(), note: "Opening project\u2026" } : null);
-  }
-  function paneReplayProgress(phase, frac) {
-    if (pane.view !== "load") return;
-    const [from, to] = REPLAY_PHASES[phase];
-    const f = Math.max(0, Math.min(1, Number(frac) || 0));
-    const start = paneLoadPct() ?? 0;
-    const end = start + (100 - start) * (from + (to - from) * f);
-    setProgress({ pct: end, note: pane.progress ? pane.progress.note : "" });
   }
 
   // src/renderer/slots.ts
@@ -1441,6 +1444,9 @@
 
   // src/renderer/fs-browser.ts
   var fsModal = $("#fs-modal");
+  function fsIsOpen() {
+    return modalOpen(fsModal);
+  }
   var fsMode = "open";
   var fsPath = "";
   var fsParent = null;
@@ -1583,7 +1589,7 @@
     $("#fs-up").disabled = true;
     $("#fs-mkdir-btn").disabled = true;
     $("#fs-path-input").disabled = false;
-    fsModal.classList.remove("hidden", "closing");
+    openModal(fsModal);
     const settled = busy ? Promise.resolve(null) : reconciledBackendUrl(activeSlotId()).catch((e) => {
       notice("could not reach the backend: " + (e && e.message ? e.message : e));
       return null;
@@ -1902,7 +1908,7 @@
     showHidden = !showHidden;
     localStorage.setItem("clutch_show_hidden", showHidden ? "1" : "0");
     updateHiddenToggles();
-    if (!fsModal.classList.contains("hidden")) loadDir(fsPath);
+    if (fsIsOpen()) loadDir(fsPath);
     refreshTree();
   }
   $("#fs-hidden-toggle").addEventListener("change", toggleHidden);
@@ -1911,7 +1917,13 @@
   var shellBackdrop = $("#shell-backdrop");
   var shellPanel = $("#right");
   var NARROW_Q = window.matchMedia("(max-width: 640px)");
+  var shellPanelDrawerOpen = false;
+  var shellPanelCollapsed = false;
+  function shellPanelOnScreen() {
+    return NARROW_Q.matches ? shellPanelDrawerOpen : !shellPanelCollapsed;
+  }
   function paintShellPanel(open) {
+    shellPanelDrawerOpen = open;
     shellPanel.classList.toggle("drawer-open", open);
     shellBackdrop.classList.toggle("open", open);
     if (open) document.dispatchEvent(new CustomEvent("clutch:panel-shown"));
@@ -1921,13 +1933,18 @@
       setShellPanel(true);
       return;
     }
+    shellPanelCollapsed = false;
     shellPanel.classList.remove("panel-hidden");
     document.dispatchEvent(new CustomEvent("clutch:panel-shown"));
+  }
+  function hideShellPanel() {
+    shellPanelCollapsed = true;
+    shellPanel.classList.add("panel-hidden");
   }
   var panelHistoryEntry = false;
   var consumingEntry = false;
   function setShellPanel(open) {
-    const was = shellPanel.classList.contains("drawer-open");
+    const was = shellPanelDrawerOpen;
     paintShellPanel(open);
     if (open === was) return;
     if (open) {
@@ -1959,13 +1976,10 @@
     panelHistoryEntry = false;
     paintShellPanel(false);
   });
-  $("#shell-ws-btn").addEventListener(
-    "click",
-    () => setShellPanel(!shellPanel.classList.contains("drawer-open"))
-  );
+  $("#shell-ws-btn").addEventListener("click", () => setShellPanel(!shellPanelDrawerOpen));
   $("#shell-close-btn").addEventListener("click", () => {
     if (NARROW_Q.matches) closeShellPanel();
-    else shellPanel.classList.add("panel-hidden");
+    else hideShellPanel();
   });
   shellBackdrop.addEventListener("click", closeShellPanel);
   function layoutShell() {
@@ -2525,7 +2539,7 @@
     } else {
       argsEl.textContent = txt;
     }
-    permModal.classList.remove("hidden", "closing");
+    openModal(permModal);
     setStatus("waiting");
     if (trustArmed()) startTrustCountdown();
   }
@@ -2798,7 +2812,7 @@
       note.textContent = summary;
       (pageSink || eventsEl).appendChild(note);
     }
-    if (!stream.classList.contains("loading")) {
+    if (!paneLoading()) {
       if (gliding) return;
       if (state.followTail) stream.scrollTop = stream.scrollHeight;
       else setJumpVisible(true);
@@ -3130,7 +3144,7 @@
     bodyEl.innerHTML = renderMarkdown(text);
     el._mathDone = false;
     highlightCode(el, true);
-    if (settled && !stream.classList.contains("loading")) {
+    if (settled && !paneLoading()) {
       typesetMath(el);
       el._mathDone = true;
     }
@@ -3143,7 +3157,7 @@
     if (state.textRenderRaf) {
       cancelAnimationFrame(state.textRenderRaf);
       renderTextBlock(true);
-    } else if (state.lastTextEl && !state.lastTextEl._mathDone && !stream.classList.contains("loading")) {
+    } else if (state.lastTextEl && !state.lastTextEl._mathDone && !paneLoading()) {
       typesetMath(state.lastTextEl);
       state.lastTextEl._mathDone = true;
     }
@@ -3165,7 +3179,7 @@
     if (!full) return;
     full._content = state.thinkingContent;
     const fold = state.thinkingEl.querySelector(".fold");
-    if (fold && !fold.classList.contains("hidden")) {
+    if (fold && foldOpen(fold)) {
       const drawn = full._drawn;
       if (typeof drawn === "number" && drawn > 0 && drawn <= state.thinkingContent.length) {
         const add = state.thinkingContent.slice(drawn);
@@ -3259,7 +3273,7 @@
     const settle = () => {
       cancelFoldAnim(el);
       onDone();
-      if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+      if (state.followTail && !paneLoading()) autoScroll();
     };
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       el.style.height = to + "px";
@@ -3290,12 +3304,13 @@
       resetFold(pre);
     });
   }
-  function wrapFold(contentEl) {
+  function wrapFold(contentEl, open = false) {
     const inner = document.createElement("div");
     inner.className = "fold-inner";
     inner.appendChild(contentEl);
     const fold = document.createElement("div");
-    fold.className = "fold hidden";
+    fold._open = open;
+    fold.className = open ? "fold open" : "fold hidden";
     fold.appendChild(inner);
     return fold;
   }
@@ -3304,7 +3319,7 @@
   }
   function followTailDuring(anim) {
     let raf = requestAnimationFrame(function tick2() {
-      if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+      if (state.followTail && !paneLoading()) autoScroll();
       raf = requestAnimationFrame(tick2);
     });
     const stop2 = () => cancelAnimationFrame(raf);
@@ -3313,7 +3328,7 @@
   }
   function foldFraction(fold) {
     if (!fold._foldAnim || typeof fold._foldFrom !== "number") {
-      return fold.classList.contains("hidden") ? 0 : 1;
+      return foldOpen(fold) ? 1 : 0;
     }
     return fold._foldFrom + (fold._foldTo - fold._foldFrom) * foldProgress(fold);
   }
@@ -3322,7 +3337,7 @@
     return fold._bodyFrom + (fold._bodyTo - fold._bodyFrom) * foldProgress(fold);
   }
   function foldOpen(fold) {
-    return fold._foldAnim ? !!fold._foldTarget : !fold.classList.contains("hidden");
+    return fold._open === true;
   }
   function foldAnim(fold, open, onDone = null) {
     const from = foldFraction(fold);
@@ -3337,6 +3352,7 @@
     fold.style.height = at(from);
     const body = foldBody(fold);
     const lag = open || !foldHead(fold) ? 0 : headLag(fold);
+    fold._open = open;
     fold.classList.toggle("open", open);
     if (reducedMotion()) {
       fold.style.height = "";
@@ -3408,6 +3424,7 @@
     el._foldFrom = el._foldTo = 0;
     el._scrollLag = 0;
     if (el.classList.contains("fold")) {
+      el._open = open;
       el.classList.toggle("open", open);
       el.classList.toggle("hidden", !open);
     }
@@ -3513,7 +3530,7 @@
     autoScroll();
   }
   function autoScroll(force = false) {
-    if (stream.classList.contains("loading")) return;
+    if (paneLoading()) return;
     if (typeof foldHoldsScroll === "function" && foldHoldsScroll() && !force) return;
     if (catchUp && !force) return;
     if (force) {
@@ -3539,7 +3556,7 @@
     }
   }
   function glideToBottom() {
-    if (stream.classList.contains("loading")) return;
+    if (paneLoading()) return;
     cancelAnimationFrame(glideRaf);
     const target = stream.scrollHeight;
     if (stream.scrollTop >= target - 1) {
@@ -3563,7 +3580,7 @@
         gliding = false;
         state.followTail = true;
         setJumpVisible(false);
-        if (!stream.classList.contains("loading")) {
+        if (!paneLoading()) {
           stream.scrollTop = stream.scrollHeight;
         }
         return;
@@ -3574,7 +3591,7 @@
   }
   if (typeof ResizeObserver !== "undefined") {
     new ResizeObserver(() => {
-      if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+      if (state.followTail && !paneLoading()) autoScroll();
     }).observe(eventsEl);
   }
   jumpBottom.addEventListener("click", () => {
@@ -4220,7 +4237,7 @@
     });
   }
   async function loadOlder() {
-    if (paging || stream.classList.contains("loading") || !state.oldestOffset || olderRemaining <= 0) return;
+    if (paging || paneLoading() || !state.oldestOffset || olderRemaining <= 0) return;
     paging = true;
     setOlderBusy("fetch");
     try {
@@ -4912,6 +4929,7 @@
     head.appendChild(label);
     head.appendChild(spin);
     const fold = document.createElement("div");
+    fold._open = true;
     fold.className = "fold open";
     const inner = document.createElement("div");
     inner.className = "fold-inner";
@@ -5050,7 +5068,7 @@
     }
   }
   function runInFlight() {
-    return !!busy && !catchUp && !paging && !pageSink && !stream.classList.contains("loading");
+    return !!busy && !catchUp && !paging && !pageSink && !paneLoading();
   }
   function runProcessRow(el) {
     if (!el.matches(".event")) return false;
@@ -5116,12 +5134,14 @@
   }
   function closeBlock(wrap) {
     if (!wrap._fold) return;
+    wrap._fold._open = false;
     wrap._fold.classList.remove("open");
     wrap._fold.classList.add("hidden");
     if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
   }
   function openBlock(wrap) {
     if (!wrap._fold) return;
+    wrap._fold._open = true;
     wrap._fold.classList.remove("hidden");
     wrap._fold.classList.add("open");
     if (wrap._head) wrap._head.setAttribute("aria-expanded", "true");
@@ -5131,7 +5151,7 @@
     if (wrap.dataset.turnLive === "1") return;
     wrap.dataset.turnLive = "1";
     wrap.setAttribute("aria-busy", "true");
-    if (!wrap._fold || !wrap._fold.classList.contains("open")) return;
+    if (!wrap._fold || !foldOpen(wrap._fold)) return;
     wrap._head.setAttribute("aria-expanded", "true");
   }
   function setTurnOpen(root, wrap) {
@@ -5155,7 +5175,7 @@
       wrap.setAttribute("aria-busy", "false");
       if (wrap._touched) continue;
       const fold = wrap._fold;
-      if (!fold || fold.classList.contains("hidden")) continue;
+      if (!fold || !foldOpen(fold)) continue;
       if (foldsLandClosed()) {
         fold.classList.remove("open");
         fold.classList.add("hidden");
@@ -5193,7 +5213,7 @@
   }
   var settling = false;
   function foldsLandClosed() {
-    return settling || stream.classList.contains("loading") || paging;
+    return settling || paneLoading() || paging;
   }
   if (eventsEl) eventsEl.addEventListener("clutch:page-prepended", () => foldClosedRegions(eventsEl));
   if (eventsEl) eventsEl.addEventListener("clutch:turn-interrupted", () => {
@@ -5882,7 +5902,7 @@
     reasoningEffortInput.value = p && p.reasoning_effort || "";
     setApiProtocol(p && p.api_protocol);
     clearLlmProfileError();
-    llmProfileModal.classList.remove("hidden", "closing");
+    openModal(llmProfileModal);
     profileNameInput.focus();
   }
   function closeLlmProfileEditor() {
@@ -5936,7 +5956,7 @@
     renderLlmProfiles("");
   });
   async function openSettings() {
-    modal.classList.remove("hidden", "closing");
+    openModal(modal);
     renderLlmProfiles(localStorage.getItem("clutch_llm_active") || "");
     paintAbout();
     showSettingsTab("llm");
@@ -6092,14 +6112,27 @@
     });
   }
   var MODAL_CLOSE_MS = 200;
+  function modalPhase(overlayEl) {
+    return overlayEl && overlayEl._modalPhase || "closed";
+  }
+  function modalOpen(overlayEl) {
+    return modalPhase(overlayEl) === "open";
+  }
+  function openModal(overlayEl) {
+    if (!overlayEl) return;
+    overlayEl._modalPhase = "open";
+    overlayEl.classList.remove("hidden", "closing");
+  }
   function closeModal(overlayEl, onDone = null) {
-    if (!overlayEl || overlayEl.classList.contains("hidden") || overlayEl.classList.contains("closing")) return;
+    if (!overlayEl || !modalOpen(overlayEl)) return;
     const finish = () => {
-      if (!overlayEl.classList.contains("closing")) return;
+      if (overlayEl._modalPhase !== "closing") return;
+      overlayEl._modalPhase = "closed";
       overlayEl.classList.remove("closing");
       overlayEl.classList.add("hidden");
       if (onDone) onDone();
     };
+    overlayEl._modalPhase = "closing";
     overlayEl.classList.add("closing");
     if (reducedMotion()) finish();
     else setTimeout(finish, MODAL_CLOSE_MS);
@@ -6139,7 +6172,7 @@
     $("#confirm-text").textContent = text;
     $("#confirm-ok").textContent = ok;
     $("#confirm-cancel").textContent = cancel;
-    confirmModal.classList.remove("hidden", "closing");
+    openModal(confirmModal);
     $("#confirm-ok").focus();
     return new Promise((resolve) => {
       confirmResolve = resolve;
@@ -6156,7 +6189,7 @@
   $("#confirm-cancel").addEventListener("click", () => closeConfirm(false));
   dismissOnOverlayPress(confirmModal, () => closeConfirm(false));
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || confirmModal.classList.contains("hidden")) return;
+    if (e.key !== "Escape" || !modalOpen(confirmModal)) return;
     closeConfirm(false);
   });
 
@@ -6273,7 +6306,7 @@
       passLabel.textContent = label;
       passInput.value = "";
       state.passResolve = resolve;
-      passModal.classList.remove("hidden", "closing");
+      openModal(passModal);
       passInput.focus();
     });
   }
@@ -6290,26 +6323,34 @@
     fsListing = on;
     syncConnConnect();
   }
+  var connBarVerdict = false;
+  function showBarVerdict(on) {
+    connBarVerdict = on;
+    $("#conn-actions").classList.toggle("hidden", !on);
+  }
+  var pickerFolded = false;
   function syncConnConnect() {
-    const folded = $("#fs-body").classList.contains("collapsed");
-    const busy2 = connBusy || fsListing || !$("#conn-actions").classList.contains("hidden");
+    const folded = pickerFolded;
+    const busy2 = connBusy || fsListing || connBarVerdict;
     $("#conn-connect").classList.toggle("hidden", !folded || busy2);
     updateConnConnect();
   }
   function hidePickerBody() {
     state.fsListToken++;
     setFsListing(false);
+    pickerFolded = true;
     $("#fs-body").classList.add("collapsed");
     syncConnConnect();
   }
   function showPickerBody() {
+    pickerFolded = false;
     $("#fs-body").classList.remove("collapsed");
     resetConnChrome();
   }
   function resetConnChrome() {
     $("#conn-progress").classList.add("hidden");
     $("#conn-new-progress").classList.add("hidden");
-    $("#conn-actions").classList.add("hidden");
+    showBarVerdict(false);
     syncConnConnect();
   }
   var activeConnStatus = null;
@@ -6387,12 +6428,6 @@
     fill.classList.add("indeterminate");
     fill.style.width = "";
   }
-  function doorOf(statusEl) {
-    if (!statusEl) return "bar";
-    if (statusEl.id === "conn-new-status") return "popup";
-    if (statusEl.id === "conn-lost-why") return "lost";
-    return "bar";
-  }
   function setFsConnecting(host, statusEl, door) {
     activeConnStatus = statusEl;
     activeDoor = door;
@@ -6407,7 +6442,7 @@
     }
     statusEl.textContent = "Connecting to " + host + "\u2026";
     if (door === "bar") {
-      $("#conn-actions").classList.add("hidden");
+      showBarVerdict(false);
       hidePickerBody();
     }
     connBarWaiting(door === "popup" ? $("#conn-new-progress") : $("#conn-progress"));
@@ -6429,7 +6464,7 @@
     }
     $("#conn-progress").classList.add("hidden");
     $("#conn-new-progress").classList.add("hidden");
-    $("#conn-actions").classList.remove("hidden");
+    showBarVerdict(true);
     hidePickerBody();
   }
   async function hopLandedFor(host, user, port, budgetMs = 5e3) {
@@ -6499,7 +6534,7 @@
       return "";
     }
   }
-  async function handleSshConnect(host, user, port, statusEl, opts = {}) {
+  async function handleSshConnect(host, user, port, statusEl, door, opts = {}) {
     connLostExitClear();
     const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
     if (!window.clutchTunnel) {
@@ -6514,7 +6549,6 @@
       statusEl.textContent = "host and user are required";
       return;
     }
-    const door = doorOf(statusEl);
     if (door === "bar") lastConn = { host, user, port, statusEl, dial };
     setConnBusy(true);
     setFsConnecting(host, statusEl, door);
@@ -6605,13 +6639,13 @@
     }
     await refreshHopMirror();
   }
-  async function connSwitch(host, user, port, statusEl) {
+  async function connSwitch(host, user, port, statusEl, door) {
     if (!host || !user || !window.clutchTunnel || connBusy) {
-      return await handleSshConnect(host, user, port, statusEl);
+      return await handleSshConnect(host, user, port, statusEl, door);
     }
     const leaving = Boolean(localStorage.getItem("clutch_ssh_connected"));
     if (leaving && typeof window.clutchTunnel.switchTo === "function") {
-      const ok2 = await handleSshConnect(host, user, port, statusEl, {
+      const ok2 = await handleSshConnect(host, user, port, statusEl, door, {
         dial: (cfg) => window.clutchTunnel.switchTo(cfg)
       });
       await refreshHopMirror();
@@ -6621,11 +6655,11 @@
       localStorage.removeItem("clutch_ssh_connected");
       await dropTunnel();
     }
-    const ok = await handleSshConnect(host, user, port, statusEl);
+    const ok = await handleSshConnect(host, user, port, statusEl, door);
     if (!ok && leaving) {
       await dropTunnel();
       dropStaleBackend();
-      if (doorOf(statusEl) === "popup") {
+      if (door === "popup") {
         refreshPicker();
       } else {
         const verdict = statusEl.textContent;
@@ -6654,7 +6688,7 @@
     if (v.startsWith("ssh:") && !v.includes("__connected__")) {
       const t = sshTargetOf(v);
       if (!t) return;
-      await connSwitch(t.host, t.user, t.port, connStatus);
+      await connSwitch(t.host, t.user, t.port, connStatus, "bar");
     }
   }
   connSelect.addEventListener("change", () => {
@@ -6669,7 +6703,7 @@
     connNewUser.value = localStorage.getItem("clutch_ssh_user") || "";
     connNewPort.value = localStorage.getItem("clutch_ssh_port") || "22";
     connNewStatus.textContent = "";
-    connNewModal.classList.remove("hidden", "closing");
+    openModal(connNewModal);
     connNewHost.focus();
   }
   function closeConnNew() {
@@ -6681,7 +6715,7 @@
     const host = connNewHost.value.trim();
     const user = connNewUser.value.trim();
     const port = connNewPort.value.trim() || "22";
-    const ok = await connSwitch(host, user, port, connNewStatus);
+    const ok = await connSwitch(host, user, port, connNewStatus, "popup");
     if (ok) closeConnNew();
   });
   dismissOnOverlayPress(connNewModal, closeConnNew);
@@ -6690,7 +6724,7 @@
   });
   $("#conn-retry").addEventListener("click", () => {
     if (lastConn)
-      handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, {
+      handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, "bar", {
         dial: lastConn.dial
       });
   });
@@ -6831,7 +6865,7 @@
       if (info && info.lost === false) return;
       if (typeof unwatchAll === "function") unwatchAll();
       if (!localStorage.getItem("clutch_ssh_connected")) return;
-      const pickerOpen = !fsModal.classList.contains("hidden");
+      const pickerOpen = fsIsOpen();
       const why = info && info.reason && info.reason.detail ? " \u2014 " + info.reason.detail : "";
       connectionLost("lost the remote connection" + why);
       if (pickerOpen) refreshPicker();
@@ -6851,7 +6885,7 @@
       }
       if (url) {
         switchBackend(url);
-        if (!fsModal.classList.contains("hidden")) {
+        if (fsIsOpen()) {
           void refreshBrowsedMachine(slotId).then(() => {
             renderConnSelector();
             loadDir(fsPath, false);
@@ -6920,7 +6954,7 @@
     });
     connLostWhyEl.textContent = "";
     connLostPaint("Reconnecting\u2026");
-    connLostModal.classList.remove("hidden", "closing");
+    openModal(connLostModal);
     connLostModal.focus();
     connLostAttempt();
   }
@@ -7081,7 +7115,7 @@
     return window.clutchTunnel.status().then((s) => Boolean(s && s.active), () => false);
   }
   async function connLostRedial(intent) {
-    const ok = await handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl);
+    const ok = await handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl, "lost");
     if (!ok) return false;
     return connLostAwaitAnswer();
   }
@@ -8964,9 +8998,8 @@
   }
   function plugPaneVisible() {
     const group = $("#dock-plugins");
-    const side = $("#right");
-    if (!group || !side) return false;
-    return !group.classList.contains("dock-collapsed") && !side.classList.contains("panel-hidden");
+    if (!group) return false;
+    return !group.classList.contains("dock-collapsed") && shellPanelOnScreen();
   }
   function plugSessionArrived() {
     if (!plugPaneVisible()) return;
@@ -9157,7 +9190,7 @@
     for (const g of groups) if (g.open && g.opened) g.opened();
   });
   function revealPlugins() {
-    const onScreen = NARROW_Q.matches ? shellPanel.classList.contains("drawer-open") : !shellPanel.classList.contains("panel-hidden");
+    const onScreen = shellPanelOnScreen();
     if (!onScreen) {
       showShellPanel();
       if (!dockIsOpen("plugins")) dockOpen("plugins", true);
@@ -9605,9 +9638,9 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
     id: "toggle-right",
     // desktop: collapse/show the aside; phone: the aside IS the drawer
     run: () => {
-      if (NARROW_Q.matches) setShellPanel(!shellPanel.classList.contains("drawer-open"));
-      else if (shellPanel.classList.contains("panel-hidden")) showShellPanel();
-      else shellPanel.classList.add("panel-hidden");
+      if (NARROW_Q.matches) setShellPanel(!shellPanelDrawerOpen);
+      else if (shellPanelOnScreen()) hideShellPanel();
+      else showShellPanel();
     }
   });
   register({ id: "toggle-plugins", run: () => revealPlugins() });

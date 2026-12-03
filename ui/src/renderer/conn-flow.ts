@@ -22,7 +22,7 @@ import {
 import { $ } from "./dom";
 import { loadDir } from "./fs-browser";
 import { paneHopSettled, reportHopStage } from "./pane";
-import { closeModal, dismissOnOverlayPress } from "./settings";
+import { closeModal, dismissOnOverlayPress, openModal } from "./settings";
 import { refreshHopMirror } from "./slots";
 import { state } from "./state";
 
@@ -47,7 +47,7 @@ export function showPasswordPrompt(label) {
     passLabel.textContent = label;
     passInput.value = "";
     state.passResolve = resolve;
-    passModal.classList.remove("hidden", "closing");
+    openModal(passModal);
     passInput.focus();
   });
 }
@@ -85,6 +85,24 @@ export function setFsListing(on) {
   syncConnConnect(); // the door follows the wait, not only the fold
 }
 
+// The folded bar is carrying the last attempt's VERDICT — a sentence and the two
+// doors that answer it (Retry / Cancel). That is the picker's own state, decided by
+// this file, and it used to be read back off "#conn-actions has no hidden class":
+// the bar's Connect was then decided by a class this same file had just written.
+// Kept beside the wait instead, so the three facts that make the bar the picker (no
+// attempt in flight, no listing outstanding, no verdict standing) are all state.
+export let connBarVerdict = false;
+export function showBarVerdict(on) {
+  connBarVerdict = on;
+  $("#conn-actions").classList.toggle("hidden", !on);
+}
+
+// ...and the picker's own body, folded or browsing. Same shape, same reason: the
+// `.collapsed` class is what the sheet draws, and the two calls below are the only
+// ones that fold it — so the record is here, beside them, and syncConnConnect reads
+// it instead of the class its own file just wrote.
+export let pickerFolded = false;
+
 // The folded bar's Connect is the welcome state's own door (ui/index.html): with nothing
 // browsed, the conn bar IS the picker and the host this device was last on — the list's
 // first entry — is one press away. The fold alone is not that state — a connect folds the
@@ -99,8 +117,8 @@ export function setFsListing(on) {
 // "armed" cannot disagree: the armed half is conn-store.ts's (updateConnConnect, the
 // store owning the target and the in-flight flag), asked for from here.
 export function syncConnConnect() {
-  const folded = $("#fs-body").classList.contains("collapsed");
-  const busy = connBusy || fsListing || !$("#conn-actions").classList.contains("hidden");
+  const folded = pickerFolded;
+  const busy = connBusy || fsListing || connBarVerdict;
   $("#conn-connect").classList.toggle("hidden", !folded || busy);
   updateConnConnect(); // ...and the other half, from the same facts
 }
@@ -112,10 +130,12 @@ export function syncConnConnect() {
 export function hidePickerBody() {
   state.fsListToken++;
   setFsListing(false);
+  pickerFolded = true;
   $("#fs-body").classList.add("collapsed");
   syncConnConnect(); // the bar is the picker now — unless an attempt owns it
 }
 export function showPickerBody() {
+  pickerFolded = false;
   $("#fs-body").classList.remove("collapsed");
   resetConnChrome();
 }
@@ -124,7 +144,7 @@ export function showPickerBody() {
 export function resetConnChrome() {
   $("#conn-progress").classList.add("hidden");
   $("#conn-new-progress").classList.add("hidden");
-  $("#conn-actions").classList.add("hidden");
+  showBarVerdict(false);
   syncConnConnect(); // the attempt's chrome is over: the folded bar's door is back
 }
 
@@ -265,21 +285,15 @@ export function connBarWaiting(bar) {
 // popup then showed a bar whose Retry painted the next attempt into a closed popup,
 // with no Connect door back.
 //
-// The door's name is read once, where the attempt starts (handleSshConnect), and the
-// functions below are TOLD which door they are acting for instead of each reading it
-// back out of the DOM node they were handed.
-export function doorOf(statusEl) {
-  if (!statusEl) return "bar";
-  if (statusEl.id === "conn-new-status") return "popup";
-  // ...and the tab's own LOAD is not a door at all: connectTabMachine names it
-  // where it starts ("load"), because its surface is the pane's state rather than
-  // an element (pane.ts) — no element here can stand for it
-  // the disconnect dialog: a re-dial of the host this window was on (conn-lost.ts)
-  // reports here, and it is a door of its own for one more reason — the picker's Retry
-  // re-uses the last attempt made FROM THE BAR, and a reconnect is not that press
-  if (statusEl.id === "conn-lost-why") return "lost";
-  return "bar";
-}
+// WHICH door it is, is a fact of the call and not of the element the call happens to
+// write into: the door that starts an attempt NAMES itself at that moment — "bar" for
+// the picker's list and its Retry, "popup" for the new-connection popup, "lost" for
+// the disconnect dialog's reconnect (conn-lost.ts), "load" for a tab's own hop
+// (connectTabMachine below) — and the functions below act for the name they were
+// handed. It used to be read back out of the status element's id (`conn-new-status` →
+// popup, `conn-lost-why` → dialog), which made the element's identity stand in for
+// the caller's; the door the DOM could not spell at all is the tab's load, whose
+// surface is the pane's state (pane.ts) and no element here.
 
 export function setFsConnecting(host, statusEl, door) {
   activeConnStatus = statusEl;
@@ -308,7 +322,7 @@ export function setFsConnecting(host, statusEl, door) {
   }
   statusEl.textContent = "Connecting to " + host + "…";
   if (door === "bar") {
-    $("#conn-actions").classList.add("hidden"); // an attempt replaces the last verdict
+    showBarVerdict(false); // an attempt replaces the last verdict
     // and retires the listing in flight (hidePickerBody ends that wait): the fold is
     // what the bar's door reads
     hidePickerBody();
@@ -345,7 +359,7 @@ export function setFsConnectError(msg, statusEl, door) {
   }
   $("#conn-progress").classList.add("hidden");
   $("#conn-new-progress").classList.add("hidden");
-  $("#conn-actions").classList.remove("hidden"); // offer Retry / Cancel
+  showBarVerdict(true); // offer Retry / Cancel
   hidePickerBody(); // and the verdict owns the folded bar, Retry/Cancel included
 }
 
@@ -480,7 +494,7 @@ async function slotRefusal() {
 // the sentence the shell had produced (`/authentication/i` on res.error): a decision
 // that crossed the process boundary as prose, so rewording a verdict in the host
 // could silently stop the page from ever asking for a password again.
-export async function handleSshConnect(host, user, port, statusEl, opts: any = {}) {
+export async function handleSshConnect(host, user, port, statusEl, door, opts: any = {}) {
   // same door as connConnect, reached from the picker's New-connection popup, the
   // bar's Retry and the outage redial (conn-lost.ts): every one of them is an
   // attempt to BE on a host, so the exit's note is spent before it is made
@@ -504,8 +518,8 @@ export async function handleSshConnect(host, user, port, statusEl, opts: any = {
     statusEl.textContent = "host and user are required";
     return;
   }
-  // which door this attempt belongs to, read once: everything below acts for it
-  const door = doorOf(statusEl);
+  // which door this attempt belongs to, told by the caller that raised it: everything
+  // below acts for that name
   // the bar's Retry re-uses the last attempt made FROM THE BAR: a popup attempt is
   // the popup's own press (its Connect is that retry), so it does not claim it.
   // The DIAL travels with it: a Retry of a make-before-break move must be the same
@@ -711,12 +725,12 @@ async function dropTunnel() {
   await refreshHopMirror();
 }
 
-export async function connSwitch(host, user, port, statusEl) {
+export async function connSwitch(host, user, port, statusEl, door) {
   // a request with nothing to dial (or no engine to dial it with, or an attempt
   // already in flight) is not a move: the flow answers it in place, and the host
   // this window is on is left exactly where it is
   if (!host || !user || !window.clutchTunnel || connBusy) {
-    return await handleSshConnect(host, user, port, statusEl);
+    return await handleSshConnect(host, user, port, statusEl, door);
   }
   const leaving = Boolean(localStorage.getItem("clutch_ssh_connected"));
   // MAKE-BEFORE-BREAK (see above). The intent is deliberately NOT cleared here: it
@@ -724,7 +738,7 @@ export async function connSwitch(host, user, port, statusEl) {
   // handleSshConnect writes it again from the claim behind the new hop — so a move
   // that fails leaves the picker's ✓, its listing and the working session alone.
   if (leaving && typeof window.clutchTunnel.switchTo === "function") {
-    const ok = await handleSshConnect(host, user, port, statusEl, {
+    const ok = await handleSshConnect(host, user, port, statusEl, door, {
       dial: (cfg) => window.clutchTunnel.switchTo(cfg),
     });
     // WHICH hops are up is only known to the shell (`switchTo` stops the old one on
@@ -741,14 +755,14 @@ export async function connSwitch(host, user, port, statusEl) {
     localStorage.removeItem("clutch_ssh_connected");
     await dropTunnel();
   }
-  const ok = await handleSshConnect(host, user, port, statusEl);
+  const ok = await handleSshConnect(host, user, port, statusEl, door);
   if (!ok && leaving) {
     // the attempt may have left a partial dial (a hop the failure path could not
     // tear down): the move is over either way, so nothing of it may outlive the
     // verdict
     await dropTunnel();
     dropStaleBackend(); // API_BASE names a session whose forward died with the hop
-    if (doorOf(statusEl) === "popup") {
+    if (door === "popup") {
       // nothing of the popup's attempt is drawn on the picker: it folds, forgets
       // the old listing and shows the host it left as a choice again, while the
       // popup keeps the error that explains why the new host is not there
@@ -812,7 +826,7 @@ export async function connConnect(v) {
     // clean-up: see above)
     const t = sshTargetOf(v);
     if (!t) return;
-    await connSwitch(t.host, t.user, t.port, connStatus);
+    await connSwitch(t.host, t.user, t.port, connStatus, "bar");
   }
 }
 // The list's door: choosing a host connects to it, immediately — selection IS the
@@ -837,7 +851,7 @@ export function openConnNew() {
   connNewUser.value = localStorage.getItem("clutch_ssh_user") || "";
   connNewPort.value = localStorage.getItem("clutch_ssh_port") || "22";
   connNewStatus.textContent = "";
-  connNewModal.classList.remove("hidden", "closing");
+  openModal(connNewModal);
   connNewHost.focus();
 }
 export function closeConnNew() {
@@ -851,7 +865,7 @@ $("#conn-new-connect").addEventListener("click", async () => {
   const port = connNewPort.value.trim() || "22";
   // the popup names a host exactly like the list does: a move, not a second
   // connection beside the one this window is on (see connSwitch)
-  const ok = await connSwitch(host, user, port, connNewStatus);
+  const ok = await connSwitch(host, user, port, connNewStatus, "popup");
   if (ok) closeConnNew(); // stay in the picker
 });
 dismissOnOverlayPress(connNewModal, closeConnNew);
@@ -860,7 +874,8 @@ connNewHost.addEventListener("keydown", (e) => {
 });
 $("#conn-retry").addEventListener("click", () => {
   if (lastConn)
-    handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, {
+    // the Retry is the bar's own press: lastConn is only ever set by a BAR attempt
+    handleSshConnect(lastConn.host, lastConn.user, lastConn.port, lastConn.statusEl, "bar", {
       dial: lastConn.dial,
     });
 });

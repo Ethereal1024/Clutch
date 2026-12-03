@@ -28,7 +28,7 @@
 //      and neither is a status frame: both are host-made and never persisted,
 //      so neither is ever part of a replay there is something to mute.
 
-const { check, summary, slicer, uiModules, rendererScript, stateStub, installRecordLedger, installCountdown, installLoopNotes } = require("./harness.js");
+const { check, summary, slicer, uiModules, rendererScript, stateStub, installRecordLedger, installCountdown, installLoopNotes, installPaneLoading } = require("./harness.js");
 
 const mods = uiModules();
 const src = mods.map((m) => m.code).join("\n");
@@ -80,6 +80,7 @@ const el = (sel) => {
 global.$ = (sel) => el(sel);
 global.els = { trust: fakeEl("button"), task: fakeEl("textarea") };
 global.state = stateStub(); // the shared state leaf (permissions.ts reads state.apiBase)
+installPaneLoading(); // the pane's load record: no load card is up in this scenario
 global.document = { createElement: (tag) => fakeEl(tag), addEventListener: () => {} };
 // ...and the trust block also subscribes on `window` (the platform's resume
 // hooks). On the page window IS the global object; here it is a stub, because
@@ -97,7 +98,11 @@ const statuses = [];
 global.setStatus = (s) => statuses.push(s);
 global.extractCommand = () => null;
 global.renderMarkdown = (s) => s; // the user_message row this runner walks through
-global.closeModal = (m) => m.classList.add("hidden"); // every close ends up here
+// the permission dialog's two seams (settings.ts): every open comes through
+// openModal and every close through closeModal, so both are answered here
+global.openModal = (m) => m.classList.remove("hidden", "closing");
+global.closeModal = (m) => m.classList.add("hidden");
+global.modalOpen = (m) => !(m && m.classList.contains("hidden"));
 const posts = [];
 global.apiFetch = async (url, opts) => {
   posts.push({ url, body: opts && opts.body });

@@ -11,6 +11,7 @@
 
 import { els, eventsEl, stream } from "./els";
 import { $ } from "./dom";
+import { paneLoading } from "./pane";
 import { currentProject } from "./project";
 import { state } from "./state";
 import { foldHoldsScroll, reducedMotion } from "./stream-text";
@@ -64,7 +65,7 @@ export function endCatchUp() {
 }
 
 export function autoScroll(force = false) {
-  if (stream.classList.contains("loading")) return;
+  if (paneLoading()) return;
   // A region fold that is handing the pane's scroll back (stream-text.ts,
   // giveBack) already has the pane where it wants it: re-pinning the tail under it
   // would carry the head it is holding at the top edge off with the shrinking box.
@@ -101,7 +102,7 @@ export function autoScroll(force = false) {
 // scrollTo glides to the tail captured at call time; a rAF poll detects the
 // landing and re-pins to absorb growth that arrived mid-glide.
 export function glideToBottom() {
-  if (stream.classList.contains("loading")) return;
+  if (paneLoading()) return;
   cancelAnimationFrame(glideRaf);
   const target = stream.scrollHeight;
   if (stream.scrollTop >= target - 1) {
@@ -127,7 +128,7 @@ export function glideToBottom() {
       // landed (or clamped to a new bottom): re-latch
       state.followTail = true;
       setJumpVisible(false);
-      if (!stream.classList.contains("loading")) {
+      if (!paneLoading()) {
         stream.scrollTop = stream.scrollHeight; // absorb growth that arrived mid-glide
       }
       return;
@@ -141,7 +142,7 @@ export function glideToBottom() {
 // CONTENT's height (never the viewport) and re-pin while latched.
 if (typeof ResizeObserver !== "undefined") {
   new ResizeObserver(() => {
-    if (state.followTail && !stream.classList.contains("loading")) autoScroll();
+    if (state.followTail && !paneLoading()) autoScroll();
   }).observe(eventsEl);
 }
 

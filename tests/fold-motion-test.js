@@ -19,7 +19,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { check, summary, slicer, runnableSnippet, stateStub } = require("./harness.js");
+const { check, summary, slicer, runnableSnippet, stateStub, installPaneLoading } = require("./harness.js");
 
 const src = fs.readFileSync(path.join(__dirname, "..", "ui", "src", "renderer", "stream-text.ts"), "utf8");
 const { region } = slicer(src);
@@ -37,7 +37,6 @@ let rafStarted = 0;
 let followTail = true;
 const rafSlots = new Map();
 let rafSeq = 0;
-const loading = false;
 // the pane (js/stream-view.js's #stream): its top edge in viewport coordinates and
 // its scroll offset, both of which the give-back writes and reads
 let paneTop = 0;
@@ -71,13 +70,17 @@ function makeAnim(frames, options) {
   return anim;
 }
 
-// a fold: a class set, a log of the order things happened in, and animate()
+// a fold: a class set, the open record, a log of the order things happened in, and
+// animate(). The record is written where wrapFold writes it — at birth, from the
+// state the fold is born in — because that record, not the class set, is what
+// foldOpen answers: a stub fold without one would be a fold from nowhere.
 function makeFold(classes) {
   const set = new Set(classes || []);
   const node = {
     style: {},
     log: [],
     _animations: [],
+    _open: set.has("open"),
     has: (c) => set.has(c),
     classList: {
       add: (...cs) => cs.forEach((c) => { set.add(c); node.log.push("+" + c); }),
@@ -114,7 +117,7 @@ const ctx = {
   window: { matchMedia: () => ({ matches: reduced }), addEventListener: () => {} },
   document: { createElement: (t) => ({ tagName: String(t).toUpperCase(), appendChild() {} }) },
   stream: {
-    classList: { contains: (c) => c === "loading" && loading },
+    classList: { contains: () => false },
     clientTop: 0,
     clientHeight: 600,
     scrollTop: 0,
@@ -130,6 +133,7 @@ const ctx = {
   cancelAnimationFrame: (id) => { rafSlots.delete(id); },
 };
 vm.createContext(ctx);
+installPaneLoading(ctx); // no load card here: the pane is showing a transcript
 vm.runInContext(runnableSnippet(region("const ARRIVE_EASE", "buildThinkingBlock")), ctx);
 
 // one frame of the tail-pinning loop (js/stream-text.js followTailDuring)
@@ -311,9 +315,14 @@ leaving._foldAnim.progress = 0.4;
 check(ctx.toggleFold(leaving) === true && keyframes(leaving._foldAnim) === "240px -> " + SIZED + "px",
       "an interrupted close carries the 60% that is still on screen back up to the full height");
 
-// and the settled fold answers the same question off its class list
-check(ctx.foldFraction(makeFold(["fold"])) === 1 && ctx.foldFraction(makeFold(["fold", "hidden"])) === 0,
-      "with nothing in flight the class list IS the fraction (open is 1fr, hidden is 0fr)");
+// and the settled fold answers off its own record — not off the class list the
+// sheet paints, which is neither `open` nor `hidden` while the fold is moving
+const classSaysOpen = makeFold(["fold", "open"]);
+classSaysOpen._open = false; // the classes are only what the sheet draws
+check(ctx.foldFraction(makeFold(["fold", "open"])) === 1
+      && ctx.foldFraction(makeFold(["fold", "hidden"])) === 0
+      && ctx.foldFraction(classSaysOpen) === 0,
+      "with nothing in flight the fold's own record IS the fraction (open is 1fr, hidden is 0fr)");
 
 // `_foldAnim` is the same slot the diff body's own height animation uses: an
 // animation that carries no fold fractions is not this move, and reading its
@@ -321,7 +330,7 @@ check(ctx.foldFraction(makeFold(["fold"])) === 1 && ctx.foldFraction(makeFold(["
 const borrowed = makeFold(["fold", "hidden"]);
 borrowed._foldAnim = makeAnim([], {});
 check(ctx.foldFraction(borrowed) === 0,
-      "an animation in that slot that is not a fold move leaves the class list as the answer");
+      "an animation in that slot that is not a fold move leaves the fold's own record as the answer");
 
 // ---- 4) the region fold's duration walks with the distance it covers ----
 // A turn of a hundred rows (js/auto-fold.js) closed at a flat --move reads as a

@@ -153,6 +153,13 @@ function page({ layout = null, split = null, narrow = false } = {}) {
     // ui/src/renderer/workspace-panel.ts: the shell the panel lives in
     NARROW_Q: { matches: narrow },
     shellPanel: dom.shell,
+    // ...and its one answer to "is the panel on screen right now?" — the drawer on
+    // a phone, the column on the desktop. The two entry points below are the ones
+    // the page has (`setShellPanel`, `showShellPanel`), and this reads back the
+    // state they are called with: the paint the reader sees IS that state here,
+    // because it is this stub that paints it.
+    shellPanelOnScreen: () =>
+      narrow ? dom.shell.classList.contains("drawer-open") : !dom.shell.classList.contains("panel-hidden"),
     setShellPanel: (open) => {
       dom.shell.classList.toggle("drawer-open", open);
       if (open) shownEvent();

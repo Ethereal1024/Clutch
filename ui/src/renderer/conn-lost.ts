@@ -52,7 +52,7 @@ import { dropStaleBackend, switchBackendActiveSlot, switchBackendResolved } from
 import { connBarWaiting, handleSshConnect } from "./conn-flow";
 import { connBusy, renderConnSelector } from "./conn-store";
 import { $ } from "./dom";
-import { closeModal } from "./settings";
+import { closeModal, openModal } from "./settings";
 import { setStatus } from "./stream-view";
 
 export const connLostModal = $("#conn-lost-modal");
@@ -181,7 +181,7 @@ export function connectionLost(reason) {
   }, () => {});
   connLostWhyEl.textContent = ""; // fresh outage: nothing carried over from the last
   connLostPaint("Reconnecting…");
-  connLostModal.classList.remove("hidden", "closing");
+  openModal(connLostModal);
   // the dialog is the whole UI now: give it the keys (its own Escape swallow is a
   // listener on the box, and this is what makes a keydown reach it). The button is
   // not on screen while an attempt runs, so the keys go to the dialog itself and
@@ -565,7 +565,7 @@ export function connLostTunnelUp() {
 // prompt only if the host demands one (the same path the picker's own connect
 // takes), and then the only verdict that counts — a session that answers.
 export async function connLostRedial(intent) {
-  const ok = await handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl);
+  const ok = await handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl, "lost");
   if (!ok) return false;
   return connLostAwaitAnswer();
 }

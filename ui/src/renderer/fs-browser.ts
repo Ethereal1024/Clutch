@@ -15,7 +15,7 @@ import { connStatus, renderConnSelector } from "./conn-store";
 import { $ } from "./dom";
 import { IS_ANDROID } from "./env";
 import { createProject, openProject } from "./project";
-import { closeModal, dismissOnOverlayPress, notice } from "./settings";
+import { closeModal, dismissOnOverlayPress, modalOpen, notice, openModal } from "./settings";
 import { activeSlotId } from "./slots";
 import { state } from "./state";
 import { busy } from "./stream-view";
@@ -23,6 +23,18 @@ import { showHidden } from "./workspace-panel";
 
 // ---- server file browser (unified open/new on the backend's filesystem) ----
 export const fsModal = $("#fs-modal");
+// Whether the picker is OPEN — the fact three other modules need and each used to
+// read off the dialog's class list. It is not a flag of this file's: opening and
+// closing a dialog is the modal machinery's business (settings.ts openModal /
+// closeModal, which own the three phases and the 200 ms slide between two of them),
+// and a second boolean here would be a second record of the same fact, drifting the
+// first time one of the two is written and the other is not. So the picker asks its
+// own dialog, which answers "closed" the instant the user closes it and not when the
+// animation ends — the 200 ms in which a just-dismissed picker used to be re-listed
+// (backend-lifecycle.ts refreshBrowsedMachine, workspace-panel.ts show-hidden).
+export function fsIsOpen() {
+  return modalOpen(fsModal);
+}
 export let fsMode = "open";
 export let fsPath = "";
 export let fsParent = null;
@@ -218,7 +230,7 @@ export function openFsBrowser(mode) {
   ($("#fs-up") as HTMLButtonElement).disabled = true;
   ($("#fs-mkdir-btn") as HTMLButtonElement).disabled = true;
   $("#fs-path-input").disabled = false;
-  fsModal.classList.remove("hidden", "closing");
+  openModal(fsModal); // ...which is also what makes fsIsOpen() true from here
   // Settle the stored URL against the tunnel's real state first, then list once —
   // except while a run is in flight. Opening another project is another TAB, and
   // a tab is its own session (project.ts's openProject / createProject claim one

@@ -23,7 +23,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
-const { check, summary, slicer, runnableSnippet, stateStub } = require("./harness.js");
+const { check, summary, slicer, runnableSnippet, stateStub, installPaneLoading } = require("./harness.js");
 
 const SRC = fs.readFileSync(path.join(__dirname, "..", "ui", "src", "renderer", "project.ts"), "utf8");
 const { region } = slicer(SRC);
@@ -135,6 +135,7 @@ const ctx = {
 };
 const noticeArgs = [];
 vm.createContext(ctx);
+installPaneLoading(ctx); // the pager's own gate (loadOlder): this pane holds a transcript
 // the slice: the pager's own state and its functions, ending at the end of loadOlder.
 // `let` bindings are not properties of the context's global, so the two things this
 // runner has to set up (the byte offset the pane has loaded) and to read back

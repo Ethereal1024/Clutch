@@ -199,10 +199,6 @@ async function main() {
     "renderConnSelector",
     "updateConnConnect",
     "setConnBusy",
-    // the door a status element names (below in the file, but a plain function
-    // declaration: connSwitch's failure path is exercised in section 3c, long
-    // before the bar's own section re-evals it with the rest of the chrome)
-    "doorOf",
   ]) {
     (0, eval)(fnBody(name));
   }
@@ -268,7 +264,7 @@ async function main() {
   (0, eval)(fnBody("connConnect"));
   // the move itself (connSwitch in js/conn-flow.js): the one door both host-naming
   // paths go through, so what it leaves behind on a failure is what this runner has
-  // to see. doorOf arrives with the bar's own section below.
+  // to see
   (0, eval)(fnBody("connSwitch"));
 
   // the REAL wiring from conn-flow.js: the list's change listener and the folded
@@ -394,7 +390,7 @@ async function main() {
     `the window is on new.example.com before the move (got ${JSON.stringify(connOnValue)})`);
   dialOk = false; // the new host is not reachable — the report's failed move
   const moveStatus = { id: "conn-new-status", textContent: "" };
-  const moved = await connSwitch("gone.example.com", "me", "22", moveStatus);
+  const moved = await connSwitch("gone.example.com", "me", "22", moveStatus, "popup");
   check(moved === false, `a move to a host that is not there reports the failure (got ${JSON.stringify(moved)})`);
   check(done.join(",") ===
     'disconnect,refreshHopMirror,dial:"gone.example.com" "me" "22",' +
@@ -431,7 +427,7 @@ async function main() {
     realRender();
   };
   dialOk = false;
-  const barMoved = await connSwitch("gone.example.com", "me", "22", connStatus);
+  const barMoved = await connSwitch("gone.example.com", "me", "22", connStatus, "bar");
   global.renderConnSelector = realRender;
   check(barMoved === false && !/refreshPicker/.test(done.join(",")),
     `a failed move from the list reports nothing to the popup's door (got ${done.join(",")})`);
@@ -621,10 +617,11 @@ async function main() {
   // the markup has them.
   global.state.fsListToken = 0;
   global.fsListing = false; // the wait for a listing (a `let` in conn-flow.js, so seeded here)
+  global.connBarVerdict = false; // ...and so is the bar's verdict (D3)
   global.fsMode = "open";
   for (const name of [
     "syncConnConnect",
-    "doorOf",
+    "showBarVerdict",
     "setFsListing",
     "hidePickerBody",
     "showPickerBody",
@@ -725,10 +722,20 @@ async function main() {
     "and the progress bar it animates is its own door's");
   const popupErrBody = fnBody("setFsConnectError");
   check(popupErrBody.includes('if (door === "popup") {') &&
-    popupErrBody.indexOf("return;") < popupErrBody.indexOf(`classList.remove("hidden")`),
-    "and a failure the popup owns returns before it reaches the bar's chrome");
-  check(doorOf({ id: "conn-new-status" }) === "popup" && doorOf(connStatus) === "bar",
-    "the two doors are named once, from the status element the attempt reports to");
+    popupErrBody.indexOf("return;") < popupErrBody.indexOf("showBarVerdict(true)"),
+    "and a failure the popup owns returns before it can raise the bar's verdict (Retry/Cancel)");
+  // Which surface an attempt belongs to is the CALLER's statement now: it used to be
+  // `doorOf`, a lookup that read a status element's id and mapped it back to the
+  // surface — so the DOM held the record of who was dialling, and the three entry
+  // points below answered by carrying an id. Each of them names its door as a
+  // literal where it dials, and everything downstream (setFsConnecting /
+  // setFsConnectError / the progress bar) forwards that same word.
+  check(APP.includes('await connSwitch(t.host, t.user, t.port, connStatus, "bar")'),
+    "a host picked from the list says the bar is where its attempt is shown");
+  check(APP.includes('await connSwitch(host, user, port, connNewStatus, "popup")'),
+    "the popup's own Connect says the popup");
+  check(APP.includes('setFsConnecting(host, null, "load")'),
+    "and opening the picker on a saved host says it is the load's own step, not the reader's attempt");
   check(fnBody("handleSshConnect").includes('if (door === "bar") lastConn = {'),
     "the bar's Retry keeps the last attempt made from the bar: a popup attempt does not steal that press");
   check(fnBody("handleSshConnect").includes("setConnBusy(false);\n    syncConnConnect();"),
@@ -770,9 +777,10 @@ async function main() {
     "the source says it too: the dialog's door returns before it reaches any of the picker's chrome");
   const lostErrBody = fnBody("setFsConnectError");
   check(lostErrBody.includes('if (door === "lost") {') &&
-    lostErrBody.indexOf("return;") < lostErrBody.indexOf(`classList.remove("hidden")`),
+    lostErrBody.indexOf("return;") < lostErrBody.indexOf("showBarVerdict(true)"),
     "and a verdict the dialog owns returns before it can offer the picker's Retry/Cancel");
-  check(doorOf({ id: "conn-lost-why" }) === "lost", "the dialog is a door of its own");
+  check(APP.includes('handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl, "lost")'),
+    "the dialog is a door of its own, and says so at the line where it dials");
   check(fnBody("updateConnProgress").includes('$("#conn-lost-progress")'),
     "the stage the tunnel reports is painted into the dialog's bar like any other");
   check(APP.includes('connBarWaiting(door === "popup" ? $("#conn-new-progress")') &&
@@ -791,10 +799,11 @@ async function main() {
     `exactly two places write the folded bar's Connect: its render, and the armed half that render asks for (got ${buttonWrites.length})`);
   check(fnBody("syncConnConnect").includes("updateConnConnect();"),
     "so 'shown' and 'armed' are one render: the flow asks the store for the second half");
-  check(/\bfsListing\b/.test(fnBody("syncConnConnect")) &&
-    /\bconnBusy\b/.test(fnBody("syncConnConnect")) &&
-    /conn-actions/.test(fnBody("syncConnConnect")),
+  const syncBody = fnBody("syncConnConnect");
+  check(/\bfsListing\b/.test(syncBody) && /\bconnBusy\b/.test(syncBody) && /\bconnBarVerdict\b/.test(syncBody),
     "from the three facts that make a folded bar the welcome bar: no attempt, no listing outstanding, no verdict");
+  check(!/classList\.contains/.test(syncBody) && /conn-actions"\)\.classList\.toggle\("hidden", !on\)/.test(fnBody("showBarVerdict")),
+    "and all three of them are STATE: the verdict's element is painted where the verdict is set, never read back here");
 
   // ---- 8c) the wait for a listing: folded, but not the welcome bar ----
   // The reported ghost lives in the gap the fold alone cannot describe: a connect has

@@ -268,9 +268,15 @@ async function main() {
       /if \(door === "bar"\) lastConn = \{ host, user, port, statusEl, dial \};/.test(APP),
       "the bar's Retry remembers WHICH move it was"
     );
+    // the door is the CALLER's statement (conn-flow's handleSshConnect takes it as
+    // an argument now instead of guessing it back out of an element id), so the
+    // press that repeats the bar's attempt has to name the bar: `lastConn` is only
+    // ever set by a bar attempt, and the verdict it writes must land on the bar
+    const retryAt = APP.indexOf('$("#conn-retry")');
+    const retryPress = APP.slice(retryAt, retryAt + 400);
     check(
-      /#conn-retry"\)\.addEventListener\("click", \(\) => \{\s*if \(lastConn\)\s*handleSshConnect\(lastConn\.host, lastConn\.user, lastConn\.port, lastConn\.statusEl, \{\s*dial: lastConn\.dial,\s*\}\);/.test(APP),
-      "so a Retry repeats the same make-before-break move"
+      /handleSshConnect\(lastConn\.host, lastConn\.user, lastConn\.port, lastConn\.statusEl, "bar", \{\s*dial: lastConn\.dial,\s*\}\);/.test(retryPress),
+      "so a Retry repeats the same make-before-break move, and says the bar is where it is shown"
     );
     const open = APP.indexOf("export async function connSwitch(");
     check(open > 0, "connSwitch is the picker's move");

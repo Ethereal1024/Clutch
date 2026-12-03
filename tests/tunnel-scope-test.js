@@ -283,7 +283,7 @@ let hopRefreshes = 0;
 global.refreshHopMirror = () => {
   hopRefreshes++;
 };
-global.fsModal = { classList: { contains: () => false } };
+global.fsIsOpen = () => true; // the picker is open: this handler owes it a repaint of what it claims
 
 async function main() {
   const onEnd = (0, eval)("(" + onEndSrc + ")");

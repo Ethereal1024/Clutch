@@ -31,7 +31,7 @@
 // Like the other runners here this one drives the REAL addEvent/applyStreamEvent
 // and the real text-render path against stubs, so a silent edit fails it.
 
-const { check, summary, slicer, stateStub, runnableSnippet, uiSource, uiModules, installRecordLedger, installCountdown, installLoopNotes } = require("./harness.js");
+const { check, summary, slicer, stateStub, runnableSnippet, uiSource, uiModules, installRecordLedger, installCountdown, installLoopNotes, installPaneLoading } = require("./harness.js");
 
 const src = uiSource(); // the renderer, every module in page-load order
 const { fnBody } = slicer(src);
@@ -79,6 +79,7 @@ function fakeEl(tag) {
   return node;
 }
 
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub(); // the shared state leaf, at its declared defaults
 const eventsEl = fakeEl("div");
 global.eventsEl = eventsEl;

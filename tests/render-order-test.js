@@ -32,7 +32,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource, stateStub, runnableSnippet, installRecordLedger } = require("./harness.js");
+const { check, summary, slicer, uiSource, stateStub, runnableSnippet, installRecordLedger, installPaneLoading } = require("./harness.js");
 
 const { fnBody } = slicer(uiSource());
 // The source contract below is about one branch of one module, and `final` is a
@@ -108,6 +108,7 @@ let blocks = [];   // every agent block the path opened
 let dividers = []; // every completion divider, in the order it landed
 let completions = 0;
 
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub();
 global.pageSink = null;
 global.catchUp = false;

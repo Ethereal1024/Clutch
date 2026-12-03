@@ -11,7 +11,7 @@
 import { apiFetch } from "./app";
 import { els } from "./els";
 import { $ } from "./dom";
-import { fsModal, fsPath, loadDir } from "./fs-browser";
+import { fsIsOpen, fsPath, loadDir } from "./fs-browser";
 import { escapeHtml } from "./render-events";
 
 // ---- workspace tree ----
@@ -31,7 +31,7 @@ export function toggleHidden() {
   localStorage.setItem("clutch_show_hidden", showHidden ? "1" : "0");
   updateHiddenToggles();
   // re-list the picker's current dir and the tree with the new visibility
-  if (!fsModal.classList.contains("hidden")) loadDir(fsPath);
+  if (fsIsOpen()) loadDir(fsPath);
   refreshTree();
 }
 
@@ -49,9 +49,27 @@ export const shellBackdrop = $("#shell-backdrop");
 export const shellPanel = $("#right");
 export const NARROW_Q = window.matchMedia("(max-width: 640px)");
 
+/* The sidebar is on screen in one of TWO ways, and each has its own record here,
+   written by the one call that paints it:
+
+     shellPanelDrawerOpen — the phone's drawer, a surface over the app
+     shellPanelCollapsed — the desktop's aside, a column the View menu puts back
+
+   They were the class list (`drawer-open`, `panel-hidden`), which meant every reader
+   outside this block had to know which class answers on which width: the View menu
+   (titlebar.ts), the plugin page's door (dock.ts revealPlugins) and the plugin pane's
+   own "am I on screen" (components-panel.ts plugPaneVisible) each spelled the same
+   two-way question a third time. shellPanelOnScreen() is that question, asked here. */
+export let shellPanelDrawerOpen = false; // the phone's drawer is out
+export let shellPanelCollapsed = false; // the desktop's aside is put away
+export function shellPanelOnScreen() {
+  return NARROW_Q.matches ? shellPanelDrawerOpen : !shellPanelCollapsed;
+}
+
 // paintShellPanel only moves the classes; setShellPanel also owns the history
 // entry, so the two must not call each other (see the popstate listener).
 export function paintShellPanel(open) {
+  shellPanelDrawerOpen = open;
   shellPanel.classList.toggle("drawer-open", open);
   shellBackdrop.classList.toggle("open", open);
   // coming ON screen is news for what the panel holds, and not for its shell: a
@@ -72,8 +90,16 @@ export function showShellPanel() {
     setShellPanel(true);
     return;
   }
+  shellPanelCollapsed = false;
   shellPanel.classList.remove("panel-hidden");
   document.dispatchEvent(new CustomEvent("clutch:panel-shown"));
+}
+
+// ...and the same door the other way, for the desktop column (the View menu's
+// toggle and the panel's ✕): the record and the paint, one call.
+export function hideShellPanel() {
+  shellPanelCollapsed = true;
+  shellPanel.classList.add("panel-hidden");
 }
 
 // The panel is a surface OVER the app, not a page: the phone's back button has
@@ -88,7 +114,7 @@ export function showShellPanel() {
 export let panelHistoryEntry = false; // the open panel owns a history entry
 export let consumingEntry = false;    // our own history.back() is in flight
 export function setShellPanel(open) {
-  const was = shellPanel.classList.contains("drawer-open");
+  const was = shellPanelDrawerOpen;
   paintShellPanel(open);
   if (open === was) return;
   if (open) {
@@ -122,14 +148,12 @@ window.addEventListener("popstate", () => {
   paintShellPanel(false); // the back button dismisses the panel
 });
 
-$("#shell-ws-btn").addEventListener("click", () =>
-  setShellPanel(!shellPanel.classList.contains("drawer-open"))
-);
-// close button: on desktop it collapses the panel (panel-hidden); on mobile it
-// goes through the drawer/history path (closeShellPanel).
+$("#shell-ws-btn").addEventListener("click", () => setShellPanel(!shellPanelDrawerOpen));
+// close button: on desktop it collapses the aside; on mobile it goes through the
+// drawer/history path (closeShellPanel).
 $("#shell-close-btn").addEventListener("click", () => {
   if (NARROW_Q.matches) closeShellPanel();
-  else shellPanel.classList.add("panel-hidden");
+  else hideShellPanel();
 });
 shellBackdrop.addEventListener("click", closeShellPanel);
 

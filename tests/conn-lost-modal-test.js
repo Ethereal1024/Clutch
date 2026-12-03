@@ -254,10 +254,15 @@ global.setStatus = (s) => {
   statuses.push(s);
   global.busy = s === "running" || s === "waiting";
 };
+// the modal's two seams (settings.ts). This runner counts the closes and drives
+// the dialog's flow, so it owns both ends here: the phase arithmetic itself is
+// settings.ts's and pinning it is tests/modal-phase-test.js's job.
 global.closeModal = (el) => {
   closes++;
   el.classList.add("hidden");
 };
+global.openModal = (el) => el.classList.remove("hidden", "closing");
+global.modalOpen = (el) => !(el && el.classList.contains("hidden"));
 global.connBusy = false;
 global.IS_ANDROID = false;
 // the window itself: the user's exit releases THIS window's session in the main

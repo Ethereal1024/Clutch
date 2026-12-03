@@ -15,7 +15,15 @@ import { state } from "./state";
 import { busy, claimed, readOnly } from "./stream-view";
 import { currentProject, openProject } from "./project";
 import { tabActivate, tabClose, tabCloseAll, tabCloseOthers, tabReopen, closedTabCount, tabMarkState } from "./tab-bar";
-import { NARROW_Q, shellPanel, setShellPanel, showShellPanel, toggleHidden } from "./workspace-panel";
+import {
+  NARROW_Q,
+  hideShellPanel,
+  setShellPanel,
+  shellPanelDrawerOpen,
+  shellPanelOnScreen,
+  showShellPanel,
+  toggleHidden,
+} from "./workspace-panel";
 import { revealPlugins } from "./dock";
 import { openSettings, showSettingsTab, corruptRecord } from "./settings";
 import { openFsBrowser } from "./fs-browser";
@@ -63,9 +71,9 @@ register({
   id: "toggle-right",
   // desktop: collapse/show the aside; phone: the aside IS the drawer
   run: () => {
-    if (NARROW_Q.matches) setShellPanel(!shellPanel.classList.contains("drawer-open"));
-    else if (shellPanel.classList.contains("panel-hidden")) showShellPanel();
-    else shellPanel.classList.add("panel-hidden");
+    if (NARROW_Q.matches) setShellPanel(!shellPanelDrawerOpen);
+    else if (shellPanelOnScreen()) hideShellPanel();
+    else showShellPanel();
   },
 });
 // the plugin page lives in the sidebar now, so it gets the sidebar's own door: a

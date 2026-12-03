@@ -27,7 +27,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource, stateStub, installRecordLedger, installLoopNotes } = require("./harness.js");
+const { check, summary, slicer, uiSource, stateStub, installRecordLedger, installLoopNotes, installPaneLoading } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const APP = uiSource(); // the renderer, every module in page load order
@@ -61,6 +61,7 @@ const pins = []; // every write autoScroll actually makes to the view's scrollTo
 let pagingSink = null;
 // the shared state leaf (ui/src/renderer/state.ts), at its declared
 // defaults: the two watermarks are fields of it, not globals
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub();
 global.eventsEl = {
   set innerHTML(v) {

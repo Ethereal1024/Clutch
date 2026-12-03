@@ -11,7 +11,7 @@
 // extracts the real functions from the renderer and drives them against stubs, so
 // a silent change that regresses the fix fails this test.
 
-const { check, summary, slicer, uiSource, stateStub, runnableSnippet } = require("./harness.js");
+const { check, summary, slicer, uiSource, stateStub, runnableSnippet, installPaneLoading } = require("./harness.js");
 
 const src = uiSource(); // the renderer, every module in page load order
 const { fnBody, region } = slicer(src);
@@ -25,6 +25,7 @@ const flushRaf = async () => { const q = rafQ; rafQ = []; for (const cb of q) if
 let markdownCalls = 0, mathCalls = 0, autoScrollCalls = 0;
 // the shared state leaf (ui/src/renderer/state.ts), at its declared defaults: the
 // two live blocks and their render handles are fields of it, not globals
+installPaneLoading(); // the pane's load record: this scenario is a transcript
 global.state = stateStub();
 global.state.lastTextEl = null;
 global.state.lastTextContent = "";
@@ -200,7 +201,11 @@ global.window = { matchMedia: () => ({ matches: true }), addEventListener: () =>
   global.window = { matchMedia: () => ({ matches: true }) }; // collapse folds instantly: no WAAPI here
 
   const label = makeNode(), full = makeNode(), fold = makeNode();
-  fold.className = "fold"; // open: a reader is watching it grow
+  // open: a reader is watching it grow. The fold's direction is its own record
+  // (`_open`, what foldOpen answers and what wrapFold writes at birth) — the class
+  // set is only how the sheet paints it, so a stub fold says both.
+  fold.className = "fold open";
+  fold._open = true;
   full._drawn = 0; // what buildThinkingBlock("", "") leaves on a live block
   global.state.thinkingEl = { querySelector: (s) => (s === ".thinking-label" ? label : s === ".thinking-full" ? full : s === ".fold" ? fold : null) };
   global.state.thinkingContent = "a";

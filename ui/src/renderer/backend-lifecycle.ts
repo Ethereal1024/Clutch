@@ -17,7 +17,7 @@ import { IS_ANDROID } from "./env";
 import { refreshPicker } from "./conn-flow";
 import { connLostExitPending, connectionLost } from "./conn-lost";
 import { renderConnSelector, noteBrowsedOn } from "./conn-store";
-import { fsModal, fsPath, loadDir } from "./fs-browser";
+import { fsIsOpen, fsPath, loadDir } from "./fs-browser";
 import { reconnectSSE } from "./sse-stream";
 import { state } from "./state";
 import { busy } from "./stream-view";
@@ -298,7 +298,7 @@ if (window.clutchTunnel) {
     // no flag = the user's own disconnect (the picker's Cancel/Disconnect):
     // they left the remote on purpose, so there is no lost session to announce
     if (!localStorage.getItem("clutch_ssh_connected")) return;
-    const pickerOpen = !fsModal.classList.contains("hidden");
+    const pickerOpen = fsIsOpen();
     // ...and WHY it was given up, when the host knew. The end carries the healer's
     // own last round ({ code, detail }, main.js `tunnel:ended`), so the dialog says
     // which of the three this is — the far side is fine and this end's forward is
@@ -340,7 +340,7 @@ if (window.clutchApi && window.clutchApi.onBaseChanged) {
       // announcement IS the session it was waiting for, so the listing follows the
       // base instead of a timer polling for it (the picker opens folded — see
       // openFsBrowser in fs-browser.ts — and unfolds on this first listing)
-      if (!fsModal.classList.contains("hidden")) {
+      if (fsIsOpen()) {
         // the announcement is the answer to the same question a connect asks, so
         // ask WHICH machine this session is on before drawing the bar: the ✓ names
         // that machine, never the one the standing SSH record remembers

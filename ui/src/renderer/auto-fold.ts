@@ -50,10 +50,11 @@
 // whose imports are the old page order) into ui/renderer.js, because Electron
 // loads the page over file://, where Chromium refuses module scripts.
 
+import { paneLoading } from "./pane";
 import { pageSink, paging } from "./project";
-import { foldCollapse, queueStuck, toggleFold } from "./stream-text";
+import { foldCollapse, foldOpen, queueStuck, toggleFold } from "./stream-text";
 import { autoScroll, busy, catchUp } from "./stream-view";
-import { eventsEl, stream } from "./els";
+import { eventsEl } from "./els";
 
 // what a fold's head says about what it hides: one row of the middle, one step —
 // recomputed when a page adds rows to a fold that is already on screen
@@ -199,6 +200,7 @@ export function buildFold(root, ref, rows) {
   // painted, and the close is the animation the reader sees (.fold is 0fr in CSS;
   // .open is 1fr — see ui/style.css and stream-text.ts)
   const fold = document.createElement("div");
+  fold._open = true; // the record stream-text's movers keep (foldOpen), from the start
   fold.className = "fold open";
   const inner = document.createElement("div");
   inner.className = "fold-inner";
@@ -558,7 +560,7 @@ export function foldSettledPane() {
 // fold a turn the reader is watching arrive), the project-open reconstruction, and
 // the history pager, whose rows render into an off-DOM sink in any case.
 export function runInFlight() {
-  return !!busy && !catchUp && !paging && !pageSink && !stream.classList.contains("loading");
+  return !!busy && !catchUp && !paging && !pageSink && !paneLoading();
 }
 
 // A row the RUN drew as process, as opposed to the ends of the turn — its task and
@@ -707,6 +709,7 @@ export function openRunBlock(el) {
 // is following.
 export function closeBlock(wrap) {
   if (!wrap._fold) return;
+  wrap._fold._open = false; // the record first: the class list is its rendering
   wrap._fold.classList.remove("open");
   wrap._fold.classList.add("hidden");
   if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
@@ -714,6 +717,7 @@ export function closeBlock(wrap) {
 
 export function openBlock(wrap) {
   if (!wrap._fold) return;
+  wrap._fold._open = true;
   wrap._fold.classList.remove("hidden");
   wrap._fold.classList.add("open");
   if (wrap._head) wrap._head.setAttribute("aria-expanded", "true");
@@ -735,7 +739,7 @@ export function markLive(wrap) {
   if (wrap.dataset.turnLive === "1") return;
   wrap.dataset.turnLive = "1";
   wrap.setAttribute("aria-busy", "true"); // what a screen reader hears instead of the ring
-  if (!wrap._fold || !wrap._fold.classList.contains("open")) return;
+  if (!wrap._fold || !foldOpen(wrap._fold)) return;
   wrap._head.setAttribute("aria-expanded", "true");
 }
 
@@ -778,7 +782,7 @@ export function settleRunBlocks() {
     wrap.setAttribute("aria-busy", "false");
     if (wrap._touched) continue;
     const fold = wrap._fold;
-    if (!fold || fold.classList.contains("hidden")) continue; // already closed
+    if (!fold || !foldOpen(fold)) continue; // already closed
     if (foldsLandClosed()) {
       fold.classList.remove("open");
       fold.classList.add("hidden");
@@ -848,7 +852,7 @@ export function foldClosedRegions(root) {
 // its way to another one.
 let settling = false;
 export function foldsLandClosed() {
-  return settling || stream.classList.contains("loading") || paging;
+  return settling || paneLoading() || paging;
 }
 
 // The pager cannot call foldClosedRegions: the page loads project.ts before

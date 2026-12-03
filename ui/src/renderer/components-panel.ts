@@ -54,6 +54,7 @@ import { $ } from "./dom";
 import { askConfirm } from "./settings";
 import { hostSettings, hostSettingsFailure, noteHostSettings, onHostSettings } from "./settings-source";
 import { activeSlotId } from "./slots";
+import { shellPanelOnScreen } from "./workspace-panel";
 
 export const plugBodyEl = $("#plug-body");
 export const plugFilterEl = $("#plug-filter");
@@ -2491,9 +2492,8 @@ export function plugSetSlot(slot, { reread = true } = {}) {
 // no `closest()` and no geometry — the tests' DOM is one of those.
 export function plugPaneVisible() {
   const group = $("#dock-plugins");
-  const side = $("#right");
-  if (!group || !side) return false;
-  return !group.classList.contains("dock-collapsed") && !side.classList.contains("panel-hidden");
+  if (!group) return false;
+  return !group.classList.contains("dock-collapsed") && shellPanelOnScreen();
 }
 
 // The session this tab was WAITING for has arrived (`clutch:backend-changed`, sent

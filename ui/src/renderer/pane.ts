@@ -113,6 +113,18 @@ function paneLoadPct(): number | null {
   return pane.view === "load" && pane.progress ? pane.progress.pct : null;
 }
 
+// Is the pane carrying a LOAD rather than a transcript? This is the STATE, and
+// `render()` below paints it as the `loading` class on #stream — the class is that
+// fact's rendering, not its record. Everything that needs the answer asks here: the
+// view cache (stream-view.ts), the pager (project.ts), the replay (render-events.ts),
+// the text painter (stream-text.ts) and the fold (auto-fold.ts) each used to read the
+// class list back, so the stylesheet's copy of one boolean was the interface between
+// six modules, and a class that the sheet stops painting (or paints a frame late)
+// silently answers for the machine.
+export function paneLoading(): boolean {
+  return pane.view === "load";
+}
+
 // A view that is not a transcript owes the tab's paging and jump controls
 // nothing, so they ask this (and so does project.ts's pill, through this hook:
 // its count and its paging live in the pager, only its owner is the pane's).

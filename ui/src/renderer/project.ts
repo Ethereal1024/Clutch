@@ -18,6 +18,7 @@ import {
   paneBlocked,
   paneBlockedTabId,
   paneLoad,
+  paneLoading,
   paneReplayProgress,
   paneTab,
   paneWelcome,
@@ -233,7 +234,7 @@ export function nextPaint() {
 }
 
 export async function loadOlder() {
-  if (paging || stream.classList.contains("loading") || !state.oldestOffset || olderRemaining <= 0) return;
+  if (paging || paneLoading() || !state.oldestOffset || olderRemaining <= 0) return;
   paging = true;
   setOlderBusy("fetch"); // synchronous: this is the frame the tap lands on
   try {

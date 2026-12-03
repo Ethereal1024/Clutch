@@ -474,6 +474,15 @@ function page({ held = [], heldError = null, listError = null, target = LOCAL, e
     // on every read and every write, and follows it on `clutch:tab-state`
     activeSlotId: () => world.slot,
     $: (sel) => dom.document.querySelector(sel),
+    // ui/src/renderer/workspace-panel.ts: the aside the pane lives in, and its one
+    // answer to "is that panel on screen?" — the desktop column's half of the
+    // question (`panel-hidden` is what `hideShellPanel` paints; this page has no
+    // phone drawer). The group's own half is the class dock.ts toggles, which the
+    // scenarios below set directly.
+    shellPanelOnScreen: () => {
+      const aside = dom.document.querySelector("#right");
+      return !!aside && !aside.classList.contains("panel-hidden");
+    },
     renderPlugins: null, // the real one, declared in the file
   };
   ctx.window = ctx;
