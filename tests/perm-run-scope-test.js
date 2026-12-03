@@ -28,7 +28,7 @@
 //      and neither is a status frame: both are host-made and never persisted,
 //      so neither is ever part of a replay there is something to mute.
 
-const { check, summary, slicer, uiModules, rendererScript, stateStub, installRecordLedger, installCountdown } = require("./harness.js");
+const { check, summary, slicer, uiModules, rendererScript, stateStub, installRecordLedger, installCountdown, installLoopNotes } = require("./harness.js");
 
 const mods = uiModules();
 const src = mods.map((m) => m.code).join("\n");
@@ -95,7 +95,6 @@ global.localStorage = {
 
 const statuses = [];
 global.setStatus = (s) => statuses.push(s);
-global.permReason = (r) => r;
 global.extractCommand = () => null;
 global.renderMarkdown = (s) => s; // the user_message row this runner walks through
 global.closeModal = (m) => m.classList.add("hidden"); // every close ends up here
@@ -188,6 +187,9 @@ installRecordLedger(); // the closed-block ledger stream-events.ts keeps a cut b
 // ...and the countdown meter, whose frames this runner replays: the real module,
 // so the routing under test is the routing the page has
 installCountdown();
+// and what a user_message IS (loop-notes.ts): the real module, because addEvent
+// asks it before a frame is allowed to open the run that owns a prompt
+installLoopNotes();
 (0, eval)(renderer);
 
 // the prompt is open iff #perm-modal lost its "hidden" class — the only signal
@@ -287,10 +289,15 @@ async function main() {
   );
   check(/forgetAnsweredPerm\(\);/.test(finalBranch), "a run's end forgets the ids it answered");
   const userBranch = streamSrc.slice(
-    streamSrc.indexOf('if (ev && ev.type === "user_message")'),
+    streamSrc.indexOf('if (ev && ev.type === "user_message"'),
     streamSrc.indexOf("} else if (ev && ev.type === \"final\")"),
   );
   check(/forgetAnsweredPerm\(\);/.test(userBranch), "a task frame forgets them as well");
+  check(
+    /if \(ev && ev\.type === "user_message" && !loopNoteKind\(ev, ev\.content\)\) \{/.test(streamSrc),
+    "and only a TASK does: the loop's own note is a user_message the model reads, not a run opening, " +
+    "so it forgets nothing and settles nothing (loop-notes.ts names the kind)",
+  );
   check(
     !/classList\.contains\("loading"\)[\s\S]{0,60}?ev\.type === "state_update"/.test(streamSrc),
     "no status frame is dropped for the shape of the pane — it is never a replay",

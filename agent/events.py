@@ -40,6 +40,13 @@ class Event:
 class UserMessageEvent(Event):
     type: str = "user_message"
     content: str = ""
+    # The loop's own note to the model — an empty reply, a truncated one — is
+    # written as a user turn because that is the seat the model reads it from,
+    # but it is not something the USER typed: it must not become a task row, a
+    # rollback anchor or a turn's opening message. `note` names the fact
+    # ("empty_response", "max_tokens") so every reader knows what it has without
+    # recognising the prose; "" is a task the user wrote.
+    note: str = ""
 
 
 @dataclass

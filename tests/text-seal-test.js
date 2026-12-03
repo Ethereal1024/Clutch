@@ -31,7 +31,7 @@
 // Like the other runners here this one drives the REAL addEvent/applyStreamEvent
 // and the real text-render path against stubs, so a silent edit fails it.
 
-const { check, summary, slicer, stateStub, runnableSnippet, uiSource, uiModules, installRecordLedger, installCountdown } = require("./harness.js");
+const { check, summary, slicer, stateStub, runnableSnippet, uiSource, uiModules, installRecordLedger, installCountdown, installLoopNotes } = require("./harness.js");
 
 const src = uiSource(); // the renderer, every module in page-load order
 const { fnBody } = slicer(src);
@@ -151,6 +151,9 @@ installRecordLedger();
 // the countdown meter the final settles: a run boundary clears it, so the final
 // this runner drives has to find the real module
 installCountdown();
+// ...and what a user_message IS (loop-notes.ts), which addEvent asks before it
+// treats the frame as a run opening
+installLoopNotes();
 // ...and the record's own block (stream-events.ts rememberRecord): the final reads
 // it, so the runner drives the real one. Absent on the code before the fix, where
 // the checks below then fail on the duplicate they were written for.

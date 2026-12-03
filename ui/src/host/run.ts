@@ -112,8 +112,12 @@ const EMPTY_REPLY_LIMIT = 3;
 // How many EMPTY assistant turns the current turn already holds, counting back
 // over the loop's own notes. Stops at the task that opened the turn, at a real
 // answer, at a tool result, or at the final that would have closed it.
-function consecutiveEmptyReplies(events, note) {
-  const wanted = String(note || "").trim();
+//
+// A note is the loop's own line, and it says so: `note` names the fact the loop
+// wrote it about (agent/events.py). A line written before that name existed is
+// still the loop's own, and the only honest test left for it is the very prose
+// this turn is about to write.
+function consecutiveEmptyReplies(events, noteText) {
   let count = 0;
   for (let i = events.length - 1; i >= 0; i--) {
     const ev = events[i];
@@ -126,13 +130,18 @@ function consecutiveEmptyReplies(events, note) {
       break;
     }
     if (ev.type === "user_message") {
-      if (String(ev.content || "").trim() === wanted) continue;
+      if (isEmptyReplyNote(ev, noteText)) continue;
       break;
     }
     if (ev.type === "tool_call" || ev.type === "tool_result" || ev.type === "final") break;
     // compaction (and any display-only line) does not change the turn
   }
   return count;
+}
+
+function isEmptyReplyNote(ev, noteText) {
+  if (ev.note) return ev.note === "empty_response";
+  return String(ev.content || "").trim() === noteText;
 }
 
 function readLimits(ports) {
@@ -311,7 +320,7 @@ function createRun(ports) {
       // max-tokens truncation: no call from a cut-off turn is executed, and no
       // assistant turn is recorded — the model is told to be concise and speaks
       // again (loop.py's `finish_reason == "length"` branch)
-      await put({ type: "user_message", content: prose("max_tokens") });
+      await put({ type: "user_message", content: prose("max_tokens"), note: "max_tokens" });
       return { did: "model", truncated: true };
     }
 
@@ -357,7 +366,7 @@ function createRun(ports) {
       if (prior + 1 >= EMPTY_REPLY_LIMIT) {
         return await finish("error", "empty_reply_limit", { count: String(EMPTY_REPLY_LIMIT) });
       }
-      await put({ type: "user_message", content: note });
+      await put({ type: "user_message", content: note, note: "empty_response" });
       return { did: "model", emptyReply: true };
     }
     await put({ type: "assistant_message", content, tool_calls: [], reasoning });

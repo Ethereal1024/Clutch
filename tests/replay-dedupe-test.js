@@ -27,7 +27,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, slicer, uiSource, stateStub, installRecordLedger } = require("./harness.js");
+const { check, summary, slicer, uiSource, stateStub, installRecordLedger, installLoopNotes } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const APP = uiSource(); // the renderer, every module in page load order
@@ -144,6 +144,8 @@ global.refreshTree = () => {
 
 // the closed-block ledger the reconnect teardown files a kept block in (stream-events.ts)
 installRecordLedger();
+// ...and what a user_message IS: addEvent asks loop-notes.ts before it opens a run
+installLoopNotes();
 
 for (const name of ["addEvent", "settleCatchUp", "clearStream", "beginCatchUp", "endCatchUp", "autoScroll"]) {
   (0, eval)(fnBody(name));

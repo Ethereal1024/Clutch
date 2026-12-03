@@ -693,9 +693,22 @@ async function holdsFile(c: { machine: Machine; base: string }, path: string): P
   }
 }
 
+// Which of the host's two refusals this open got (agent/api/project.py). The code
+// is the host's own answer, so the page does not read the sentence: `not_a_project`
+// is the path's fault and no machine can heal it, while `no_such_file` says only
+// that THIS machine has nothing of that name — the half worth asking the other
+// machines about. A session this window's upgrade has not reached yet answers the
+// older way, one sentence for both; refusing to diagnose it would leave a tab a
+// claim could have healed on the wrong machine, so the sentence is read there —
+// and machineWithFile still refuses the non-.clc half on its own.
+function missingOnThisMachine(e) {
+  if (e && e.code) return e.code === "no_such_file";
+  return /not a \.clc/i.test(String((e && e.message) || ""));
+}
+
 // The machine that HAS this tab's file, other than the one the open just ran on:
 // the answer the refusal could not give. null when the path is not a .clc at all
-// (the other half of the host's one message, which no machine can heal) or when no
+// (the other half of the host's message, which no machine can heal) or when no
 // live machine holds it — the caller then invents nothing.
 async function machineWithFile(tab): Promise<{ machine: Machine; base: string } | null> {
   const path = tab && tab.path;
@@ -894,13 +907,13 @@ async function openInTab(tab, base, readOnly = false, seq = openSeq, retried = f
     // load card for an open that is still going (a reclaim that worked re-opens on
     // it), the panel for one that is over. The caller applies it, so no path here
     // can leave the card standing over an open that has finished.
-    // A "not a .clc" refusal is a fact about the machine that RAN the open: it
-    // could not see the file. Which machine can is asked, not remembered
+    // A "no such file here" refusal is a fact about the machine that RAN the open:
+    // it could not see the file. Which machine can is asked, not remembered
     // (machineWithFile), and the tab learns it — the claim that follows pins that
     // machine (slots.ts prepareTabMachine) and the open is tried once more, there.
     // `retried` makes a second refusal final: one probe per open, so a machine that
     // answers "file" and then refuses anyway cannot loop either.
-    if (!retried && e && /not a \.clc/i.test(String(e.message || ""))) {
+    if (!retried && missingOnThisMachine(e)) {
       const there = await machineWithFile(tab);
       if (isStale(seq)) return null;
       if (there) {

@@ -293,36 +293,26 @@ export function otherArgs(raw, skip = "command") {
   return any ? JSON.stringify(rest) : "";
 }
 
-// Pull a shell command out of a command-shaped args payload. The schema is
-// {command: "..."} but models in the wild also double-encode the envelope
-// ({"command": "{\"command\": \"ls\"}"}), nest it ({"command": {"command": "…"}})
-// or send a bare JSON string ("ls -la"). Unwrap every such layer and return the
-// plain command; null means "this payload is not a command" (caller shows JSON).
-// Which tools are command-shaped is the declaration's business (preview:
-// "command"), never this file's: no tool name appears here.
+// Pull a shell command out of a command-shaped args payload — ONCE parsed, the
+// way the call itself is parsed. The declaration says which calls are
+// command-shaped (`preview: "command"`) and its schema says the command is the
+// `command` argument (agent/tools/host.py); the payload is the model's raw JSON
+// string, and the runner parses it exactly once, as a JSON OBJECT
+// (agent/core/parse.py parse_arguments) before any tool sees it.
+//
+// This used to probe instead: up to three JSON layers, taking a bare string, a
+// {"command": {"command": …}} nest or a doubly-encoded envelope as a command. That
+// was leniency about DISPLAY only — nothing on the way to the tool unwraps those
+// shapes, so such a call reaches the tool as the string it was and fails there.
+// Painting the command the model MEANT beside a result that could not parse it is
+// the page disagreeing with the call it is showing; the args panel now shows what
+// the call carried. null = no command at the top level (caller shows JSON).
 export function extractCommand(txt) {
-  let s = txt;
-  for (let depth = 0; depth < 3; depth++) {
-    let parsed;
-    try { parsed = JSON.parse(s); }
-    catch (e) { return typeof s === "string" && s !== txt ? s : null; }
-    if (typeof parsed === "string") { s = parsed; continue; }
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      if (typeof parsed.command === "string") { s = parsed.command; continue; }
-      if (parsed.command && typeof parsed.command === "object" && !Array.isArray(parsed.command)) {
-        s = JSON.stringify(parsed.command); continue; // re-stringify: the next pass unwraps it
-      }
-      return null; // JSON object without a usable command field
-    }
-    return null; // array / number / bool payload
-  }
-  return typeof s === "string" ? s : null;
-}
-
-// ask reasons must stay a reason: the args box below the header shows args_repr,
-// so strip the legacy "... with args {...}" dump older backends still send
-export function permReason(reason) {
-  return String(reason || "").replace(/\s+with args\b[\s\S]*$/, "");
+  let parsed;
+  try { parsed = typeof txt === "string" ? JSON.parse(txt || "{}") : txt; }
+  catch (e) { return null; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  return typeof parsed.command === "string" ? parsed.command : null;
 }
 
 // ---- a call the run never answered ------------------------------------------

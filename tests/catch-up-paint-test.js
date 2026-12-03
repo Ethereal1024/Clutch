@@ -26,7 +26,7 @@
 
 const fs = require("fs");
 const path = require("path");
-const { check, summary, runnableSnippet, stateStub } = require("./harness.js");
+const { check, summary, runnableSnippet, stateStub, installLoopNotes } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -166,6 +166,7 @@ global.uiOfResult = () => ({});
 global.renderEvent = (ev) => { appendedAt.push({ task, type: ev && ev.type }); return fakeRow(); };
 
 // ---- load the REAL modules ----
+installLoopNotes(); // stream-events.ts asks loop-notes.ts what a user_message is
 require("vm").runInThisContext(runnableSnippet(renderer("stream-view")), { filename: "stream-view.ts" });
 require("vm").runInThisContext(runnableSnippet(renderer("stream-events")), { filename: "stream-events.ts" });
 

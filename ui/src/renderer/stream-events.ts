@@ -12,6 +12,7 @@
 import { autoFoldTurn } from "./auto-fold";
 import { countdownMeter, noteToolStarted, settleAllCountdowns, settleCountdown } from "./countdown";
 import { highlightCode, typesetMath } from "./markdown";
+import { loopNoteKind } from "./loop-notes";
 import { closePerm, forgetAnsweredPerm, pendingPerm } from "./permissions";
 import { clearStream, pageSink, setOlderPill } from "./project";
 import { appendCompletion, noteUserMessage, renderEvent, renderMarkdown } from "./render-events";
@@ -313,8 +314,12 @@ export function addEvent(ev) {
     ev = ev.event;
   }
   // the ledger behind announceRunLost, above: a task opens a run, a final closes
-  // it — whichever way the record arrived
-  if (ev && ev.type === "user_message") {
+  // it — whichever way the record arrived. A note the loop wrote to the model is
+  // a durable user_message too (loop-notes.ts): the model reads it, the user
+  // never typed it, so it opens nothing — the run it lands in keeps its ledger,
+  // the pane keeps its pointers, and the composer's outbox keeps the task this
+  // window actually sent.
+  if (ev && ev.type === "user_message" && !loopNoteKind(ev, ev.content)) {
     // A task the user starts now closes the question a released run left open
     // (the session never served the window the log that would have answered it):
     // the window has moved on, and the loss belongs ABOVE the new task's row, as

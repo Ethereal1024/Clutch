@@ -82,10 +82,16 @@ class ProjectMixin:
         if not path:
             return self._json({"error": "path is required"}, status=400)
         full = self._project_path(path)
+        # Two different facts, and the page acts differently on them: a name that
+        # is not a project cannot be healed by any machine, while "nothing of that
+        # name is HERE" is a fact about THIS machine only — the file may live on
+        # another one the window can reach. They used to share one sentence, so the
+        # page had to read the prose (and could not tell them apart at all); the
+        # answer now names which one it is.
         if full.suffix != ".clc":
-            return self._json({"error": "not a .clc project file"}, status=400)
+            return self._json({"error": "not a .clc project file", "code": "not_a_project"}, status=400)
         if not full.is_file():
-            return self._json({"error": "not a .clc project file"}, status=400)
+            return self._json({"error": "no such file here", "code": "no_such_file"}, status=400)
         read_only = bool(body.get("read_only")) or str(body.get("read_only", "")).lower() == "true"
         self._open_stream_start(full, read_only=read_only)
 

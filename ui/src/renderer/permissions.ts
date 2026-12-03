@@ -14,7 +14,7 @@ import { $ } from "./dom";
 import { closeModal } from "./settings";
 import { state } from "./state";
 import { setStatus } from "./stream-view";
-import { extractCommand, otherArgs, permReason } from "./tool-render";
+import { extractCommand, otherArgs } from "./tool-render";
 
 // ---- permission confirm ----
 export const permModal = $("#perm-modal");
@@ -40,7 +40,13 @@ export function openPerm(ev) {
   if (answeredPerm.has(ev.request_id)) return;
   if (pendingPerm && pendingPerm.request_id === ev.request_id) return;
   pendingPerm = ev;
-  const reason = permReason(ev.reason);
+  // the reason as the gate wrote it. agent/core/permission.py writes a sentence
+  // ("denied by permission rules", "sandbox escape requires user approval") and
+  // never appends the args — those are painted in their own box below, from
+  // args_repr, in full. A truncated args tail an older backend still sends is
+  // shown as it arrived: the page echoes what the user is being asked, it does
+  // not silently edit the gate's answer.
+  const reason = ev.reason || "";
   $("#perm-tool").textContent = `Tool: ${ev.tool} — ${reason}`;
   const argsEl = $("#perm-args");
   let txt = ev.args_repr || "";

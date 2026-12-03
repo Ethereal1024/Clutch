@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: eebe6eacf2384874062c576e7aaee80c2ad8e29481ad8967e89e388c83fc3418
+// sources sha256: 52b0b9664552f029984e8aab45e1f0f9a1a4d5bfe3f40b5e10147bc8d1c50b7d
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -352,6 +352,22 @@
     // the block currently collecting consecutive tool_calls (for merging)
     toolGroupEl: null
   };
+
+  // src/renderer/loop-notes.ts
+  var NOTE_PROSE = {
+    empty_response: "the model returned no visible text \u2014 asking again",
+    max_tokens: "the response hit max_tokens \u2014 asking again, more concisely"
+  };
+  var LEGACY_NOTE_PROSE = [
+    [/^Your previous reply contained no visible text/, "empty_response"],
+    [/^ERROR: The previous response hit the max_tokens limit/, "max_tokens"]
+  ];
+  function loopNoteKind(ev, said = "") {
+    if (ev && ev.note) return String(ev.note);
+    const text = String(said == null ? "" : said);
+    for (const [re, kind] of LEGACY_NOTE_PROSE) if (re.test(text)) return kind;
+    return "";
+  }
 
   // src/renderer/countdown.ts
   var TICK_MS = 250;
@@ -2268,35 +2284,14 @@
     return any ? JSON.stringify(rest) : "";
   }
   function extractCommand(txt) {
-    let s = txt;
-    for (let depth = 0; depth < 3; depth++) {
-      let parsed;
-      try {
-        parsed = JSON.parse(s);
-      } catch (e) {
-        return typeof s === "string" && s !== txt ? s : null;
-      }
-      if (typeof parsed === "string") {
-        s = parsed;
-        continue;
-      }
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        if (typeof parsed.command === "string") {
-          s = parsed.command;
-          continue;
-        }
-        if (parsed.command && typeof parsed.command === "object" && !Array.isArray(parsed.command)) {
-          s = JSON.stringify(parsed.command);
-          continue;
-        }
-        return null;
-      }
+    let parsed;
+    try {
+      parsed = typeof txt === "string" ? JSON.parse(txt || "{}") : txt;
+    } catch (e) {
       return null;
     }
-    return typeof s === "string" ? s : null;
-  }
-  function permReason(reason) {
-    return String(reason || "").replace(/\s+with args\b[\s\S]*$/, "");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return typeof parsed.command === "string" ? parsed.command : null;
   }
   function callRowOf(id) {
     const quoted = String(id).replace(/[\\"]/g, "\\$&");
@@ -2501,7 +2496,7 @@
     if (answeredPerm.has(ev.request_id)) return;
     if (pendingPerm && pendingPerm.request_id === ev.request_id) return;
     pendingPerm = ev;
-    const reason = permReason(ev.reason);
+    const reason = ev.reason || "";
     $("#perm-tool").textContent = `Tool: ${ev.tool} \u2014 ${reason}`;
     const argsEl = $("#perm-args");
     let txt = ev.args_repr || "";
@@ -2828,18 +2823,12 @@
     switch (ev.type) {
       case "user_message": {
         const said = String(ev.content == null ? "" : ev.content);
-        if (/^Your previous reply contained no visible text/.test(said)) {
+        const note = loopNoteKind(ev, said);
+        if (note) {
           wrap.className = "event internal-note";
           wrap.innerHTML = '<div class="hdr">retry</div>';
           body.className = "body";
-          body.textContent = "the model returned no visible text \u2014 asking again";
-          break;
-        }
-        if (/^ERROR: The previous response hit the max_tokens limit/.test(said)) {
-          wrap.className = "event internal-note";
-          wrap.innerHTML = '<div class="hdr">retry</div>';
-          body.className = "body";
-          body.textContent = "the response hit max_tokens \u2014 asking again, more concisely";
+          body.textContent = NOTE_PROSE[note] || "the loop retried this step";
           break;
         }
         wrap.className = "event user";
@@ -4469,6 +4458,10 @@
       return false;
     }
   }
+  function missingOnThisMachine(e) {
+    if (e && e.code) return e.code === "no_such_file";
+    return /not a \.clc/i.test(String(e && e.message || ""));
+  }
   async function machineWithFile(tab) {
     const path = tab && tab.path;
     if (!path || !/\.clc$/i.test(String(path))) return null;
@@ -4591,7 +4584,7 @@
       return null;
     } catch (e) {
       if (isStale(seq, e)) return null;
-      if (!retried && e && /not a \.clc/i.test(String(e.message || ""))) {
+      if (!retried && missingOnThisMachine(e)) {
         const there = await machineWithFile(tab);
         if (isStale(seq)) return null;
         if (there) {
@@ -5365,7 +5358,7 @@
       if (ev.offset > 0) state.oldestOffset = state.oldestOffset === null ? ev.offset : Math.min(state.oldestOffset, ev.offset);
       ev = ev.event;
     }
-    if (ev && ev.type === "user_message") {
+    if (ev && ev.type === "user_message" && !loopNoteKind(ev, ev.content)) {
       if (state.sseRunLostPending) announceRunLost();
       state.runSettled = false;
       if (!busy) {

@@ -12,6 +12,7 @@ import { agentMode, setMode } from "./env";
 import { els } from "./els";
 import { switchBackendActiveSlot, switchBackendResolved } from "./backend-lifecycle";
 import { connectionLost } from "./conn-lost";
+import { NOTE_PROSE, loopNoteKind } from "./loop-notes";
 import { openPerm } from "./permissions";
 import { currentProject, pageSink } from "./project";
 import { TASK_BASE_H, notice } from "./settings";
@@ -76,6 +77,9 @@ export function announceProjectClaim(claimed, owner?) {
   announce("clutch:project-claim", { claimed: !!claimed, owner: owner || null });
 }
 
+// The loop's notes to the model, by the name the loop wrote them under (the
+// `note` field of a durable user_message, agent/events.py), and the page's own
+// words for each (loop-notes.ts): the kind decides, never the prose.
 export function renderEvent(ev) {
   const wrap = document.createElement("div");
   const body = document.createElement("div");
@@ -86,21 +90,22 @@ export function renderEvent(ev) {
     case "user_message": {
       const said = String(ev.content == null ? "" : ev.content);
       // The loop's own retry notes are durable user_messages (the fold needs
-      // them), but they are not tasks the user typed. Painting them as task
-      // rows is the reported "a paragraph I never wrote shows up in my task
-      // list" — show the fact, quietly, and keep it out of the rollback path.
-      if (/^Your previous reply contained no visible text/.test(said)) {
+      // them, and the model reads them as a user turn), but they are not tasks
+      // the user typed. Painting them as task rows is the reported "a paragraph
+      // I never wrote shows up in my task list" — show the fact, quietly, and
+      // keep it out of the rollback path.
+      //
+      // WHICH fact it is travels in the line's own `note` field, written by the
+      // loop that wrote the line (ui/src/host/run.ts): the page supplies words
+      // for a code it knows, rather than recognising its own prose. The prose is
+      // matched only for a line written before that field existed — a log this
+      // build did not write, and cannot re-label.
+      const note = loopNoteKind(ev, said);
+      if (note) {
         wrap.className = "event internal-note";
         wrap.innerHTML = '<div class="hdr">retry</div>';
         body.className = "body";
-        body.textContent = "the model returned no visible text — asking again";
-        break;
-      }
-      if (/^ERROR: The previous response hit the max_tokens limit/.test(said)) {
-        wrap.className = "event internal-note";
-        wrap.innerHTML = '<div class="hdr">retry</div>';
-        body.className = "body";
-        body.textContent = "the response hit max_tokens — asking again, more concisely";
+        body.textContent = NOTE_PROSE[note] || "the loop retried this step";
         break;
       }
       wrap.className = "event user";

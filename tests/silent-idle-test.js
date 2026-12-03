@@ -31,7 +31,7 @@ const fs = require("fs");
 const path = require("path");
 const {
   check, summary, slicer, uiSource, uiModules, runnableSnippet, stateStub, installRecordLedger,
-  installCountdown,
+  installCountdown, installLoopNotes,
 } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
@@ -207,6 +207,9 @@ installRecordLedger();
 // the meter the final settles (countdown.ts): the real module, because a lost
 // run's final is exactly the frame that has to clear it
 installCountdown();
+// what a user_message IS (loop-notes.ts): addEvent asks before it opens a run, so
+// a retry note is never the frame that announces a lost one
+installLoopNotes();
 
 for (const name of [
   "switchBackend", "dropStaleBackend", "escapeHtml", "renderMarkdown",

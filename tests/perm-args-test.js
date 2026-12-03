@@ -5,11 +5,14 @@
 // 1. FONT — #perm-args (class .args) is a <pre>; with no font-family rule it
 //    fell back to the browser's default fixed-width font, which on zh-CN
 //    Windows is SimSun (宋体) — serif-looking commands in the dialog.
-// 2. BRACE SOUP — the command unwrap only handled one layer ({command: str}).
-//    Double-encoded envelopes ({"command": "{\"command\": \"ls\"}"}), nested
-//    objects and bare JSON strings fell through, and the ask reason line even
-//    embedded the raw args JSON ("... with args {\"command\": ...}"), so the
-//    dialog showed brace-wrapped payload instead of the command.
+// 2. BRACE SOUP — the command unwrap only handled one layer ({command: str}),
+//    and the ask reason line embedded the raw args JSON ("... with args
+//    {...}"). The reason half is the backend's (permission.py writes a sentence,
+//    pinned in section 3); the unwrap half is now ONE parse, the same one the
+//    call itself gets: a nested object, a double-encoded envelope or a bare JSON
+//    string is not a command to the runner either (agent/core/parse.py
+//    parse_arguments, ui/src/host/run-host.ts), so the page shows the payload it
+//    has instead of painting a command that never ran.
 //
 // Like stream-render-test.js this extracts the REAL functions from the renderer
 // and asserts on the real sources, so silent regressions fail here.
@@ -28,41 +31,38 @@ const { fnBody } = slicer(src);
 const extractCommand = new Function(
   "return (" + fnBody("extractCommand") + ");",
 )();
-const permReason = new Function(
-  "return (" + fnBody("permReason") + ");",
-)();
 
-// ---- 1. extractCommand: every payload shape seen in the wild ----
+// ---- 1. extractCommand: one parse — what the call carries is what is shown ----
 const cmd = (o) => extractCommand(JSON.stringify(o));
 check(extractCommand('{"command": "ls -la"}') === "ls -la", "plain envelope -> command");
 check(cmd({ command: "ls -la", comment: "listing" }) === "ls -la", "extra fields tolerated");
-check(cmd({ command: { command: "ls -la" } }) === "ls -la", "nested envelope unwrapped");
+check(extractCommand({ command: "ls -la" }) === "ls -la", "an already-parsed payload works the same");
+check(cmd({ command: { command: "ls -la" } }) === null, "nested envelope is not a command (runner sees an object)");
 check(
-  cmd({ command: JSON.stringify({ command: "ls -la" }) }) === "ls -la",
-  "double-encoded envelope unwrapped",
+  cmd({ command: JSON.stringify({ command: "ls -la" }) }) === '{"command":"ls -la"}',
+  "a double-encoded envelope is shown as the string the tool is handed (it IS the command that runs)",
 );
-check(
-  cmd({ command: JSON.stringify({ command: JSON.stringify({ command: "ls -la" }) }) }) === "ls -la",
-  "triple-encoded envelope unwrapped",
-);
-check(extractCommand('"ls -la"') === "ls -la", "bare JSON string -> command");
+check(extractCommand('"ls -la"') === null, "bare JSON string is not a command (runner sees a string)");
 check(cmd({ comment: "why" }) === null, "object without command -> JSON view, not braces");
 check(cmd({ command: ["ls", "-la"] }) === null, "array command -> JSON view, not braces");
 check(extractCommand("ls -la") === null, "non-JSON text -> JSON view fallback (rendered raw)");
 check(extractCommand("42") === null, "number payload -> null");
 check(extractCommand("") === null, "empty payload -> null");
 
-// ---- 2. permReason: no args dump in the dialog header ----
+// ---- 2. the ask reason is painted as the gate wrote it ----
+// agent/core/permission.py writes a sentence and never appends the args (the
+// args have their own box, filled from args_repr). The page used to strip a
+// legacy "... with args {...}" tail; that was the page editing the gate's
+// answer to fix a display the gate had already stopped producing.
+check(!/function permReason/.test(src), "renderer: no reason-rewriting helper left");
 check(
-  permReason('permission ask: run_command with args {"command": "ls"}') === "permission ask: run_command",
-  "legacy 'with args {...}' suffix stripped",
+  /const reason = ev\.reason \|\| "";/.test(src),
+  "permissions.ts: the header shows ev.reason verbatim",
 );
 check(
-  permReason("access outside the workspace: C:\\outside") === "access outside the workspace: C:\\outside",
-  "escape reason passes through untouched",
+  /Tool: \$\{ev\.tool\} — \$\{reason\}/.test(src),
+  "permissions.ts: the reason is the header's own text, not a paraphrase",
 );
-check(permReason("") === "", "empty reason -> empty");
-check(permReason(null) === "", "null reason -> empty string");
 
 // ---- 2b. otherArgs / argsDetail: a command payload is not only its command ----
 // The args panel is the payload one click away, and the permission dialog is

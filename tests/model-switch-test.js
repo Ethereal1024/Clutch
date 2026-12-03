@@ -127,13 +127,28 @@ async function main() {
     "a session that cannot answer is not a failed save");
 
   // ---- 4. the loop's retry notes stop looking like the user's tasks ---------
+  // The line says what it is: ui/src/host/run.ts writes `note` on the
+  // user_message (agent/events.py declares it), and the page paints by that
+  // name. The two sentences are matched only for a line written before the
+  // field existed — never as the classifier this build relies on.
   const render = read("ui/src/renderer/render-events.ts");
-  check(/\^Your previous reply contained no visible text/.test(render),
-    "the empty-reply note is recognised as the loop's own");
+  const notes = read("ui/src/renderer/loop-notes.ts");
+  const run = read("ui/src/host/run.ts");
+  check(/const note = loopNoteKind\(ev, said\);/.test(render),
+    "the task row asks what kind of user_message this is before painting it");
   check(/event internal-note/.test(render),
-    "and painted as a quiet retry row, not a task with a rollback gesture");
-  check(/\^ERROR: The previous response hit the max_tokens limit/.test(render),
-    "the max_tokens note gets the same treatment");
+    "and a note is a quiet retry row, not a task with a rollback gesture");
+  check(/NOTE_PROSE\[note\]/.test(render),
+    "whose words come from the page's own table (render-events.ts does not print the note's raw text)");
+  check(/note: "empty_response"/.test(run) && /note: "max_tokens"/.test(run),
+    "the loop NAMES both notes it writes, so the row needs no guess");
+  check(/note: str = ""/.test(read("agent/events.py")),
+    "and the field survives the round trip: agent/events.py declares it (an undeclared field is dropped)");
+  check(/if \(ev && ev\.note\) return String\(ev\.note\);/.test(notes),
+    "the reader answers by the field, first and always");
+  check(/Your previous reply contained no visible text/.test(notes) &&
+        /ERROR: The previous response hit the max_tokens limit/.test(notes),
+    "the old sentences survive only as the older-log path (a .clc this build did not write)");
 
   restore();
   summary("model-switch-test.js");

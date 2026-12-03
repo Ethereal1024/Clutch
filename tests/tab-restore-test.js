@@ -360,8 +360,15 @@ function twoTabs(ctx) {
     "and a machine that will not answer is not a holder: silence must never become a machine");
 
   const open = projectFn("openInTab");
-  check(/if \(!retried && e && \/not a \\\.clc\/i\.test/.test(open),
-    "a host refusing the path as 'not a .clc' is what starts that diagnosis — once per open");
+  const missing = projectFn("missingOnThisMachine");
+  check(/if \(!retried && missingOnThisMachine\(e\)\)/.test(open),
+    "a host refusing the path as 'this machine does not have it' is what starts that diagnosis — once per open");
+  check(/if \(e && e\.code\) return e\.code === "no_such_file";/.test(missing),
+    "the trigger reads the host's own code first (agent/api/project.py answers no_such_file), so a " +
+    "refusal says WHAT failed without the page reading English");
+  check(/return \/not a \\\.clc\/i\.test\(String\(\(e && e\.message\) \|\| ""\)\);/.test(missing),
+    "and only a host old enough to send no code at all falls back to the sentence — the upgrade path, " +
+    "never the classifier");
   check(/const there = await machineWithFile\(tab\);/.test(open),
     "and what decides is which live machine has the file, asked after the refusal");
   check(/recordTabMachine\(tab, there\.machine\);[\s\S]{0,400}await openInTab\(tab, moved, readOnly, seq, true\)/.test(open),

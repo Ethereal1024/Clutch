@@ -238,9 +238,26 @@ function installCountdown(ctx) {
   vm.runInThisContext(snippet, { filename: "ui/src/renderer/countdown.ts" });
 }
 
+// The loop's own notes (loop-notes.ts): stream-events.ts asks `loopNoteKind`
+// before it decides a user_message opens a run, and render-events.ts paints the
+// row this answer names. The module is dependency-free, so this installs the REAL
+// one — its own runner pins the wording, and a stub here would let the routing rot
+// unnoticed (a note read as a task clears the run's settlement and can re-announce
+// a run that never went away). Pass a vm context to install it on that page; with
+// no argument it goes on globalThis.
+function installLoopNotes(ctx) {
+  const vm = require("vm");
+  const snippet = rendererScript("loop-notes");
+  if (ctx) {
+    vm.runInContext(snippet, ctx);
+    return ctx;
+  }
+  vm.runInThisContext(snippet, { filename: "ui/src/renderer/loop-notes.ts" });
+}
+
 module.exports = {
   check, summary, slicer, uiSource, uiModules,
   rendererScript, loadRendererModule, stripModuleSyntax, runnableSnippet, stateStub,
-  installRecordLedger, installCountdown,
+  installRecordLedger, installCountdown, installLoopNotes,
   get failures() { return failures; },
 };
