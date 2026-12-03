@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/executors.ts and run `npm run build:host`.
-// source sha256: 1c5ba2e3aed9d34a7def2838c114d8e0c9baf70d830e84eca60fa77a43b6b2c2
+// source sha256: 522477a8ad5c7d19fde7b3ca366f3b8fc1e3875a97f3a8a486d95828f19f1d8c
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -32,7 +32,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 //   base()        the supervisor base a session is claimed on, or null
 //   ready()       make the supervisor answer, when starting it is OURS to do: the
 //                 local one is a child of this app, the far side starts its own
-//   restart()     it is up (or was) and is not answering — reboot it
+//   restart()     it is up (or was) and is not answering — reboot it. Answers
+//                 { ok, code, error } (a failed connect's shape), because a
+//                 refusal is not a failure to recover: the far side may be
+//                 RUNNING something, in which case nothing was touched and
+//                 trying the same thing again is the wrong next move
 //   forward(p)    the port THIS process reaches a session listening on `p` over
 //                 there; the identity when "over there" is here
 //   target()      the machine record, for a tab that has to remember it
@@ -73,7 +77,17 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => { } } =
             base: localBase,
             target: () => null,
             ready: async () => (local && local.wake ? Boolean(await local.wake()) : false),
-            restart: async () => (local && local.wake ? Boolean(await local.wake()) : false),
+            // this machine's supervisor is a child of this app: starting it again is
+            // ours to do, and nothing of the user's is running under it that a wake
+            // would end — hence no refusal branch here, only "it answered" or not.
+            restart: async () => {
+                if (!local || typeof local.wake !== "function") {
+                    return { ok: false, code: "absent", error: "this build has no supervisor of its own to restart" };
+                }
+                if (await local.wake())
+                    return { ok: true };
+                return { ok: false, code: "silent", error: "this machine's supervisor did not answer after a wake" };
+            },
             // the session listens on a port of THIS machine: nothing to forward
             forward: async (port) => ({ localPort: port, close: () => { } }),
         };
@@ -112,11 +126,14 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => { } } =
             ready: async () => Boolean(base()),
             restart: async () => {
                 try {
-                    return Boolean(await hop().lifecycle.restartRemoteServer());
+                    // the hop answers { ok, code, error }: a restart that REFUSED (the far
+                    // side may be running something) is a different fact from one that ran
+                    // and did not recover, and the caller is told which
+                    return await hop().lifecycle.restartRemoteServer();
                 }
                 catch (e) {
                     log(`[executor] restarting ${id} failed: ${(e && e.message) || e}`);
-                    return false;
+                    return { ok: false, code: "unknown", error: `restarting ${id} failed: ${(e && e.message) || e}` };
                 }
             },
             forward: (port) => hop().lifecycle.openSessionForward(port),

@@ -50,7 +50,7 @@ function hopWorld(state) {
       },
       restartRemoteServer: async () => {
         calls.push(["restart"]);
-        return true;
+        return state.refuse ? { ok: false, code: "busy", error: state.refuse } : { ok: true };
       },
     },
     remote: { remoteExec: async () => ({}) },
@@ -143,8 +143,14 @@ async function main() {
   // ---- 4. the far side starts its own supervisor; this client may only ask ----
   check((await far.ready()) === false,
     "ready() on a hop is not this client's to perform, and a hop that is NOT up has answered nothing — so it is not 'ready' either");
-  check((await far.restart()) === true && calls.some((c) => c[0] === "restart"),
+  const rebooted = await far.restart();
+  check(rebooted.ok === true && calls.some((c) => c[0] === "restart"),
     "restart() asks THAT machine to reboot, rather than spawning anything here");
+  state.refuse = "a run is live there";
+  const refused = await far.restart();
+  check(refused.ok === false && refused.code === "busy" && /a run is live there/.test(refused.error || ""),
+    "a restart THAT machine refuses comes back as a refusal — the code and the reason, not a bare false a caller would retry");
+  state.refuse = null;
   const farFwd = await far.forward(30002);
   check(farFwd.localPort === 30002 + 1000 && calls.some((c) => c[0] === "forward" && c[1] === 30002),
     "forward(p) is the hop's own forward: a port here reaches the session listening on p over there");

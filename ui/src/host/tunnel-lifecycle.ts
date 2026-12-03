@@ -27,7 +27,7 @@ function attach(ctx) {
 // nothing in them changed)
 const state = ctx.st;
 const { remoteExec } = ctx.remote;
-const { startCommand, stopServer, remoteServingState } = ctx.bootstrap;
+const { startCommand, stopServer, remoteServingState, remoteRunsInFlight } = ctx.bootstrap;
 const stopExecBridge = () => ctx.bridge.stop();
 
 // `notify` is for teardowns the RENDERER did not ask for. Its own disconnect
@@ -295,23 +295,74 @@ async function collectRemoteDiagnostics() {
   }
 }
 
+// The far server's own restart — the one destructive move in this client.
+//
+// `stopServer` is a `pkill` of every spelling of the server (the session
+// children included: '[a]gent\.server'), so a restart during a live run ends
+// that run, and the run's record then says "the host released this session while
+// the run was in flight". The healer reaches this only when the far supervisor
+// is DOWN or WEDGED — and a supervisor that crashed or idle-exited leaves its
+// children running, so the moment this is most tempting is the moment it costs
+// somebody's work.
+//
+// So it ASKS FIRST, and the question goes to the processes that can answer it:
+// each session child serves `/api/health` with `in_flight`, the same field the
+// supervisor itself reads before it stops a child. Not the supervisor: its
+// sessions live in its memory and it has no verb that lists them, and here it is
+// the very thing that is dead or wedged. Only a measured ZERO may be replaced
+// unattended (see remoteRunsInFlight in tunnel-bootstrap for what "measured"
+// means and why a doubt refuses).
+//
+// The answer is a verdict, not a boolean: "I did not restart it, and nothing
+// over there was touched" and "I restarted it and it did not come back" are
+// different facts, and only one of them is worth saying "restart" about. The
+// refusal's own code ("busy") is what healRound announces.
 async function restartRemoteServer() {
-  if (!state.sshClient || !state.lastStrategy || !state.lastHome) return false;
-  tunnelLog("[heal] restarting remote server");
+  if (!state.sshClient || !state.lastStrategy || !state.lastHome) {
+    return {
+      ok: false,
+      code: "unready",
+      error: "this tunnel has no record of how the far server was started, so it cannot restart it",
+    };
+  }
+  const live = await remoteRunsInFlight(state.lastProbe || {}, HEAL_EXEC_MS);
+  if (!live.measured || live.runs > 0 || live.doubt > 0) {
+    const error = !live.measured
+      ? `the far host could not be asked whether a run is live (${live.why}), so its server was not restarted`
+      : live.runs > 0
+      ? `the far host reports a run in flight in ${live.runs} session${live.runs === 1 ? "" : "s"}, so its server was not restarted`
+      : `the far host has ${live.doubt} session${live.doubt === 1 ? "" : "s"} that could not be asked whether a run is live, so its server was not restarted`;
+    tunnelLog("[heal] " + error);
+    return { ok: false, code: "busy", error };
+  }
+  tunnelLog("[heal] nothing is running on the far side; restarting its server");
   // stopServer proves the port came free: a restart that only *tries* to kill
   // the old process reports "recovered" against the survivor that made the
   // heal necessary, since the survivor is what answers the health poll.
   const stopped = await stopServer(state.lastProbe || {}, state.lastStrategy);
   if (!stopped.ok) {
     tunnelLog(`[heal] port ${REMOTE_API_PORT} still held after the stop:\n` + stopped.diag);
-    return false;
+    return {
+      ok: false,
+      code: "held",
+      error: `the far host's old server would not let go of port ${REMOTE_API_PORT}`,
+    };
   }
   await remoteExec(startCommand(state.lastStrategy, state.lastHome, state.lastProbe || {}));
   const base = state.currentUrl;
-  if (!base) return false;
+  if (!base) {
+    return {
+      ok: false,
+      code: "unready",
+      error: "this tunnel has no session URL to wait on, so it cannot see the far server come back",
+    };
+  }
   const back = await waitForServer(base + "/api/health", 20000);
-  if (back) noteOk("the far server was restarted and answers");
-  return back;
+  if (!back) {
+    return { ok: false, code: "silent", error: "the far server was started again and did not answer" };
+  }
+  noteOk("the far server was restarted and answers");
+  return { ok: true };
 }
 
 // The health poll failed, but the far host reports its server SERVING (or
@@ -459,13 +510,15 @@ async function healOnce() {
 // sentence for whoever reads it. Both travel (stopTunnel -> notifyEnd ->
 // `tunnel:ended`'s `reason`), so the dialog a user sees names the same failure the
 // log recorded: while a round only had a sentence, the window could say nothing but
-// "lost the remote connection" and the one thing that tells the three cases apart —
-// the far side is fine and the forward is not / the restart did not recover / the
-// wire itself is unusable — died in a line nobody but a bug report ever read.
+// "lost the remote connection" and the one thing that tells the cases apart —
+// the far side is fine and the forward is not / the far side is running
+// something so it was not restarted / the restart did not recover / the wire
+// itself is unusable — died in a line nobody but a bug report ever read.
 //
 // `remoteTouched` says whether this round ran the far server's OWN restart — the one
 // move here that ends runs in flight, and therefore the one that is not worth
-// repeating on a hunch (see healOnce).
+// repeating on a hunch (see healOnce). A restart that REFUSED touched nothing, so
+// it is asked again with the rest.
 async function healRound() {
   let remoteTouched = false;
   try {
@@ -502,14 +555,24 @@ async function healRound() {
       };
     }
     // DOWN (nothing is listening) or WEDGED (bound, not answering): the far
-    // server itself is broken, and replacing it is the only way back
-    remoteTouched = true;
-    const ok = await restartRemoteServer();
-    if (ok) {
+    // server itself is broken, and replacing it is the only way back — but only
+    // after the far host has been asked whether anything is RUNNING there. A
+    // `pkill` ends every run in flight on that machine, so a restart that cannot
+    // prove the far side idle is a refusal, and a refusal touched nothing: it is
+    // the one non-recovery this round may be asked once more about.
+    const restarted = await restartRemoteServer();
+    remoteTouched = restarted.code !== "busy";
+    if (restarted.ok) {
       tunnelLog("[heal] backend recovered");
       return { verdict: null, remoteTouched };
     }
-    return { verdict: { code: "restart", detail: "the restart did not recover" }, remoteTouched };
+    if (restarted.code === "busy") {
+      return { verdict: { code: "busy", detail: restarted.error }, remoteTouched };
+    }
+    return {
+      verdict: { code: "restart", detail: restarted.error || "the restart did not recover" },
+      remoteTouched,
+    };
   } catch (e) {
     return {
       verdict: { code: "wire", detail: "the tunnel could not be used (" + ((e && e.message) || e) + ")" },

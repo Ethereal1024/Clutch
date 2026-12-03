@@ -98,7 +98,7 @@ function fakeTunnel(proof, primary) {
     statusOf: () => state.primary,
     primaryTunnel: () => ({ tunnelId: "me@own.example:22" }),
     tunnelFor: () => null,
-    restartRemoteServer: async () => true,
+    restartRemoteServer: async () => ({ ok: true }),
     openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
     onTunnelEnd: () => {},
     onHopChanged: () => {},

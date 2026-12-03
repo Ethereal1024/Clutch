@@ -170,7 +170,7 @@ function sharedHopCore(sessions) {
         sessions.calls.forwards.push(port);
         return { localPort: port + 1000, close: () => {} };
       },
-      restartRemoteServer: async () => true,
+      restartRemoteServer: async () => ({ ok: true }),
     },
   };
   const tunnelModule = {

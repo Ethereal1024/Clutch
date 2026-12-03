@@ -54,7 +54,7 @@ function fakeTunnel() {
     // a live hop always names the machine it is open to: the default endpoint
     // ("the hop that is serving") is that machine, not "anything that is up"
     tunnelStatus: () => Object.assign({ target: TARGET }, state.status),
-    restartRemoteServer: async () => true,
+    restartRemoteServer: async () => ({ ok: true }),
     openSessionForward: async (port) => {
       state.forwards.push(port);
       // OS-assigned local port: a fresh one per open, like the real forwarder

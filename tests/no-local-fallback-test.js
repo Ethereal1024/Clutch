@@ -166,7 +166,7 @@ function fakeTunnel(status) {
   const lifecycle = {
     // a live hop names the machine it is open to; "up" alone is not an answer
     tunnelStatus: () => Object.assign({ target: TARGET }, state.status),
-    restartRemoteServer: async () => true,
+    restartRemoteServer: async () => ({ ok: true }),
     openSessionForward: async (port) => {
       state.forwards.push(port);
       return { localPort: port + 1000, close: () => {} };

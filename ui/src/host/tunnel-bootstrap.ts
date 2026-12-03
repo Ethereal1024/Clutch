@@ -368,6 +368,145 @@ async function remoteServingState(probe, timeoutMs?) {
   return "WEDGED";
 }
 
+// ---- what is RUNNING behind that port ----
+//
+// The far server's restart is a `pkill` of every spelling of the server
+// (SERVER_PATTERNS), the session children ('[a]gent\.server') included, so a
+// restart during a live run ends that run — its record then says "the host
+// released this session while the run was in flight", which is the field
+// sentence a healer caused by healing. The moment the restart is most tempting
+// is the moment it costs most: a supervisor that crashed or idle-exited leaves
+// its children running, since their stdio is the log and not the parent.
+//
+// Nobody above this can answer "is anything running there?" — the supervisor
+// keeps its sessions in memory and exposes no verb that lists them, and on the
+// only path that restarts it, it is DOWN or WEDGED. The children can answer,
+// each for itself: every session child serves `/api/health` with `in_flight`,
+// the same field the supervisor reads before it stops one
+// (agent/supervisor.py `session_run_state`). Which ports they are on is a
+// question for the process table and nothing else: a child is started with
+// `--port 0`, so the kernel picks the port and only the child's own sockets
+// know it. Hence /proc: find the children by argv, read their listening socket
+// inodes, match them against the kernel's socket table, ask each port.
+//
+// THREE answers, and a doubt is not a yes:
+//   runs   a child proved a run in flight (in_flight: true)
+//   doubt  a child exists and could not be asked — no listening socket yet, an
+//          answer we cannot read, a socket we cannot attribute
+//   measured: false  nothing could be asked at all (no interpreter to run this
+//          with, no procfs to look at, or an answer that never arrived)
+// Only a measured ZERO may be replaced by an unattended restart: the whole point
+// of the question is that a wrong "idle" ends somebody's work.
+const RUNS_VERDICT = "__CLUTCH_RUNS__";
+
+// The python that does the asking. It is python-only on purpose: the answer is a
+// field in an HTTP JSON body, and a host with no interpreter has no JSON tool —
+// a `grep` at the socket table would answer "which ports are open", which is a
+// different question, and reading its silence as "nothing is running" is exactly
+// the guess this probe exists to remove. Such a host answers `measured: false`,
+// and the caller must not act on a far side it could not ask.
+//
+// No double quotes and no `$` anywhere below: the whole source rides inside one
+// double-quoted `-c` argument (see pyBin / remoteRunningCmd for the same shape).
+const RUNS_PROBE_PY = [
+  "import glob,json,os,urllib.request",
+  // a session child, by ARGV TOKEN — never by substring: the supervisor's own
+  // spellings (agent.supervisor / agent-supervisor) must not match, and neither
+  // may this command line itself, which carries these words as data.
+  "def child(a):",
+  "    for i,t in enumerate(a):",
+  "        if t.rsplit('/',1)[-1] in ('agent-server','agent-server.exe'): return True",
+  "        if t=='-m' and i+1<len(a) and a[i+1]=='agent.server': return True",
+  "    return False",
+  // the ports this process LISTENS on: its socket inodes, looked up in the
+  // kernel's table (st 0A = LISTEN), for v4 and v6 alike
+  "def ports(pid):",
+  "    inos=set()",
+  "    for fd in glob.glob('/proc/%d/fd/*'%pid):",
+  "        try: t=os.readlink(fd)",
+  "        except OSError: continue",
+  "        if t.startswith('socket:[') and t.endswith(']'): inos.add(t[8:-1])",
+  "    out=[]",
+  "    for f in ('/proc/net/tcp','/proc/net/tcp6'):",
+  "        try: rows=open(f).read().splitlines()[1:]",
+  "        except OSError: continue",
+  "        for r in rows:",
+  "            p=r.split()",
+  "            if len(p)<10 or p[3]!='0A': continue",
+  "            if p[9] not in inos: continue",
+  "            try: out.append(int(p[1].rsplit(':',1)[1],16))",
+  "            except ValueError: pass",
+  "    return out",
+  // the child's own answer about itself: True/False, or None for "could not be
+  // told" — which is never False (agent/supervisor.py makes the same split)
+  "def live(port):",
+  "    try:",
+  "        with urllib.request.urlopen('http://127.0.0.1:%d/api/health'%port,timeout=2) as r:",
+  "            b=json.loads(r.read().decode('utf-8','replace'))",
+  "    except Exception: return None",
+  "    if isinstance(b,dict) and 'in_flight' in b: return bool(b['in_flight'])",
+  "    return None",
+  // no procfs (a Mac, a BSD): this probe cannot look at all, and must say so
+  // rather than report the zero children it found in a table that is not there
+  "if not os.path.isdir('/proc/self'):",
+  `    print('${RUNS_VERDICT} NOPROC')`,
+  "    raise SystemExit",
+  "runs=0",
+  "doubt=0",
+  "me=os.getpid()",
+  "for d in glob.glob('/proc/[0-9]*'):",
+  "    pid=int(d.rsplit('/',1)[-1])",
+  "    if pid==me: continue",
+  "    try: a=open(d+'/cmdline','rb').read().decode('utf-8','replace').split('\\0')",
+  "    except OSError: continue",
+  "    while a and a[-1]=='': a.pop()",
+  "    if not a or not child(a): continue",
+  "    ps=ports(pid)",
+  "    if not ps:",
+  "        doubt+=1",
+  "        continue",
+  "    for p in ps:",
+  "        v=live(p)",
+  "        if v is None: doubt+=1",
+  "        elif v: runs+=1",
+  `print('${RUNS_VERDICT} %d %d'%(runs,doubt))`,
+];
+
+function remoteRunsCmd(probe) {
+  return `${pyBin(probe)} -c "${RUNS_PROBE_PY.join("\n")}" 2>/dev/null`;
+}
+
+// What the probe's own answer means. "" / unparseable is not "zero": only the
+// marker followed by two counts is a measurement, and everything else is the
+// honest `measured: false` with the reason a refusal sentence can quote.
+function parseRunsVerdict(out) {
+  const s = String(out || "");
+  const unmeasured = (why) => ({ measured: false, runs: 0, doubt: 0, why });
+  const at = s.lastIndexOf(RUNS_VERDICT);
+  if (at < 0) return unmeasured("the far host did not answer");
+  const rest = s.slice(at + RUNS_VERDICT.length).trim().split(/\s+/);
+  if (rest[0] === "NOPROC") return unmeasured("the far host has no /proc to look at what is running");
+  const runs = Number(rest[0]);
+  const doubt = Number(rest[1]);
+  if (!Number.isInteger(runs) || !Number.isInteger(doubt) || runs < 0 || doubt < 0) {
+    return unmeasured("the far host's answer could not be read");
+  }
+  return { measured: true, runs, doubt, why: "" };
+}
+
+async function remoteRunsInFlight(probe, timeoutMs?) {
+  if (!probe || !probe.python) {
+    return {
+      measured: false,
+      runs: 0,
+      doubt: 0,
+      why: "there is no interpreter on the far host to ask with",
+    };
+  }
+  const out = (await remoteExec(remoteRunsCmd(probe), timeoutMs)).stdout || "";
+  return parseRunsVerdict(out);
+}
+
 // Wait for the port to go quiet after a stop. The verdict is the last one
 // observed: anything but UP means nothing is holding 8890 any more.
 async function waitForRemotePortFree(probe, timeoutMs) {
@@ -979,6 +1118,8 @@ return {
   stopServer,
   remoteRunningCmd,
   remoteServingState,
+  remoteRunsCmd,
+  remoteRunsInFlight,
   chooseStrategy,
   noStrategyError,
   installServer,
@@ -1006,6 +1147,8 @@ module.exports = require("./tunnel-core").compatSurface(
     "stopServer",
     "remoteRunningCmd",
     "remoteServingState",
+    "remoteRunsCmd",
+    "remoteRunsInFlight",
     "chooseStrategy",
     "noStrategyError",
     "installServer",

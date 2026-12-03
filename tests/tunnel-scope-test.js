@@ -229,7 +229,7 @@ function makeCore(tunnel) {
         // a real hop hands out whatever local port it got: never the same twice
         return { localPort: 20000 + tunnel.forwards.length, close: () => {} };
       },
-      restartRemoteServer: async () => true,
+      restartRemoteServer: async () => ({ ok: true }),
     },
   };
   const tunnelModule = {

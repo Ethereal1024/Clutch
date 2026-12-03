@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 6879026ecc7ecf6beec212b1ed5076337db8b0e3b0e968cde0d6f730713490ed
+// source sha256: 193771c38a4940e1b1de8655b00b4262421123bc870e381dfe4849b7bae2200b
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -382,13 +382,19 @@ function createHostCore(deps) {
         let res = await sessions.supervisorSessionStart(supBase);
         if (res.error) {
             // it is up (or was) and is not answering: a remote supervisor idle-exited,
-            // a local one crashed between the wake and the ask. Reboot and ask once.
-            log(`[backend] slot ${key} session start failed on ${ex.id} (${res.error}); restarting its supervisor`);
-            const ok = await ex.restart();
-            if (ok) {
+            // a local one crashed between the wake and the ask. Reboot and ask once —
+            // unless the reboot was REFUSED, which is a different fact: the far host
+            // may be running something a restart would kill, so nothing was touched and
+            // the slot's own failure (with the far side's words) stands.
+            log(`[backend] slot ${key} session start failed on ${ex.id} (${res.error}); asking ${ex.id} to restart`);
+            const restarted = await ex.restart();
+            if (restarted && restarted.ok) {
                 res = await sessions.supervisorSessionStart(ex.base() || supBase);
                 if (res.error)
                     log(`[backend] slot ${key} session retry failed: ${res.error}`);
+            }
+            else if (restarted && restarted.error) {
+                log(`[backend] slot ${key} not restarted: ${restarted.error}`);
             }
         }
         if (res.error)

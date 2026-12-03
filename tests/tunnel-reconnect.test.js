@@ -74,6 +74,13 @@ const remote = {
   // does the start command actually bring a supervisor up? A start that runs and
   // leaves the port empty is the one failure the verdict has to carry by itself.
   startFails: false,
+  // What is RUNNING behind that port — the question a restart asks before its
+  // pkill: `runs` sessions answered a run in flight, `doubt` session children
+  // could not be asked whether one is, and `procfs: false` is a host this probe
+  // cannot look at at all (a Mac, a BSD).
+  runs: 0,
+  doubt: 0,
+  procfs: true,
   stopped: 0,
   started: 0,
   commands: [],
@@ -89,6 +96,9 @@ const remote = {
     installFails = false,
     measurable = true,
     startFails = false,
+    runs = 0,
+    doubt = 0,
+    procfs = true,
   } = {}) {
     this.bound = bound;
     this.serving = serving;
@@ -97,6 +107,9 @@ const remote = {
     this.installFails = installFails;
     this.measurable = measurable;
     this.startFails = startFails;
+    this.runs = runs;
+    this.doubt = doubt;
+    this.procfs = procfs;
     this.stopped = 0;
     this.started = 0;
     this.commands = [];
@@ -106,6 +119,13 @@ const remote = {
 
 function fakeRemoteExec(cmd) {
   remote.commands.push(cmd);
+  // what the far host says is RUNNING behind its port — the restart's question,
+  // asked before it pkills anything (see tunnel-bootstrap remoteRunsCmd). Answered
+  // before the /api/health branch below: this command carries that path as text.
+  if (cmd.includes("__CLUTCH_RUNS__")) {
+    const said = remote.procfs ? `__CLUTCH_RUNS__ ${remote.runs} ${remote.doubt}` : "__CLUTCH_RUNS__ NOPROC";
+    return Promise.resolve({ code: 0, stdout: said + "\n", stderr: "" });
+  }
   // The start and the wait for its own port are ONE command now: the machine that
   // owns the port answers both, and its last line is the verdict. So the fake
   // executes that command as a world would — run the start, then say what a wait
@@ -711,6 +731,155 @@ async function main() {
       "and the teardown itself is unchanged: the verdict is a passenger, not a new step");
   }
 
+  // ---- 6d. ask before the destructive act: a far side that may be RUNNING
+  //          something is not pkilled by a healer ----
+  //
+  // `restartRemoteServer` is a `pkill` of every session child, and the healer
+  // reaches it exactly when the supervisor is DOWN or WEDGED — which is when a
+  // crashed or idle-exited supervisor's children are still running (their stdio
+  // is the log, not the parent). So the far host is asked first, and the ones
+  // asked are the children: each serves /api/health with `in_flight`, the same
+  // field the supervisor reads before it stops one. Only a measured ZERO may be
+  // replaced unattended — a run in flight, a child that would not answer, a host
+  // this probe cannot look at, and a host with nothing to ask with all refuse,
+  // and a refusal touched nothing (which is why it is not a "restart failed").
+  for (const flavour of [
+    {
+      what: "a run in flight",
+      runs: 1,
+      doubt: 0,
+      procfs: true,
+      says: /1 session, so its server was not restarted/,
+    },
+    {
+      what: "a session that would not answer",
+      runs: 0,
+      doubt: 1,
+      procfs: true,
+      says: /could not be asked whether a run is live/,
+    },
+    {
+      what: "a host with no /proc to look at",
+      runs: 0,
+      doubt: 0,
+      procfs: false,
+      says: /no \/proc to look at what is running/,
+    },
+  ]) {
+    const { state } = require("../ui/tunnel-core");
+    const { healOnce, onTunnelEnd } = hop.lifecycle;
+
+    remote.reset({ bound: false, serving: false, version: VERSION }); // the supervisor is gone
+    remote.runs = flavour.runs;
+    remote.doubt = flavour.doubt;
+    remote.procfs = flavour.procfs;
+    state.sshClient = { end() {} };
+    state.localSrv = null;
+    state.lastProbe = probeFor(); // carries the python3 the question is asked with
+    state.lastStrategy = "pylibs";
+    state.currentUrl = "http://127.0.0.1:1"; // a forward nobody serves
+    state.wasDisconnected = false;
+
+    let heard = null;
+    const off = onTunnelEnd((id, url, reason) => (heard = { id, url, reason }));
+    await healOnce();
+    off();
+    state.sshClient = null;
+
+    check(
+      remote.stopped === 0 && remote.started === 0 && !remote.commands.some((c) => c.includes("pkill")),
+      `${flavour.what}: nothing on the far host was killed or started`
+    );
+    check(
+      heard && heard.reason && heard.reason.code === "busy" && flavour.says.test(heard.reason.detail || ""),
+      `${flavour.what}: the round says so instead of "the restart did not recover": ` +
+        JSON.stringify(heard && heard.reason)
+    );
+  }
+
+  // ---- 6e. …and a far host that PROVES nothing is running is restarted ----
+  //
+  // The gate must not turn "a run may be live there" into "never heal": the
+  // ordinary crash-and-restart is still the only way back, and it is still taken
+  // once the answer is a measured zero.
+  {
+    const http = require("http");
+    const { state } = require("../ui/tunnel-core");
+    const { healOnce, onTunnelEnd } = hop.lifecycle;
+
+    remote.reset({ bound: false, serving: false, version: VERSION }); // the supervisor is gone
+    // the local forward the claims name: it answers only once the far server is
+    // BACK, which is exactly what the restart has to wait for
+    const local = http.createServer((req, res) => {
+      if (!remote.started) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok": true}');
+    });
+    await new Promise((r) => local.listen(0, "127.0.0.1", r));
+
+    state.sshClient = { end() {} };
+    state.localSrv = null;
+    state.lastProbe = probeFor();
+    state.lastStrategy = "pylibs";
+    state.currentUrl = `http://127.0.0.1:${local.address().port}`;
+    state.wasDisconnected = false;
+
+    let ends = 0;
+    const off = onTunnelEnd(() => ends++);
+    await healOnce();
+    off();
+    state.sshClient = null;
+    await new Promise((r) => local.close(r));
+
+    check(ends === 0, "a far host that proves nothing is running is restarted, and the hop survives: no teardown");
+    check(
+      remote.stopped >= 1 && remote.started === 1,
+      `the ordinary crash-and-restart still happens (stopped=${remote.stopped}, started=${remote.started})`
+    );
+  }
+
+  // ---- 6f. the question itself: asked of the children, on their own ports ----
+  //
+  // A session child is started with `--port 0`, so only its own sockets know
+  // where it listens: the ports come out of /proc (its argv, its socket inodes,
+  // the kernel's LISTEN table), and then each one is asked. A host with no
+  // interpreter cannot answer this question at all, and an unasked host is not
+  // an idle one — so the probe says `measured: false` instead of running a shell
+  // grep at the socket table and calling its silence "nothing is running".
+  {
+    const { remoteRunsCmd, remoteRunsInFlight } = hop.bootstrap;
+    const runs = remoteRunsCmd(PROBE);
+    check(
+      /\/proc\/net\/tcp/.test(runs) && /\/proc\/net\/tcp6/.test(runs) && /'0A'/.test(runs),
+      "the probe finds each child's listening ports in the kernel's own socket table"
+    );
+    check(
+      /agent\.server/.test(runs) && /agent-server/.test(runs),
+      "…for every spelling a session child can take"
+    );
+    check(
+      !/agent\.supervisor|agent-supervisor/.test(runs),
+      "and not for the supervisor's: a supervisor is not a run, and replacing it is what the question is about"
+    );
+    check(
+      /\/api\/health/.test(runs) && /in_flight/.test(runs),
+      "the answer it asks for is the child's own in_flight — the field the supervisor reads before it stops one"
+    );
+    const noPy = await remoteRunsInFlight({ os: "Linux", arch: "x86_64" }, 2000);
+    check(
+      noPy.measured === false && /no interpreter/.test(noPy.why || ""),
+      "a far host with no python3 is not measurable, rather than 'nothing is running'"
+    );
+    const src = runs.slice(runs.indexOf('-c "') + 4, runs.lastIndexOf('"'));
+    check(
+      !/["$`]/.test(src),
+      "the source rides inside one double-quoted argument: no quote of its own, and nothing the shell would expand"
+    );
+  }
+
   // ---- 7. the paths a fake remote cannot reach, asserted on the source ----
   //
   // report #4 (0.1.47: "still stuck on Starting tunnel…", deterministic, on a good
@@ -740,9 +909,21 @@ async function main() {
     /stopServer\(state\.lastProbe \|\| \{\}, state\.lastStrategy\)/.test(LIFECYCLE_SRC),
     "the healer's restart proves the old process actually went away"
   );
+  const restartSrc = LIFECYCLE_SRC.split("async function restartRemoteServer")[1].split("async function healOnce")[0];
   check(
-    /return false;/.test(LIFECYCLE_SRC.split("async function restartRemoteServer")[1].split("async function healOnce")[0]),
-    "…and reports a restart it could not perform as a failure, not as 'recovered'"
+    /remoteRunsInFlight\(state\.lastProbe \|\| \{\}, HEAL_EXEC_MS\)/.test(restartSrc) &&
+      restartSrc.indexOf("await remoteRunsInFlight(") < restartSrc.indexOf("await stopServer("),
+    "…asks the far host what is RUNNING there before it pkills anything"
+  );
+  check(
+    /ok: false, code: "busy"/.test(restartSrc),
+    "…and answers a refusal with its own code, instead of the boolean that could only say 'did not recover'"
+  );
+  check(
+    /code: "held"/.test(restartSrc) &&
+      /code: "silent"/.test(restartSrc) &&
+      (restartSrc.match(/ok: false/g) || []).length === (restartSrc.match(/\bcode: "/g) || []).length,
+    "every way it can fail is a verdict of its own: the port would not let go, or the far server did not answer"
   );
   check(
     /const STOP_GRACE_MS/.test(BOOTSTRAP_SRC) && /waitForRemotePortFree/.test(BOOTSTRAP_SRC),
@@ -787,13 +968,16 @@ async function main() {
   // told "lost the remote connection" while the log knew which of the three it was.
   const roundSrc = LIFECYCLE_SRC.split("async function healRound")[1].split("async function startHealing")[0];
   check(
-    ["forward", "restart", "wire"].every((c) => roundSrc.includes(`code: "${c}"`)),
-    "every way a round can fail has its own code: the forward is dead, the restart did not recover, or the wire is unusable"
+    ["forward", "restart", "busy", "wire"].every((c) => roundSrc.includes(`code: "${c}"`)),
+    "every way a round can fail has its own code: the forward is dead, the far side may be running " +
+      "something, the restart did not recover, or the wire is unusable"
   );
   check(
-    (roundSrc.match(/remoteTouched = true;/g) || []).length === 1 &&
-      roundSrc.indexOf("remoteTouched = true;") < roundSrc.indexOf("await restartRemoteServer()"),
-    "which the round marks at the restart and nowhere else: a restart ends runs, a rebound forward does not"
+    /let remoteTouched = false;/.test(roundSrc) &&
+      /remoteTouched = restarted\.code !== "busy";/.test(roundSrc) &&
+      roundSrc.indexOf("await restartRemoteServer()") < roundSrc.indexOf("remoteTouched = restarted.code"),
+    "which the round marks at the restart and nowhere else — and a REFUSED restart marks nothing, " +
+      "so it is the one failure the round asks again about"
   );
   const healOnceSrc = LIFECYCLE_SRC.split("async function healOnce")[1].split("async function healRound")[0];
   check(/function healSentence\(verdict\)/.test(LIFECYCLE_SRC) &&

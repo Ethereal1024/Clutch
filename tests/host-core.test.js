@@ -105,7 +105,7 @@ function makeCore({ tunnel = { active: false, url: null }, over = {} } = {}) {
           sessions.calls.forwards.push(port);
           return { localPort: port + 1000, close: () => (sessions.calls.forwards.closed = true) };
         }),
-      restartRemoteServer: over.restartRemoteServer || (async () => true),
+      restartRemoteServer: over.restartRemoteServer || (async () => ({ ok: true })),
     },
   };
   // the hop module's surface (ui/ssh-tunnel.ts): primaryTunnel / tunnelFor / listTunnels
@@ -207,7 +207,7 @@ async function main() {
     let restarts = 0;
     const { core } = makeCore({
       tunnel: { active: true, url: FAR_BASE },
-      over: { sessions, restartRemoteServer: async () => ++restarts && true },
+      over: { sessions, restartRemoteServer: async () => (++restarts, { ok: true }) },
     });
     const url = await core.ensureSlotBackend(fakeWin(5));
     assert.strictEqual(restarts, 1, "dead remote supervisor triggers one restart");
@@ -721,7 +721,7 @@ async function main() {
     sessions.supervisorSessionStart = async () => ({ error: "no python on the far side" });
     const { core, state, localStarts } = makeCore({
       tunnel: { active: true, url: FAR_BASE },
-      over: { restartRemoteServer: async () => false, sessions },
+      over: { restartRemoteServer: async () => ({ ok: false, code: "busy", error: "a run is live there" }), sessions },
     });
     const w = fakeWin(25);
     core.setSlotTarget(w.id, "tab-far", { kind: "executor", target: FAR });
@@ -731,6 +731,10 @@ async function main() {
       "and the log says which it was: " + JSON.stringify(state.logs.filter((l) => /tab-far/.test(l))));
     assert(!state.logs.some((l) => /falling back to a local session/.test(l)),
       "the old fallback line is not printed for this slot");
+    // …and a restart that was REFUSED (a run would have been killed) is said
+    // out loud, rather than looking like the healer never tried
+    assert(state.logs.some((l) => /not restarted: a run is live there/.test(l)),
+      "a refused restart is logged with the far side's reason: " + JSON.stringify(state.logs));
     // …and the renderer gets that reason, not a bare "no session": the field
     // report was a user told to connect in the picker while the picker WAS
     // connected, because the page had to guess a cause it could not see
@@ -991,7 +995,7 @@ async function main() {
             sessions.calls.forwards.push({ id, port });
             return { localPort: port + (id === OTHER_ID ? 2000 : 1000), close: () => {} };
           },
-          restartRemoteServer: async () => true,
+          restartRemoteServer: async () => ({ ok: true }),
         },
       };
     };

@@ -50,7 +50,7 @@ function fakeTunnel() {
   function lifecycle(id, status, forward) {
     const lc = {
       tunnelStatus: () => status,
-      restartRemoteServer: async () => true,
+      restartRemoteServer: async () => ({ ok: true }),
       openSessionForward: async (port) => {
         forwards.push([id, port]);
         return { localPort: forward(port), close: () => {} };
