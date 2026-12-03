@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/ssh-tunnel.ts and run `npm run build:host`.
-// source sha256: 10c7c30c479567f4d36ffdded2a7e9f5b7618a22aea388a526cfcc0cc282558b
+// source sha256: 85af3b737f8977fbf8e399e265c38759abdcbd5d9c6e50123fa71ce80e08adb2
 
 "use strict";
 // SSH tunnel (ssh2) to a remote clutch-server, embedded in the Electron main
@@ -52,10 +52,10 @@ function watchEnd(st) {
     if (watching.has(st))
         return;
     watching.add(st);
-    st.endListeners.add((id, url) => {
+    st.endListeners.add((id, url, reason) => {
         for (const cb of endWatchers) {
             try {
-                cb(id, url);
+                cb(id, url, reason);
             }
             catch (e) {
                 /* a watcher may not break the teardown under it */
@@ -63,9 +63,12 @@ function watchEnd(st) {
         }
     });
 }
-// (cb(id, url)) => unsubscribe. `id` is the tunnel's key (null for the window's
-// own, un-named tunnel) and `url` the forward that died — the two facts a shell
-// needs to release only the claims that hop was carrying.
+// (cb(id, url, reason)) => unsubscribe. `id` is the tunnel's key (null for the window's
+// own, un-named tunnel), `url` the forward that died — the two facts a shell needs to
+// release only the claims that hop was carrying — and `reason` the caller's own
+// verdict when it had one (the healer's `{ code, detail }`: why this hop was given up
+// on). Passed through, never derived here: the shell knows which hops ended, the
+// healer is the only thing that knows why.
 function onTunnelEnd(cb) {
     if (typeof cb !== "function")
         return () => { };

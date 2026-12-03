@@ -37,7 +37,12 @@ const stopExecBridge = () => ctx.bridge.stop();
 // to a port nobody serves: the SSE stream ends silently (the window shows a
 // run that is not there) and Stop posts the cancel into nothing while the
 // remote session keeps running -- unreachable, and unable to be stopped.
-async function stopTunnel(notify = false) {
+//
+// `verdict` is WHY, when the caller knows: the healer's own last round (code +
+// sentence). It rides along to the window so the dialog can name the failure the
+// log recorded instead of the generic "lost the remote connection" — a wire that
+// died on its own has no verdict to give, and that is an honest null.
+async function stopTunnel(notify = false, verdict = null) {
   tunnelLog("[disconnect] stopTunnel");
   // WHICH hop this is, and which URL it was serving, read BEFORE the teardown
   // clears them: an end notification that cannot name its own tunnel makes every
@@ -78,15 +83,21 @@ async function stopTunnel(notify = false) {
   announceHop();
   // intentional disconnects are caller-managed; an unexpected death (the ssh
   // 'end' event) and a teardown the caller flags both notify
-  if (notify) notifyEnd(endedId, endedUrl);
+  if (notify) notifyEnd(endedId, endedUrl, verdict);
 }
 
-function notifyEnd(id = state.id, url = null) {
+// The one announcement of an end, and the only place a listener hears it: which
+// hop, which URL it was serving, and WHY when the caller had a verdict (the
+// healer's last round). The three travel together because they answer three
+// different questions — which claims to drop, which forward died, and what to tell
+// the user — and a listener that had to ask for the third elsewhere would be
+// guessing at the thing this file just decided.
+function notifyEnd(id = state.id, url = null, verdict = null) {
   if (state.wasDisconnected) return; // both stopTunnel and the ssh 'end' event fire; emit once
   state.wasDisconnected = true;
   for (const cb of state.endListeners) {
     try {
-      cb(id, url);
+      cb(id, url, verdict);
     } catch (e) {
       /* listener errors are non-fatal */
     }
@@ -408,15 +419,19 @@ async function healOnce() {
   state.healing = ticket;
   try {
     let round = await healRound();
-    if (round.why && !round.remoteTouched) {
-      tunnelLog(`[heal] ${round.why}; one more tick in ${HEAL_RETRY_MS}ms`);
+    if (round.verdict && !round.remoteTouched) {
+      tunnelLog(`[heal] ${healSentence(round.verdict)}; one more tick in ${HEAL_RETRY_MS}ms`);
       await new Promise((r) => setTimeout(r, HEAL_RETRY_MS));
       // the wait may have outlived the tunnel (a teardown, or a fresh connect that
       // took over): there is nothing left to heal and nothing to announce
       if (!state.sshClient || !state.currentUrl) return;
       round = await healRound();
     }
-    if (!round.why) return;
+    // the LAST round's verdict is the one that is announced: it is the one the
+    // teardown is happening because of, and it is what the window's dialog will
+    // read — the first round's reason is history by then
+    const verdict = round.verdict;
+    if (!verdict) return;
     // Whatever this round judged, it judged THIS hop. A different client here is
     // a hop that was replaced while the round was asking (a teardown, a fresh
     // connect): its verdict is about a wire nobody is using, and acting on it
@@ -425,26 +440,33 @@ async function healOnce() {
       tunnelLog("[heal] the hop changed while this round was asking; verdict dropped");
       return;
     }
-    tunnelLog("[heal] " + round.why + "; collecting diagnostics + tearing down");
+    tunnelLog("[heal] " + healSentence(verdict) + "; collecting diagnostics + tearing down");
     await collectRemoteDiagnostics();
     if (state.sshClient !== ticket.hop || !state.currentUrl) return;
     // notify: this teardown is not the renderer's own. stopTunnel nulls
     // state.sshClient before end(), so the ssh 'end' handler is suppressed by its
     // currency guard and would never tell anyone: without the flag the
     // renderer keeps a dead session URL and its Stop button posts into it.
-    await stopTunnel(true); // onEnd -> renderer raises the reconnect dialog
+    await stopTunnel(true, verdict); // onEnd -> renderer raises the reconnect dialog
   } finally {
     if (state.healing === ticket) state.healing = null;
   }
 }
 
-// One round of the question above, with its own verdict: `why` is null when the
-// session answers again through a forward that is up, and the sentence that says
-// what was wrong when it does not. `remoteTouched` says whether this round ran the
-// far server's OWN restart — the one move here that ends runs in flight, and
-// therefore the one that is not worth repeating on a hunch (see healOnce).
+// One round of the question above, with its own verdict: `verdict` is null when the
+// session answers again through a forward that is up, and otherwise the round's own
+// answer in two halves — a `code` for whoever has to act on it, and a `detail`
+// sentence for whoever reads it. Both travel (stopTunnel -> notifyEnd ->
+// `tunnel:ended`'s `reason`), so the dialog a user sees names the same failure the
+// log recorded: while a round only had a sentence, the window could say nothing but
+// "lost the remote connection" and the one thing that tells the three cases apart —
+// the far side is fine and the forward is not / the restart did not recover / the
+// wire itself is unusable — died in a line nobody but a bug report ever read.
+//
+// `remoteTouched` says whether this round ran the far server's OWN restart — the one
+// move here that ends runs in flight, and therefore the one that is not worth
+// repeating on a hunch (see healOnce).
 async function healRound() {
-  let why = null;
   let remoteTouched = false;
   try {
     const ask = await probeServer(state.currentUrl + "/api/health", HEAL_PROBE_MS, HEAL_REQUEST_MS);
@@ -453,7 +475,7 @@ async function healRound() {
       // and the far side answered through it
       noteOk("the health poll answered");
       announceHop();
-      return { why: null, remoteTouched };
+      return { verdict: null, remoteTouched };
     }
     tunnelLog(`[heal] backend unreachable through the live tunnel (${ask.kind})`);
     // the far host's own verdict about its port: DOWN (nobody), WEDGED (bound,
@@ -470,26 +492,37 @@ async function healRound() {
       const ok = await reopenForward(ask);
       if (ok) {
         tunnelLog("[heal] forward rebound; backend recovered");
-        return { why: null, remoteTouched };
+        return { verdict: null, remoteTouched };
       }
       // the hop can no longer reach a far side that keeps serving — end the
       // tunnel and let the re-connect re-claim the same remote sessions
-      why = "the tunnel cannot reach a far side that is still serving";
-    } else {
-      // DOWN (nothing is listening) or WEDGED (bound, not answering): the far
-      // server itself is broken, and replacing it is the only way back
-      remoteTouched = true;
-      const ok = await restartRemoteServer();
-      if (ok) {
-        tunnelLog("[heal] backend recovered");
-        return { why: null, remoteTouched };
-      }
-      why = "the restart did not recover";
+      return {
+        verdict: { code: "forward", detail: "the tunnel cannot reach a far side that is still serving" },
+        remoteTouched,
+      };
     }
+    // DOWN (nothing is listening) or WEDGED (bound, not answering): the far
+    // server itself is broken, and replacing it is the only way back
+    remoteTouched = true;
+    const ok = await restartRemoteServer();
+    if (ok) {
+      tunnelLog("[heal] backend recovered");
+      return { verdict: null, remoteTouched };
+    }
+    return { verdict: { code: "restart", detail: "the restart did not recover" }, remoteTouched };
   } catch (e) {
-    why = "the tunnel could not be used (" + ((e && e.message) || e) + ")";
+    return {
+      verdict: { code: "wire", detail: "the tunnel could not be used (" + ((e && e.message) || e) + ")" },
+      remoteTouched,
+    };
   }
-  return { why, remoteTouched };
+}
+
+// The ONE place a verdict becomes prose: the log line and the window's dialog read
+// the same sentence and the same code, so what the user is told cannot drift from
+// what was recorded.
+function healSentence(verdict) {
+  return verdict.detail + " (code=" + verdict.code + ")";
 }
 
 function startHealing() {

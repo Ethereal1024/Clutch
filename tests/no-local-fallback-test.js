@@ -253,7 +253,7 @@ async function main() {
   // registers an `onEnd` of its own about a different fact (the plugin pane), so
   // anchoring on the first `onEnd` in the concatenation sliced the wrong handler.
   // Anchor on the call THIS handler owns instead.
-  const owns = APP.indexOf('connectionLost("lost the remote connection")');
+  const owns = APP.indexOf('connectionLost("lost the remote connection"');
   const at = APP.lastIndexOf("window.clutchTunnel.onEnd", owns);
   const afterEnd = APP.indexOf("// the main process re-established", at);
   check(at > 0, "the tunnel-end handler exists");
@@ -266,8 +266,9 @@ async function main() {
     "a disconnect the user asked for is not a loss: no dialog for it");
   check(!/removeItem\("clutch_ssh_connected"\)/.test(onEnd),
     "and the standing SSH intent survives the loss (dropping it killed every retry)");
-  check(/connectionLost\("lost the remote connection"\)/.test(onEnd),
-    "the loss goes to the one dialog that owns the way back");
+  check(/connectionLost\("lost the remote connection" \+ why\)/.test(onEnd) &&
+    /const why = info && info\.reason && info\.reason\.detail/.test(onEnd),
+    "the loss goes to the one dialog that owns the way back, naming the verdict the host forwarded");
   check(!/notice\(|reconnectRemote|switchBackendResolved/.test(onEnd),
     "nothing else answers it behind the dialog's back");
 

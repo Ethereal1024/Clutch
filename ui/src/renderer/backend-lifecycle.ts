@@ -299,7 +299,14 @@ if (window.clutchTunnel) {
     // they left the remote on purpose, so there is no lost session to announce
     if (!localStorage.getItem("clutch_ssh_connected")) return;
     const pickerOpen = !fsModal.classList.contains("hidden");
-    connectionLost("lost the remote connection");
+    // ...and WHY it was given up, when the host knew. The end carries the healer's
+    // own last round ({ code, detail }, main.js `tunnel:ended`), so the dialog says
+    // which of the three this is — the far side is fine and this end's forward is
+    // not, the far server never came back from its restart, or the wire itself — the
+    // same sentence the tunnel log recorded. A wire that died on its own carries no
+    // reason, and "lost the remote connection" is then the whole truth.
+    const why = info && info.reason && info.reason.detail ? " — " + info.reason.detail : "";
+    connectionLost("lost the remote connection" + why);
     // the picker must not keep claiming a connection that does not exist: with the
     // base gone it folds to the conn bar, and the session the host announces when
     // the dialog gets it back re-lists it (see the base-changed handler below)

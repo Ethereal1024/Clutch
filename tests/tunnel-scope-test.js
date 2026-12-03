@@ -67,8 +67,8 @@ const notify = sendAt < 0 ? "" : MAIN.slice(sendAt, sendEnd < sendAt ? sendAt + 
 check(/const affected = url\s*\?\s*await hostCore\.releaseTunnelBackends\(url\)/.test(notify) &&
   /endedId == null\s*\?\s*await hostCore\.releaseTunnelBackends\(\)/.test(notify) &&
   /ladderFor\(endedId\)\.hopLost\(\)/.test(notify) &&
-  /send\("tunnel:ended", \{ lost: lost\.has\(id\), slots \}\)/.test(notify),
-  "the desktop shell tells every window about the hop — each one with its OWN verdict, computed from the slots the hop owned");
+  /send\("tunnel:ended", \{ lost: lost\.has\(id\), slots, reason: reason \|\| null \}\)/.test(notify),
+  "the desktop shell tells every window about the hop — each one with its OWN verdict, computed from the slots the hop owned, plus the host's own reason for giving it up");
 check(!/send\("tunnel:ended"\)/.test(MAIN) && !/broadcast\("tunnel:ended"\)/.test(HOST),
   "and no shell sends a bare tunnel end any more: the message says whose loss it is");
 check(/const affected = await hostCore\.releaseTunnelBackends\(\);/.test(HOST) &&
@@ -148,7 +148,7 @@ check(!/clutch_degrade/.test(onEndSrc),
   "the hop's end has no degrade mode to drop: that mode died with the exec bridge, so nothing here reads or clears it");
 check(onEndSrc.indexOf("info.lost === false") < onEndSrc.indexOf('getItem("clutch_ssh_connected")'),
   "and the verdict is read BEFORE the standing intent: that intent is a global key, which is exactly why it cannot decide this alone");
-check(onEndSrc.indexOf('getItem("clutch_ssh_connected")') < onEndSrc.indexOf('connectionLost("lost the remote connection")'),
+check(onEndSrc.indexOf('getItem("clutch_ssh_connected")') < onEndSrc.indexOf('connectionLost("lost the remote connection"'),
   "the intent is still the second word, unchanged: a disconnect the user asked for is not a loss");
 // the hop list is re-read FIRST, before either early return: a window whose session
 // was not on that hop still has tabs that name that machine, and their cached

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: 6b9f72a8bb186a2184e6c35cd7bc1579cd8475b4dd8f684927ff21aeb730316b
+// source sha256: 60fc646978bb410c7814e474f3b08649bdc5bcce5ac8ea11b3de59f8b4723212
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1193,7 +1193,12 @@ else {
         // hears about the hop, but it is not told it lost a session it never had: that
         // answer is what used to raise the reconnect dialog — and re-dial a stranger's
         // host — in windows that were working perfectly well.
-        tunnel.onTunnelEnd(async (endedId, url) => {
+        //
+        // `reason` is the healer's own verdict when there is one ({ code, detail }), and
+        // it is forwarded UNREAD: the window's dialog is where a user's question gets
+        // answered, and the failure the log recorded is the failure it should name. Null
+        // is an honest answer — a wire that died on its own has no reason beyond itself.
+        tunnel.onTunnelEnd(async (endedId, url, reason) => {
             // the session forwards over the URL that just died go with it: drop them
             // first, so a re-claim that races this notification opens a FRESH forward
             // instead of handing the window a port nobody serves.
@@ -1227,7 +1232,7 @@ else {
                     continue;
                 const id = w.webContents.id;
                 const slots = affected.filter((s) => s.winId === id);
-                w.webContents.send("tunnel:ended", { lost: lost.has(id), slots });
+                w.webContents.send("tunnel:ended", { lost: lost.has(id), slots, reason: reason || null });
             }
         });
         // …and when a hop CHANGES (down → dialling → up, a new url, a new target),

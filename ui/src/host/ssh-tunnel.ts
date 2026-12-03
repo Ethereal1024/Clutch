@@ -44,16 +44,16 @@ const bound = new Map();
 // when a tunnel dies", not "tell me about this instance". Attached once per
 // state (a rebound instance over the same state is the same hop), so a doubling
 // would double every notification and make one outage look like two.
-const endWatchers = new Set<(id: any, url?: any) => void>();
+const endWatchers = new Set<(id: any, url?: any, reason?: any) => void>();
 const watching = new WeakSet();
 
 function watchEnd(st) {
   if (watching.has(st)) return;
   watching.add(st);
-  st.endListeners.add((id, url) => {
+  st.endListeners.add((id, url, reason) => {
     for (const cb of endWatchers) {
       try {
-        cb(id, url);
+        cb(id, url, reason);
       } catch (e) {
         /* a watcher may not break the teardown under it */
       }
@@ -61,9 +61,12 @@ function watchEnd(st) {
   });
 }
 
-// (cb(id, url)) => unsubscribe. `id` is the tunnel's key (null for the window's
-// own, un-named tunnel) and `url` the forward that died — the two facts a shell
-// needs to release only the claims that hop was carrying.
+// (cb(id, url, reason)) => unsubscribe. `id` is the tunnel's key (null for the window's
+// own, un-named tunnel), `url` the forward that died — the two facts a shell needs to
+// release only the claims that hop was carrying — and `reason` the caller's own
+// verdict when it had one (the healer's `{ code, detail }`: why this hop was given up
+// on). Passed through, never derived here: the shell knows which hops ended, the
+// healer is the only thing that knows why.
 function onTunnelEnd(cb) {
   if (typeof cb !== "function") return () => {};
   // the window's own tunnel is bound here even if this process never dialled with

@@ -183,14 +183,19 @@ async function main() {
   // notify, and a request racing the teardown must fail its own socket instead
   // of throwing on a null client in the main process.
   const stopBody = fnBody("stopTunnel");
-  check(/function stopTunnel\(notify = false\)/.test(stopBody),
-    "stopTunnel takes the notify flag (default: the caller manages its own disconnect)");
+  check(/function stopTunnel\(notify = false, verdict = null\)/.test(stopBody),
+    "stopTunnel takes the notify flag (default: the caller manages its own disconnect) and the caller's verdict");
   // `notifyEnd` is given WHICH hop and URL this is: an end that cannot name its
-  // own tunnel makes every other tunnel's forwards look dead (main.js)
-  check(stopBody.indexOf("if (notify) notifyEnd(endedId, endedUrl);") > stopBody.indexOf("stopExecBridge();"),
+  // own tunnel makes every other tunnel's forwards look dead (main.js) — and the
+  // caller's verdict with it, which is the only thing that can tell a window WHY
+  // the hop was given up (ui/src/renderer/backend-lifecycle.ts)
+  check(stopBody.indexOf("if (notify) notifyEnd(endedId, endedUrl, verdict);") > stopBody.indexOf("stopExecBridge();"),
     "the announcement follows the port teardown, not the reverse");
-  check(/await stopTunnel\(true\)/.test(fnBody("healOnce")),
-    "the healer announces the teardown of its last resort");
+  check(/function stopTunnel\(notify = false, verdict = null\)/.test(stopBody) &&
+    /cb\(id, url, verdict\)/.test(fnBody("notifyEnd")),
+    "and the healer's verdict rides with it to the listener, unread: only the healer knows why");
+  check(/await stopTunnel\(true, verdict\)/.test(fnBody("healOnce")),
+    "the healer announces the teardown of its last resort, with the verdict that caused it");
   check(/if \(!state\.sshClient\) return sock.destroy\(\);/.test(fnBody("forwardServer")),
     "a request racing the teardown fails its own socket (the guard lives in the shared forward factory)");
   check(/forwardServer\(remotePort\)/.test(fnBody("openSessionForward")),

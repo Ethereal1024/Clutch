@@ -684,6 +684,33 @@ async function main() {
     await new Promise((r) => slow.close(r));
   }
 
+  // ---- 6c. a teardown carries WHY, unread, to whoever has to say so ----
+  //
+  // A round that gives up has always known which of the three cases it is; the
+  // window's dialog could not, because only a sentence went to the log. The verdict
+  // ({ code, detail }) now rides the end notification, so the dialog names the
+  // failure the log recorded (ui/src/renderer/backend-lifecycle.ts) — and it is
+  // passed THROUGH here: this file asked nobody anything to say it.
+  {
+    const { state } = require("../ui/tunnel-core");
+    const { stopTunnel, onTunnelEnd } = hop.lifecycle;
+    state.wasDisconnected = false;
+    state.sshClient = { end() {} };
+    state.currentUrl = "http://127.0.0.1:1"; // a forward nobody serves
+    let heard = null;
+    const off = onTunnelEnd((id, url, reason) => (heard = { id, url, reason }));
+    const verdict = { code: "restart", detail: "the restart did not recover" };
+    await stopTunnel(true, verdict);
+    off();
+    check(
+      heard && heard.reason && heard.reason.code === "restart" &&
+        heard.reason.detail === "the restart did not recover",
+      "a caller's verdict reaches the end listener with the id and the url, unread"
+    );
+    check(!state.sshClient && !state.currentUrl,
+      "and the teardown itself is unchanged: the verdict is a passenger, not a new step");
+  }
+
   // ---- 7. the paths a fake remote cannot reach, asserted on the source ----
   //
   // report #4 (0.1.47: "still stuck on Starting tunnel…", deterministic, on a good
@@ -751,15 +778,31 @@ async function main() {
   );
   check(
     /await new Promise\(\(r\) => setTimeout\(r, HEAL_RETRY_MS\)\)/.test(LIFECYCLE_SRC) &&
-      /round\.why && !round\.remoteTouched/.test(LIFECYCLE_SRC),
+      /round\.verdict && !round\.remoteTouched/.test(LIFECYCLE_SRC),
     "and the one thing it will not repeat is a round that touched the far server"
   );
+  // ...and the round answers in two halves, because two different readers ask: a
+  // `code` for whatever must act on it and a `detail` sentence for whoever must read
+  // it. A single sentence was all a round used to have, so the window could only be
+  // told "lost the remote connection" while the log knew which of the three it was.
   const roundSrc = LIFECYCLE_SRC.split("async function healRound")[1].split("async function startHealing")[0];
+  check(
+    ["forward", "restart", "wire"].every((c) => roundSrc.includes(`code: "${c}"`)),
+    "every way a round can fail has its own code: the forward is dead, the restart did not recover, or the wire is unusable"
+  );
   check(
     (roundSrc.match(/remoteTouched = true;/g) || []).length === 1 &&
       roundSrc.indexOf("remoteTouched = true;") < roundSrc.indexOf("await restartRemoteServer()"),
     "which the round marks at the restart and nowhere else: a restart ends runs, a rebound forward does not"
   );
+  const healOnceSrc = LIFECYCLE_SRC.split("async function healOnce")[1].split("async function healRound")[0];
+  check(/function healSentence\(verdict\)/.test(LIFECYCLE_SRC) &&
+    /healSentence\(round\.verdict\)/.test(LIFECYCLE_SRC) &&
+    /healSentence\(verdict\)/.test(healOnceSrc),
+    "and ONE formatter turns it into prose, so the log line and the dialog cannot drift apart");
+  check(/await stopTunnel\(true, verdict\)/.test(healOnceSrc) &&
+    /const verdict = round\.verdict;/.test(healOnceSrc),
+    "the LAST round's verdict is what the teardown is announced with: it is the one the teardown happens because of");
 
   summary("tunnel-reconnect");
 }

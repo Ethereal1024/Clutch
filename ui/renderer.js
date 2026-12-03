@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: a9edcb44e4a5fcf4ec1613e87cfaf829a64545aab9bfb2f768cc3d7ac0d8025a
+// sources sha256: eebe6eacf2384874062c576e7aaee80c2ad8e29481ad8967e89e388c83fc3418
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -3896,17 +3896,15 @@
   var SSE_ERROR_WINDOW_MS = 3e4;
   var sseLastFrameAt = 0;
   var sseErrorsSince = 0;
-  var sseDown = false;
+  var sseSilentWindows = 0;
   var sseWatchdog = null;
   var sseSuspended = false;
   var SSE_RUN_LOST = "the session running this task went away while it was in flight \u2014 nothing is running now";
   function sseFrame() {
     sseLastFrameAt = Date.now();
-    sseDown = false;
+    sseSilentWindows = 0;
   }
   function sseDegrade(reason) {
-    if (sseDown) return;
-    sseDown = true;
     connectionLost("lost the live stream (" + reason + ")");
   }
   function sseWatchdogTick() {
@@ -3921,7 +3919,14 @@
     }
     if (Date.now() - sseLastFrameAt < SSE_STALE_MS) return;
     sseLastFrameAt = Date.now();
-    sseDegrade("no keepalive for " + Math.round(SSE_STALE_MS / 1e3) + "s");
+    sseSilentWindows++;
+    if (sseSilentWindows === 1) {
+      reconnectSSE();
+      return;
+    }
+    sseDegrade(
+      "no keepalive for " + Math.round(SSE_STALE_MS * sseSilentWindows / 1e3) + "s"
+    );
     reconnectSSE();
   }
   function sseSuspend() {
@@ -3931,6 +3936,7 @@
     if (!sseSuspended) return;
     sseSuspended = false;
     sseLastFrameAt = Date.now();
+    sseSilentWindows = 0;
     if (!state.apiBase || !es) return;
     reconnectSSE();
   }
@@ -3976,7 +3982,7 @@
     if (project) qs.set("project", project);
     if (state.streamHighOffset !== null) qs.set("since", String(state.streamHighOffset));
     es = new EventSource(state.apiBase + "/api/events?" + qs.toString());
-    sseFrame();
+    sseLastFrameAt = Date.now();
     es.onmessage = (e) => {
       sseFrame();
       try {
@@ -3988,7 +3994,7 @@
     es.addEventListener("ping", sseFrame);
     es.onopen = () => {
       sseErrorsSince = 0;
-      sseFrame();
+      sseLastFrameAt = Date.now();
       resolveConnectionLost();
       if (typeof pushTrustArmed === "function") pushTrustArmed();
       dropOrphanLive();
@@ -6833,7 +6839,8 @@
       if (typeof unwatchAll === "function") unwatchAll();
       if (!localStorage.getItem("clutch_ssh_connected")) return;
       const pickerOpen = !fsModal.classList.contains("hidden");
-      connectionLost("lost the remote connection");
+      const why = info && info.reason && info.reason.detail ? " \u2014 " + info.reason.detail : "";
+      connectionLost("lost the remote connection" + why);
       if (pickerOpen) refreshPicker();
     });
   }

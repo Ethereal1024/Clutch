@@ -134,8 +134,17 @@ check((CONN_LOST.match(/removeItem\("clutch_ssh_connected"\)/g) || []).length ==
 // ---- 2. one funnel: every detector announces through the same door ----
 check(/connectionLost\("lost the live stream/.test(fnBody("sseDegrade")),
   "a dead stream announces itself there");
-check(/connectionLost\("lost the remote connection"\)/.test(APP),
+check(/connectionLost\("lost the remote connection"/.test(APP),
   "a tunnel end announces itself there");
+// ...and it names WHY the hop was given up, when the healer knew: the end carries
+// its last round's verdict ({ code, detail }, main.js `tunnel:ended`), and a dialog
+// that said only "lost the remote connection" left the user with the one fact they
+// already had. A wire that died on its own carries no verdict, and the plain
+// sentence is then the whole truth.
+check(/info\.reason\.detail/.test(APP),
+  "the dialog's reason is the host's own sentence, not a second one invented here");
+check(/reason: reason \|\| null/.test(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "main.ts"), "utf8")),
+  "the shell forwards that verdict with the end and reads none of it");
 check(/else connectionLost\("the host has no session for this window"\)/.test(APP),
   "and the host's own 'no session for this window' answer does too");
 check(/connectionLost\(/.test(fnBody("run")) && /connectionLost\(/.test(fnBody("stop")),

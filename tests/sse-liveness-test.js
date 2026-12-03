@@ -25,7 +25,7 @@ check(/const SSE_KEEPALIVE_MS = 15000;/.test(src),
 check(/es\.addEventListener\("ping", sseFrame\)/.test(src),
   "the keepalive is consumed as a NAMED event: an idle stream can prove it lives");
 check(/const SSE_STALE_MS = SSE_KEEPALIVE_MS \* 3;/.test(src),
-  "three missed keepalives (not one) are the threshold for a dead stream");
+  "three missed keepalives are one silent window — and one silent window is healed, not announced");
 check(/const SSE_ERROR_WINDOW_MS = 30000;/.test(src),
   "a base that stops answering is TIMED, not counted: a count is a budget in seconds");
 check(/es\.onerror = \(\) => \{[\s\S]{0,900}?sseDegrade\("the backend did not answer/.test(src),
@@ -36,9 +36,16 @@ check(/connectionLost\("could not reach the session to stop the task/.test(src),
 // the watchdog and the resume path read them from other modules — a per-stream
 // local would reset with every reconnect and lose the gap the resume forgives
 check(/^export let sseLastFrameAt = 0;/m.test(src) && /^export let sseErrorsSince = 0;/m.test(src) &&
-  /^export let sseDown = false;/m.test(src) && /^export let sseWatchdog = null;/m.test(src) &&
+  /^export let sseSilentWindows = 0;/m.test(src) &&
+  /^export let sseWatchdog = null;/m.test(src) &&
   /^export let sseSuspended = false;/m.test(src),
   "the liveness state is real module state, not a per-stream local");
+// ...and the only record of "an outage has been announced" is the dialog's own
+// flag (ui/src/renderer/conn-lost.ts connLost): a `sseDown` copy beside it could be
+// left SET by a heal that also brought the dialog down, and the outage after it
+// was then painted over in silence.
+check(!/sseDown/.test(src),
+  "the stream keeps no second copy of the dialog's 'already announced' fact");
 
 // ---- stub environment ----
 const notices = [];
@@ -88,7 +95,7 @@ global.state.streamHighOffset = null;
 // the storage here (the block below asserts the source declares it for real)
 global.sseLastFrameAt = 0;
 global.sseErrorsSince = 0;
-global.sseDown = false;
+global.sseSilentWindows = 0;
 global.sseSuspended = false; // the page is running here: android-resume covers the other case
 global.sseWatchdog = null;
 global.SSE_KEEPALIVE_MS = 15000;
@@ -109,11 +116,22 @@ global.setStatus = (s) => {
   global.busy = s === "running" || s === "waiting";
 };
 global.notice = (m) => notices.push(m);
-// the disconnect funnel: this runner drives sse-stream.js, whose only answer to
+// The disconnect funnel: this runner drives sse-stream.js, whose only answer to
 // a dead stream is to raise the dialog (ui/src/renderer/conn-lost.ts). What the dialog
-// then does is conn-lost-modal-test.js's business.
-global.connectionLost = (reason) => losses.push(reason);
-global.resolveConnectionLost = () => {};
+// then does is conn-lost-modal-test.js's business — and its one rule that this
+// runner leans on is the plain one it pins there: connectionLost() is an
+// IDEMPOTENT funnel, so a second detector does not re-announce an outage that is
+// already up. The stub keeps that guard because the real thing does, and because
+// the stream has no flag of its own to lean on (see the source check above).
+let connLostUp = false;
+global.connectionLost = (reason) => {
+  if (connLostUp) return;
+  connLostUp = true;
+  losses.push(reason);
+};
+global.resolveConnectionLost = () => {
+  connLostUp = false; // a session answered: the next outage may be announced
+};
 global.connBusy = false;
 global.reconnectSSE = () => {
   reconnects++;
@@ -188,22 +206,36 @@ for (const name of ["hostCall", "sseFrame", "sseDegrade", "sseWatchdogTick", "st
   check(!/replay/.test(es1.url) && !/[?&]since=/.test(es1.url),
     "a window that has painted nothing asks for the log it adopted, not an offset");
 
-  // ---- 2) half-open stream: silent past three keepalives, no ES error at all --
+  // ---- 2) half-open stream: silent past a keepalive window, no ES error at all --
   es1.fireOpen();
   check(orphansDropped === 1, "a reconnect drops the live blocks the dead stream left (the frozen 'thinking… N chars')");
   setStatus("running");
   check(global.busy === true, "an open stream with a run in flight keeps the button on Stop");
   global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
   sseWatchdogTick();
+  check(losses.length === 0,
+    "ONE silent window is not a verdict: a keepalive can be held up behind a backlog");
+  check(notices.length === 0, "and nothing is said about it either: there is nothing to say yet");
+  check(reconnects === 1,
+    "the stream is simply HEALED: the socket is closed and the log re-read from the watermark");
+
+  // ---- 3) a second window spent in silence IS a fact about the server ----
+  // the fresh socket and the re-read in between are what turn "quiet" into "it is
+  // not sending its keepalives" — that is the report, and it says how long
+  global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
+  sseWatchdogTick();
+  check(global.sseSilentWindows === 2, "the second window is counted as the second");
   check(losses.length === 1 && /lost the live stream/.test(losses[0]),
-    "a silent stream raises the disconnect dialog, not a self-dismissing toast");
+    "a stream silent through a fresh socket and a re-read raises the disconnect dialog");
+  check(/no keepalive for 90s/.test(losses[0]),
+    "…and says how long it has been quiet, which is now more than one window");
   check(notices.length === 0, "and nothing is said twice: one funnel, one announcement");
   check(global.busy === true && statuses[statuses.length - 1] === "running",
     "the cached run state is left for the host's own status frame to settle");
-  check(reconnects === 1, "the dead stream is re-established on this window base");
+  check(reconnects === 2, "the dead stream is re-established on this window base");
 
-  // ---- 3) one report per outage, not one per tick ----
-  // a second stale window does retry the link -- once per window, not once
+  // ---- 3b) one report per outage, not one per tick ----
+  // a further stale window does retry the link -- once per window, not once
   // per 5s tick -- but it must not re-announce what the user already knows
   global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
   const reconnectsAfterOutage = reconnects;
@@ -215,7 +247,8 @@ for (const name of ["hostCall", "sseFrame", "sseDegrade", "sseWatchdogTick", "st
   // ---- 4) any frame, event or keepalive, clears the outage ----
   const es2 = instances[instances.length - 1];
   es2.firePing();
-  check(global.sseDown === false, "a keepalive frame proves liveness again");
+  check(global.sseSilentWindows === 0,
+    "a keepalive proves liveness again, and the silence count starts over: a later quiet window is healed before it is judged");
   const quietReconnects = reconnects;
   global.sseLastFrameAt = Date.now();
   sseWatchdogTick();
@@ -240,6 +273,12 @@ for (const name of ["hostCall", "sseFrame", "sseDegrade", "sseWatchdogTick", "st
   es3.fireError();
   check(losses.length === 2 && /the backend did not answer for 30s/.test(losses[1]),
     "a base that has not answered for the whole window is reported once");
+  // ...and the outage ends the way it always does: a socket opens and a session
+  // answers (es.onopen). That is what frees the funnel to announce the NEXT
+  // outage — the stream holds no record of its own to go stale meanwhile.
+  es3.fireOpen();
+  check(losses.length === 2,
+    "a stream that opened does not re-announce the outage it just ended");
 
   // ---- 6) Stop that cannot be delivered: the click answers, and heals ----
   // The click is one host call now (no second POST /api/stop path — a page-side

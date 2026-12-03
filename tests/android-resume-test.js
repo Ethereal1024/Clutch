@@ -115,7 +115,7 @@ global.busy = false;
 // the storage here (the source checks above assert the declarations exist)
 global.sseLastFrameAt = 0;
 global.sseErrorsSince = 0;
-global.sseDown = false;
+global.sseSilentWindows = 0;
 global.sseSuspended = false;
 global.sseWatchdog = null;
 global.SSE_KEEPALIVE_MS = 15000;
@@ -244,15 +244,23 @@ es2.firePing();
 check(timers.length === 0, "the keepalive the server queued behind the freeze is just a frame now");
 
 // ---- 5) a stream that goes silent under a WATCHING page is still reported ----
-// (the fix forgives the background, it does not blind the watchdog)
+// (the fix forgives the background, it does not blind the watchdog) — but a
+// single quiet window is HEALED first: a keepalive can be held up behind a
+// backlog, or behind a forward re-armed under this window's feet, while the
+// reconnect that fixes it is already running. Announcing that window was the
+// phone's dialog raised over an outage it then outlived.
 const statusesBeforeLoss = statuses.length;
 global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
 sseWatchdogTick();
+check(losses.length === 0 && reconnects === r0 + 2,
+  "the first silent window heals the stream and announces nothing");
+global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
+sseWatchdogTick();
 check(losses.length === 1 && /lost the live stream/.test(losses[0]),
-  "a pipe that never speaks again is reported, not painted over");
+  "a pipe silent through a fresh socket and a re-read is reported, not painted over");
 check(notices.length === 0,
   "and it is the disconnect dialog that says so: no toast competes with it");
-check(reconnects === r0 + 2, "with a replace: the base may have been re-claimed under us");
+check(reconnects === r0 + 3, "with a replace: the base may have been re-claimed under us");
 check(statuses.length === statusesBeforeLoss && global.busy === true,
   "the badge is left for the host's own status frame once a session answers");
 

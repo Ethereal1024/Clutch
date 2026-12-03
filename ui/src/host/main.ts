@@ -1255,7 +1255,12 @@ if (!app.requestSingleInstanceLock()) {
     // hears about the hop, but it is not told it lost a session it never had: that
     // answer is what used to raise the reconnect dialog — and re-dial a stranger's
     // host — in windows that were working perfectly well.
-    tunnel.onTunnelEnd(async (endedId, url) => {
+    //
+    // `reason` is the healer's own verdict when there is one ({ code, detail }), and
+    // it is forwarded UNREAD: the window's dialog is where a user's question gets
+    // answered, and the failure the log recorded is the failure it should name. Null
+    // is an honest answer — a wire that died on its own has no reason beyond itself.
+    tunnel.onTunnelEnd(async (endedId, url, reason) => {
       // the session forwards over the URL that just died go with it: drop them
       // first, so a re-claim that races this notification opens a FRESH forward
       // instead of handing the window a port nobody serves.
@@ -1288,7 +1293,7 @@ if (!app.requestSingleInstanceLock()) {
         if (w.isDestroyed()) continue;
         const id = w.webContents.id;
         const slots = affected.filter((s) => s.winId === id);
-        w.webContents.send("tunnel:ended", { lost: lost.has(id), slots });
+        w.webContents.send("tunnel:ended", { lost: lost.has(id), slots, reason: reason || null });
       }
     });
 
