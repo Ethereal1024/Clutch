@@ -11,6 +11,12 @@
 // leaves the service reading a file that never says yes, and a phone that goes
 // flat or freezes mid-turn with no error anywhere.
 //
+// Section 9 pins the other half: the two things a one-word file cannot say by
+// itself. WHEN it changed — a FileObserver on the engine's own writes, not a
+// sample grid that can miss a short turn entirely. WHETHER the writer is still
+// there — NodeEngine's node thread reports its exit, and no word decides anything
+// once that thread is gone.
+//
 // Run: node tests/android-wake.test.js
 const fs = require("fs");
 const path = require("path");
@@ -22,6 +28,7 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 const HOST = read("android/host/src/android-host.ts");
 const SERVICE = read("android/app/src/main/java/io/clutch/mobile/TunnelService.kt");
 const ACTIVITY = read("android/app/src/main/java/io/clutch/mobile/MainActivity.kt");
+const ENGINE = read("android/app/src/main/java/io/clutch/mobile/NodeEngine.kt");
 const STRINGS = read("android/app/src/main/res/values/strings.xml");
 const DESKTOP = read("ui/main.js");
 
@@ -46,20 +53,51 @@ function ktBody(src, decl) {
 
 function main() {
   // ---- 1. one word, three files: they have to agree ----
+  //
+  // Asked twice, once per marker: the host's word, the service's comparison and
+  // the activity's prompt are the same literal, and the literal is the expected
+  // one (a rename on one side alone is exactly the silent failure this suite
+  // exists for).
   {
-    const written = word(/writeMarker\(runMarker,\s*busy\s*\?\s*"([^"]+)"\s*:\s*"[^"]+"\)/, HOST);
-    const polled = word(/fun runBusy\(\)[\s\S]{0,240}?trim\(\)\s*==\s*"([^"]+)"/, SERVICE);
-    const prompted = word(/markerSays\(RUN_STATE_MARKER,\s*"([^"]+)"\)/, ACTIVITY);
-    check(written === "busy", `the host writes "busy" for a running turn (got ${written || "—"})`);
-    check(Boolean(polled), "the service compares the marker to a literal word");
-    check(Boolean(prompted), "the activity compares the marker to a literal word");
+    const pairs = [
+      {
+        what: "a running turn",
+        name: "private fun runBusy()",
+        want: "busy",
+        written: word(/writeMarker\(runMarker,\s*busy\s*\?\s*"([^"]+)"\s*:\s*"[^"]+"\)/, HOST),
+        prompted: word(/markerSays\(RUN_STATE_MARKER,\s*"([^"]+)"\)/, ACTIVITY),
+      },
+      {
+        what: "a standing tunnel intent",
+        name: "private fun wantsTunnel()",
+        want: "wanted",
+        written: word(/writeMarker\(wakeMarker,\s*state\s*&&\s*state\.armed\s*\?\s*"([^"]+)"\s*:\s*"[^"]+"\)/, HOST),
+        prompted: word(/markerSays\(TUNNEL_STATE_MARKER,\s*"([^"]+)"\)/, ACTIVITY),
+      },
+    ];
+    for (const p of pairs) {
+      // ktBody, not a window: the doc comment above these functions is long and a
+      // character budget would start matching text instead of code
+      const read_ = word(/trim\(\)\s*==\s*"([^"]+)"/, ktBody(SERVICE, p.name));
+      check(p.written === p.want, `the host writes "${p.want}" for ${p.what} (got ${p.written || "—"})`);
+      check(Boolean(read_), `the service compares the ${p.what} marker to a literal word`);
+      check(Boolean(p.prompted), `the activity compares the ${p.what} marker to a literal word`);
+      check(
+        p.written !== null && p.written === read_,
+        `the service reads the word the host writes (host "${p.written || "—"}" / service "${read_ || "—"}")`
+      );
+      check(
+        p.written !== null && p.written === p.prompted,
+        `the activity prompts on the word the host writes (host "${p.written || "—"}" / activity "${p.prompted || "—"}")`
+      );
+    }
+    // "up" is the HOP's word — ui/tunnel-ladder.js tunnelStatus().active, and this
+    // service's own wakeReason reasons. The marker carries the standing INTENT,
+    // which is true through a redial, so the two facts must not share a spelling:
+    // that overload is how "an engine is running" got read as "a tunnel is up".
     check(
-      written !== null && written === polled,
-      `the service polls the word the host writes (host "${written || "—"}" / service "${polled || "—"}")`
-    );
-    check(
-      written !== null && written === prompted,
-      `the activity prompts on the word the host writes (host "${written || "—"}" / activity "${prompted || "—"}")`
+      pairs[1].written !== "up",
+      'the tunnel marker does not say "up" (that word belongs to the hop, not to the intent)'
     );
   }
 
@@ -70,7 +108,10 @@ function main() {
     check(/RUN_STATE_MARKER\s*=\s*"run\.state"/.test(ACTIVITY), 'the activity names the same file "run.state"');
     // a marker the native side wrote would be native guessing: it reads, period
     check(!/runMarker\s*\.\s*writeText/.test(SERVICE), "the service never writes the run marker");
-    check(!/\bRUN_STATE_MARKER\b[^=]*write/i.test(SERVICE), "and never opens it for writing");
+    check(
+      !/\b(runMarker|marker)\s*\.\s*(writeText|writeBytes|delete|createNewFile)\s*\(/.test(SERVICE),
+      "and never opens or removes either one (the engine owns both files, and its boot clears them)"
+    );
     check(
       !/["']run\.state["']/.test(DESKTOP),
       "the desktop shell knows nothing about a wake marker (no service to tell)"
@@ -107,7 +148,7 @@ function main() {
 
     check(
       /applyWakeState\(wakeReason\(\)\)/.test(SERVICE),
-      "the poll applies that answer (the two markers are ORed, in one place)"
+      "the watch applies that answer (the two markers are ORed, in one place)"
     );
     check(
       /private fun acquireWakeLocks\(why:\s*String\)/.test(SERVICE),
@@ -131,12 +172,16 @@ function main() {
     check(/batteryExemptionAsked\(\)/.test(offer), "it is still gated on 'already asked'");
     check(/isIgnoringBatteryOptimizations/.test(offer), "and on the device not already exempt");
     check(
-      /markerSays\(TUNNEL_STATE_MARKER,\s*"up"\)/.test(offer),
+      /markerSays\(TUNNEL_STATE_MARKER,\s*"wanted"\)/.test(offer),
       "a standing tunnel intent is one reason"
     );
     check(
       /markerSays\(RUN_STATE_MARKER,\s*"busy"\)/.test(offer),
       "a turn being driven right now is the other"
+    );
+    check(
+      /if\s*\(!NodeEngine\.isRunning\(\)\)\s*return/.test(offer),
+      "and neither marker is believed while the engine that wrote it is gone"
     );
     check(/if\s*\(!tunnel\s*&&\s*!turn\)\s*return/.test(offer), "and neither one means no prompt at all");
     check(
@@ -173,10 +218,10 @@ function main() {
   // ---- 7. the writer itself, driven: one word, written only when it changes ----
   //
   // The host's own marker plumbing, pulled out of the source and run against a
-  // fake HOME. A marker is polled every 2s by a foreground service, so "write
-  // only on a change" is the difference between a file the OS can cache and a
-  // file rewritten 43 200 times a day; and a write that throws must never take
-  // the engine down with it.
+  // fake HOME. A marker is watched by a foreground service (a FileObserver sees
+  // each write, and a reconcile re-reads it once a minute), so "write only on a
+  // change" is what keeps every real edge from waking the service for a word that
+  // did not move; and a write that throws must never take the engine down with it.
   {
     const { bodyEnd, sigBodyOpen } = slicer(HOST);
     const fnText = (name) => {
@@ -215,7 +260,7 @@ function main() {
     check(writes.length === 1 && files.get("/home/x/run.state") === "busy", "a missing marker is written");
     writeMarker("/home/x/run.state", "busy");
     writeMarker("/home/x/run.state", "busy");
-    check(writes.length === 1, `the same word is not rewritten (polled every 2s: got ${writes.length} writes)`);
+    check(writes.length === 1, `the same word is not rewritten (one write per change: got ${writes.length} writes)`);
     writeMarker("/home/x/run.state", "idle");
     check(writes.length === 2 && files.get("/home/x/run.state") === "idle", "a changed word is written");
     failWrites = true;
@@ -257,6 +302,102 @@ function main() {
     check(
       seen[0][0] === seen[1][0] && seen[0][0] === path.join(require("os").homedir(), "run.state"),
       `both edges write the same file under HOME (got ${seen[0][0]})`
+    );
+  }
+
+  // ---- 9. WHEN and WHETHER: the edge from the kernel, the exit from the engine ----
+  //
+  // The two questions a one-word file cannot answer, and the two proxies this
+  // batch deleted:
+  //
+  //   WHEN — a file is state, so a reader that wants the EDGE had to sample it.
+  //   The service sampled every 2s: a turn shorter than the grid held nothing at
+  //   all, and every real edge gained or lost its lock up to 2s late. The engine's
+  //   write is an event the kernel delivers, so the watch is a FileObserver on the
+  //   two names in filesDir — the same directory and the same names the engine
+  //   writes.
+  //
+  //   WHETHER — a word is true only while the process that wrote it is running, and
+  //   a marker has no liveness of its own: a turn killed mid-step left "busy"
+  //   forever. The node thread is the only party that can say it is gone, and while
+  //   it is not running no word decides anything. (Node runs IN the app process, so
+  //   "the engine died" is not "the process died": only that thread's own exit
+  //   fires, and only it can.)
+  {
+    check(
+      !/MARKER_POLL_MS/.test(SERVICE),
+      "the service has no 2s sample grid any more (a turn shorter than it held nothing at all)"
+    );
+    check(
+      /FileObserver\s*\(\s*filesDir\.absolutePath\s*,\s*FileObserver\.CLOSE_WRITE\s*or\s*FileObserver\.MOVED_TO\s*or\s*FileObserver\.DELETE\s*\)/.test(
+        SERVICE
+      ),
+      "the watch is a FileObserver on the engine's own directory: the write, a rename, and the word going away"
+    );
+    check(
+      /path\s*!=\s*STATE_MARKER\s*&&\s*path\s*!=\s*RUN_STATE_MARKER/.test(
+        ktBody(SERVICE, "private fun markerWatcher()")
+      ),
+      "and only the two names the engine writes reach the classifier"
+    );
+    const watcher = ktBody(SERVICE, "private fun markerWatcher()");
+    check(
+      /handler\.removeCallbacks\(onMarkerWrite\)/.test(watcher) && /handler\.post\(onMarkerWrite\)/.test(watcher),
+      "the event is handed to the main looper, where the lock state lives"
+    );
+    check(
+      /catch\s*\(e:\s*Exception\)\s*\{[\s\S]{0,240}?\[wake\] cannot watch the markers/.test(SERVICE),
+      "a platform that refuses the watch logs it and degrades to the reconcile instead of throwing"
+    );
+    check(
+      /markerWatch\?\.startWatching\(\)/.test(SERVICE) && /markerWatch\?\.stopWatching\(\)/.test(SERVICE),
+      "the watch starts with the service and stops with it (an observer outliving its service is a leak)"
+    );
+    check(
+      /RECONCILE_MS\s*=\s*60_000L/.test(SERVICE) && /postDelayed\(this,\s*RECONCILE_MS\)/.test(SERVICE),
+      "one slow look a minute stays, as the exit for a channel that never answered"
+    );
+    const reason = ktBody(SERVICE, "private fun wakeReason()");
+    check(
+      /if\s*\(!engineAlive\)\s*return\s+null/.test(reason),
+      "no word decides anything while the engine is not running (a leftover is not a promise)"
+    );
+    const start = ktBody(SERVICE, "override fun onStartCommand(");
+    check(
+      /engineAlive\s*=\s*NodeEngine\.isRunning\(\)/.test(start),
+      "and 'running' is asked of NodeEngine, not inferred from 'we called start'"
+    );
+    check(
+      /NodeEngine\.onExit\s*=\s*\{\s*code\s*->/.test(start),
+      "the exit comes from the thread that runs node"
+    );
+    check(
+      /engineAlive\s*=\s*false/.test(start) && /applyWakeState\(null\)/.test(start),
+      "on exit the locks are released at once, without waiting for a timer"
+    );
+    check(
+      /NodeEngine\.onExit\s*=\s*null/.test(SERVICE),
+      "and a listener aimed at a destroyed service is cleared"
+    );
+
+    // NodeEngine: `started` meant "did we ever call start" — the same proxy the
+    // markers were accused of. `running` means node is on its thread right now.
+    check(
+      /private var running = false/.test(ENGINE) && /fun isRunning\(\): Boolean = running/.test(ENGINE),
+      "NodeEngine answers 'is node on its thread now'"
+    );
+    check(
+      /var onExit: \(\(Int\) -> Unit\)\? = null/.test(ENGINE),
+      "and hands out the exit edge, with the code a bugreport needs"
+    );
+    const thread = ktBody(ENGINE, "fun ensureStarted(ctx: Context)");
+    check(
+      thread.indexOf("running = true") > 0 && thread.indexOf("running = true") < thread.indexOf("Thread({"),
+      "a start in flight already counts as running (a second caller must not copy the project again)"
+    );
+    check(
+      /finally\s*\{[\s\S]{0,160}?running = false[\s\S]{0,160}?onExit\?\.invoke\(code\)/.test(thread),
+      "and the exit is fired from the node thread's finally: every way out, a throw included"
     );
   }
 

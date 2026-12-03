@@ -22,23 +22,52 @@ object NodeEngine {
     @Volatile
     private var started = false
 
+    /**
+     * The engine's own lifetime — and the only party that can answer for it.
+     * `started` used to be set the moment a thread was created and never cleared,
+     * so what it answered was "did we ever call start": the same proxy the wake
+     * markers were accused of. It now means "node is on its thread right now": set
+     * before the thread starts (a start in flight IS a running engine, or a second
+     * caller would copy the project twice) and cleared by the thread itself in a
+     * `finally`. That `finally` is also the exit EDGE TunnelService needs — the
+     * process that owns the child is the one that can say it is gone, and no timer
+     * can.
+     */
+    @Volatile
+    private var running = false
+
+    /**
+     * Called once, on the node thread, with the exit code. Never from the main
+     * thread: the surface that owns a wake lock posts it to its own looper.
+     */
+    @Volatile
+    var onExit: ((Int) -> Unit)? = null
+
+    fun isRunning(): Boolean = running
+
     /** Implemented in cpp/native-lib.cpp: setenv + node::Start on a pthread. */
     external fun startNodeWithArguments(args: Array<String>, home: String, tmp: String): Int
 
     @Synchronized
     fun ensureStarted(ctx: Context) {
-        if (started) return
+        if (running) return
         val project = copyProject(ctx)
+        running = true // in flight: a second ensureStarted must not copy the project again
         Thread({
-            val code = startNodeWithArguments(
-                arrayOf(File(project, "index.js").absolutePath),
-                ctx.filesDir.absolutePath, // N2: HOME
-                ctx.cacheDir.absolutePath, // N2: TMPDIR
-            )
-            // node::Start only returns on engine failure; surface it where adb looks
-            android.util.Log.e("clutch", "node engine exited with code $code")
+            var code = -1
+            try {
+                code = startNodeWithArguments(
+                    arrayOf(File(project, "index.js").absolutePath),
+                    ctx.filesDir.absolutePath, // N2: HOME
+                    ctx.cacheDir.absolutePath, // N2: TMPDIR
+                )
+                // node::Start only returns on engine failure; surface it where adb looks
+                android.util.Log.e("clutch", "node engine exited with code $code")
+            } finally {
+                running = false
+                onExit?.invoke(code)
+            }
         }, "clutch-node").start()
-        started = true
     }
 
     private fun copyProject(ctx: Context): File {

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.FileObserver
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -32,16 +33,32 @@ import java.io.File
  *      restart after the system killed the process re-boots it the same way
  *      MainActivity's first call did),
  *   3. M4/P5-2: hold the CPU awake while — and only while — the engine's own
- *      marker files under HOME say something needs it: `tunnel.state` = "up"
+ *      marker files under HOME say something needs it: `tunnel.state` = "wanted"
  *      while the user has a standing tunnel intent, `run.state` = "busy" while
  *      a turn is actually being driven on this device,
  * and nothing else: every tunnel decision stays in the JS host (docs/android/
  * 02 §3 — the native shell is a stage, not a second brain). The markers are that
  * rule applied to the one thing a service can do and the engine cannot: the
- * engine writes them (android/host/android-host.js — "up"/"down" off the
+ * engine writes them (android/host/android-host.js — "wanted"/"idle" off the
  * reconnect ladder's own state, "busy"/"idle" off the run loop's busy edges) and
  * this service only ever READS them. A service that guessed "up" from "an engine
  * is running" would pin the CPU for a phone that never connected to anything.
+ *
+ * Two things the words cannot carry on their own, and this class now takes from the
+ * party that has them:
+ *
+ *   - WHEN. A file is state, so a reader that wants the edge has to sample it, and
+ *     this one sampled every 2s: a turn shorter than the grid held nothing at all,
+ *     and every real edge gained or lost its lock up to 2s late. The engine's write
+ *     is an event the kernel can deliver (FileObserver, on the two names in filesDir
+ *     — the same directory, and the same names, the engine writes), so the lock now
+ *     follows the write itself.
+ *   - WHETHER. A word is true only while the process that wrote it is running, and a
+ *     marker has no liveness of its own: a turn killed mid-step left "busy" forever,
+ *     and a phone held its CPU awake for a loop that no longer existed until the app
+ *     was relaunched. The engine's thread reports its exit (NodeEngine.onExit) — the
+ *     process owner, not a timeout — and while it is not running the words decide
+ *     nothing.
  */
 class TunnelService : Service() {
 
@@ -52,14 +69,58 @@ class TunnelService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private val handler = Handler(Looper.getMainLooper())
 
-    // The marker poll: two stats and two one-word reads, then the same again in
-    // two seconds. Cheap enough to run for the app's whole life, slow enough that
-    // gaining or losing a lock is invisible next to the backoff it serves.
-    private val watchMarker = object : Runnable {
+    // Is the engine running? Asked of NodeEngine, which answers from the thread that
+    // runs node — not "did we ever start it". Every write happens on the main looper
+    // (onStartCommand, or the exit listener posted there), so the field has one owner
+    // and needs no lock.
+    private var engineAlive = false
+
+    // The watch: "the engine wrote one of these two names", delivered by the kernel
+    // when the engine's own write closes. onEvent arrives on the observer's own
+    // thread, so the work is handed to the main looper where the rest of the state
+    // lives.
+    private var markerWatch: FileObserver? = null
+    private val onMarkerWrite = object : Runnable {
         override fun run() {
             applyWakeState(wakeReason())
-            handler.postDelayed(this, MARKER_POLL_MS)
         }
+    }
+
+    // …and one slow look a minute, for the day the events never arrive: a channel that
+    // has nothing to say and a channel that is broken look identical from here, and
+    // the cost of guessing wrong is a phone that never holds the CPU again. It reads
+    // the same two words through the same wakeReason, so this is the "nobody answered"
+    // exit and not a second classifier — the shape ui/tunnel-ladder.js's hopLandedFor
+    // keeps its budget for.
+    private val reconcile = object : Runnable {
+        override fun run() {
+            applyWakeState(wakeReason())
+            handler.postDelayed(this, RECONCILE_MS)
+        }
+    }
+
+    // The two names the engine writes, watched in the one directory it writes them to.
+    // CLOSE_WRITE is the write itself (writeFileSync opens, writes, closes); MOVED_TO
+    // is the same fact through a rename; DELETE is the word going away, which the
+    // engine's own boot does on purpose ("a marker from a previous life is not this
+    // one's promise") and which has to release a lock exactly like an "idle" would.
+    @Suppress("DEPRECATION") // the File constructor needs API 29; minSdk is 24
+    private fun markerWatcher(): FileObserver? = try {
+        object : FileObserver(
+            filesDir.absolutePath,
+            FileObserver.CLOSE_WRITE or FileObserver.MOVED_TO or FileObserver.DELETE
+        ) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path != STATE_MARKER && path != RUN_STATE_MARKER) return
+                handler.removeCallbacks(onMarkerWrite)
+                handler.post(onMarkerWrite)
+            }
+        }
+    } catch (e: Exception) {
+        // a platform that refuses the watch: the reconcile above is then the only
+        // channel left, which is exactly why it is still here
+        Log.w(TAG, "[wake] cannot watch the markers: ${e.message}")
+        null
     }
 
     override fun onCreate() {
@@ -77,32 +138,64 @@ class TunnelService : Service() {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .createNotificationChannel(channel)
         }
+        // the watch starts with the service and lives as long as it does; a
+        // platform that refuses it leaves null, and the reconcile below then
+        // carries the channel alone
+        markerWatch = markerWatcher()
+        markerWatch?.startWatching()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForegroundCompat()
-        // engine first, same seam MainActivity uses; the service may also be
+        // who answers "is the engine still there": the thread that runs it. The
+        // callback is set before the boot below so the first exit cannot slip past
+        // it, and it is posted to the main looper because every other write of
+        // engineAlive happens there.
+        NodeEngine.onExit = { code ->
+            Log.w(TAG, "[wake] engine exited (code=$code), so no word it left can still want the CPU")
+            handler.post {
+                engineAlive = false
+                // not a delete and not an "idle": the native side writes neither
+                // marker, and the stale word is cleared by the next boot's own
+                // unlinkSync (android-host.js start()). All this owes is to stop
+                // believing it
+                applyWakeState(null)
+            }
+        }
+        // engine next, same seam MainActivity uses; the service may also be
         // entered cold via a sticky restart with no activity in the task
         NodeEngine.ensureStarted(applicationContext)
-        // one watcher, however many times this command arrives (a sticky restart
-        // is a second call): removeCallbacks + post is the idempotent form
-        handler.removeCallbacks(watchMarker)
-        handler.post(watchMarker)
+        // asked, not assumed: ensureStarted is idempotent and may return on an
+        // engine that is already running, so the answer comes from the thread
+        engineAlive = NodeEngine.isRunning()
+        // one reconcile chain, however many times this command arrives (a sticky
+        // restart is a second call): removeCallbacks + post is the idempotent form
+        handler.removeCallbacks(reconcile)
+        handler.post(reconcile)
+        // and one look right now: a marker written while no service was up (the
+        // engine can outlive a stop) must not wait a minute for the first grid
+        handler.removeCallbacks(onMarkerWrite)
+        handler.post(onMarkerWrite)
         // START_STICKY: restart when the system reclaims us mid-tunnel
         return START_STICKY
     }
 
     /**
      * The engine's own answer, written by android-host.js off the reconnect
-     * ladder's state: "up" = the user has a standing tunnel intent (a connect
+     * ladder's state: "wanted" = the user has a standing tunnel intent (a connect
      * that succeeded and was not cancelled since), anything else / no file / an
-     * unreadable file = nothing is wanted. The marker can therefore only ever
-     * ADD a reason to stay awake — never a reason to dial: nothing here knows
-     * how to connect to anything, which keeps the "nothing dials behind the
-     * user's back" rule true even with a service in the middle of it.
+     * unreadable file = nothing is wanted. The word is "wanted" and not "up"
+     * because "up" is the hop's own answer (ui/tunnel-ladder.js tunnelStatus().
+     * active, and this service's own wakeReason reasons): the marker carries the
+     * INTENT to have a tunnel, which is exactly what the ladder's redial needs a
+     * phone held awake for, and which says nothing about whether the hop is
+     * currently established. The marker can therefore only ever ADD a reason to
+     * stay awake — never a reason to dial: nothing here knows how to connect to
+     * anything, which keeps the "nothing dials behind the user's back" rule true
+     * even with a service in the middle of it.
      */
     private fun wantsTunnel(): Boolean = try {
-        marker.isFile && marker.readText().trim() == "up"
+        marker.isFile && marker.readText().trim() == "wanted"
     } catch (e: Exception) {
         false
     }
@@ -131,6 +224,11 @@ class TunnelService : Service() {
      * want different fixes when a user reports the battery.
      */
     private fun wakeReason(): String? {
+        // a word from a process that is gone is a leftover, not a promise. The
+        // engine clears both markers at its own boot, so this is not bookkeeping
+        // the service could do better — it is the one thing a file cannot say and
+        // NodeEngine can
+        if (!engineAlive) return null
         val tunnel = wantsTunnel()
         val turn = runBusy()
         return when {
@@ -249,7 +347,13 @@ class TunnelService : Service() {
         // the service going away is the one moment a lock MUST be let go: a wake
         // lock that outlives its holder is a flat battery, and a sticky restart
         // re-asks the marker from scratch anyway
-        handler.removeCallbacks(watchMarker)
+        handler.removeCallbacks(onMarkerWrite)
+        handler.removeCallbacks(reconcile)
+        markerWatch?.stopWatching()
+        markerWatch = null
+        // the engine may well outlive the service; a listener aimed at a dead
+        // service would only point at a handler nobody drains
+        NodeEngine.onExit = null
         releaseWakeLocks()
         super.onDestroy()
     }
@@ -266,6 +370,10 @@ class TunnelService : Service() {
         const val RUN_STATE_MARKER = "run.state"
         // one tag for both locks: what a bugreport's dumpsys will show as ours
         const val WAKE_TAG = "clutch:tunnel"
-        const val MARKER_POLL_MS = 2000L
+        // The exit for a channel that never answered. It is NOT the sample rate any
+        // more (the FileObserver above is the edge), only the "no event ever arrived
+        // and the locks were then never asked again" floor — the same shape
+        // ui/tunnel-ladder.js keeps its hopLandedFor budget in.
+        const val RECONCILE_MS = 60_000L
     }
 }

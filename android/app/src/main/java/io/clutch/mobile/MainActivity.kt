@@ -167,11 +167,12 @@ class MainActivity : Activity() {
      * WHEN it is worth asking (P5-3): the moment the user has something that has
      * to survive the screen going off — a standing tunnel intent, or a turn that
      * is being driven right now. Both are the ENGINE's own answer, written to one
-     * word under HOME (`tunnel.state` = "up", `run.state` = "busy"); this screen
-     * never infers "something is probably running" from the app merely being open.
-     * An open-but-idle turn is NOT a reason: it can sit for hours waiting for the
-     * user's next message, and nagging about that is the nagging this rule exists
-     * to avoid. Asked once per install, on the first resume where a reason exists.
+     * word under HOME (`tunnel.state` = "wanted", `run.state` = "busy"); this
+     * screen never infers "something is probably running" from the app merely being
+     * open. An open-but-idle turn is NOT a reason: it can sit for hours waiting for
+     * the user's next message, and nagging about that is the nagging this rule
+     * exists to avoid. Asked once per install, on the first resume where a reason
+     * exists.
      */
     override fun onResume() {
         super.onResume()
@@ -182,10 +183,15 @@ class MainActivity : Activity() {
         if (isFinishing || batteryExemptionAsked()) return
         val power = getSystemService(Context.POWER_SERVICE) as PowerManager
         if (power.isIgnoringBatteryOptimizations(packageName)) return
+        // a word is true only while the process that wrote it is running: without
+        // this, a turn killed mid-step would nag for an exemption on behalf of a
+        // loop that no longer exists (the same question TunnelService asks
+        // NodeEngine before it believes a marker)
+        if (!NodeEngine.isRunning()) return
         // the two independent reasons, read from the engine's own markers (the same
-        // files TunnelService polls) — and the message names the one that applies,
+        // files TunnelService watches) — and the message names the one that applies,
         // because "keep my tunnel up" and "let this turn finish" are different asks
-        val tunnel = markerSays(TUNNEL_STATE_MARKER, "up")
+        val tunnel = markerSays(TUNNEL_STATE_MARKER, "wanted")
         val turn = markerSays(RUN_STATE_MARKER, "busy")
         if (!tunnel && !turn) return
         markBatteryExemptionAsked() // once: "not now" is an answer too
@@ -275,9 +281,9 @@ class MainActivity : Activity() {
         const val BRIDGE_TIMEOUT_MS = 30_000L
         const val REQ_NOTIFICATIONS = 1
         // the engine's wake markers: android-host.js writes them, TunnelService
-        // polls them, and this screen only reads them — to decide whether a battery
+        // watches them, and this screen only reads them — to decide whether a battery
         // prompt is about anything that has to outlive the screen going off
-        // (filesDir == the engine's HOME). "up" = a standing tunnel intent,
+        // (filesDir == the engine's HOME). "wanted" = a standing tunnel intent,
         // "busy" = a turn is being driven right now (P5-2/P5-3).
         const val TUNNEL_STATE_MARKER = "tunnel.state"
         const val RUN_STATE_MARKER = "run.state"

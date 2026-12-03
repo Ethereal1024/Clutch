@@ -490,14 +490,19 @@ async function main() {
     check(/onUp:[\s\S]{0,600}hostCore\.ensureSlotBackend\(w\.webContents, slot\.slotId, true\)/.test(main),
       "the desktop's ladder re-claims each slot the hop owned, through the same verdict");
 
-    // the wake marker (M4): the phone's foreground service polls $HOME/tunnel.state
+    // the wake marker (M4): the phone's foreground service WATCHES $HOME/tunnel.state
     // and keeps the CPU awake on it — so its writer must hang off the LADDER's own
     // state changes (the stand-downs inside the ladder reach no call site), and a
-    // boot must not inherit a previous life's "up"
+    // boot must not inherit a previous life's intent. The word is "wanted"/"idle" and
+    // not the ladder's own up/down: "up" is what the HOP is, the marker is what the
+    // user asked for (true through a redial), and one word for both is how the two
+    // facts got confused.
     check(/createTunnelLadder\(\{[\s\S]{0,1200}onState:/.test(host),
       "the phone's host subscribes to the ladder's state changes");
-    check(host.includes('"tunnel.state"') && /armed \? "up" : "down"/.test(host),
-      "…and writes the up/down marker the foreground service polls (armed = up)");
+    check(host.includes('"tunnel.state"') && /armed \? "wanted" : "idle"/.test(host),
+      "…and writes wanted/idle, the standing intent the foreground service watches");
+    check(!/armed \? "up"/.test(host),
+      '…and never "up" for it: that word is the hop\'s, not the marker\'s');
     check(/unlinkSync\(path\.join\(os\.homedir\(\), "tunnel\.state"\)\)/.test(host),
       "…and clears a stale marker at boot: last life's intent is not this life's");
     check(!/onState/.test(main),

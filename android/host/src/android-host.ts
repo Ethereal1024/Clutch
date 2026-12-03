@@ -226,14 +226,23 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
   // keeps running. The secret comes from the same cache connectTunnel itself
   // reads (ssh_secrets), so an attempt here never has to ask for anything.
   // The wake-lock marker (M4). TunnelService — the foreground service that holds
-  // this engine — polls $HOME/tunnel.state and keeps the CPU awake only while it
-  // says the user wants a tunnel. It has to be a file: NodeEngine exposes no
-  // handle the Kotlin side could call into, and a marker under HOME is the idiom
-  // this app already uses for bridge.port. `armed` is the whole answer: a connect
-  // that succeeded set it, Disconnect and the outage's Cancel cleared it, and the
-  // ladder's own stand-downs (nothing left to dial with, the hop came back on its
-  // own) cleared it too — so a phone that can no longer redial does not hold the
-  // processor awake for a tunnel it is not going to get.
+  // this engine — keeps the CPU awake only while $HOME/tunnel.state says the user
+  // wants a tunnel, and it WATCHES the file instead of sampling it, so the lock
+  // follows this write. It has to be a file: NodeEngine's JNI surface is one call
+  // that starts node and answers nothing (startNodeWithArguments), so a marker
+  // under HOME is the channel this app already uses for bridge.port. `armed` is
+  // the whole answer: a connect that succeeded set it, Disconnect and the outage's
+  // Cancel cleared it, and the ladder's own stand-downs (nothing left to dial
+  // with, the hop came back on its own) cleared it too — so a phone that can no
+  // longer redial does not hold the processor awake for a tunnel it is not going
+  // to get.
+  //
+  // The WORD is "wanted", not "up": "up" is the hop's own word
+  // (`tunnelStatus().active` / `hopState()` — the gate passed, the forward
+  // answers), and this file means the standing INTENT, which is already true
+  // before anything is dialled and stays true across a redial. One word for one
+  // fact, so no reader can take the intent for liveness.
+  //
   // Both markers are the same shape — decide the word, read, write only on a
   // change — so the writing lives once. A failed write is logged and swallowed:
   // a marker is a hint to a native service, never the engine's own work.
@@ -254,7 +263,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
 
   const wakeMarker = path.join(os.homedir(), "tunnel.state");
   function writeWakeMarker(state) {
-    writeMarker(wakeMarker, state && state.armed ? "up" : "down");
+    writeMarker(wakeMarker, state && state.armed ? "wanted" : "idle");
   }
 
   // The second marker (P5-2): "a turn is being driven on this device RIGHT NOW".
@@ -263,8 +272,8 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
   // a phone must not keep its CPU awake for a turn nobody is stepping. So the word
   // is written from the loop's own busy edges (ui/run-session.js onBusy): "busy"
   // on entry of the first call, "idle" when the last one returns. Anything that is
-  // not "busy" reads as idle. TunnelService holds the CPU while EITHER marker says
-  // yes; see runBusy() there.
+  // not "busy" reads as idle. TunnelService watches HOME for both writes and holds
+  // the CPU while EITHER word says yes; see runBusy() there.
   const runMarker = path.join(os.homedir(), "run.state");
   function writeRunMarker(busy) {
     writeMarker(runMarker, busy ? "busy" : "idle");
