@@ -28,10 +28,10 @@ object NodeEngine {
      * once per process (node.h's Start is not a restartable library call), so a
      * second start is not "a retry" — it is a second engine in the same process:
      * two event loops, two isolates, two copies of `process`, both rewriting
-     * $HOME/bridge.port and $HOME/*.state over each other, and a native abort
-     * when the second one comes up. That is why this flag is its own: it answers
-     * "can this process start an engine at all", which is a fact about the
-     * process, not about the engine.
+     * $HOME/bridge.port and its run and tunnel markers over each other, and a
+     * native abort when the second one comes up. That is why this flag is its own:
+     * it answers "can this process start an engine at all", which is a fact about
+     * the process, not about the engine.
      */
     @Volatile
     private var started = false
