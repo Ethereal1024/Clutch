@@ -39,6 +39,10 @@ interface HTMLElement {
   _label?: any;
   _touched?: any;
   _taskText?: any;
+  // a `.fold` box's open/closed state, kept as a record beside the class list that
+  // paints it: the movers compare and flip it (stream-text.ts foldOpen/foldMove),
+  // and a fold built with no `_open` is one nobody made here — it reads closed.
+  _open?: any;
   _content?: any;
   _drawn?: number;
 }

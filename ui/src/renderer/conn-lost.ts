@@ -96,8 +96,13 @@ export let connLostManualOnly = false; // the user declined the password prompt:
 // What the dialog says the window is trying to get back to. `remote` is the
 // machine the HOST answered with (connLostRemoteIntent). Without it this falls
 // back to the page's mirror of its last dial — which is a note, not evidence, so
-// everything that shows a host asks for the answer first.
-export function connLostTargetText(remote) {
+// everything that shows a host asks for the answer first. That fallback is why
+// `remote` DEFAULTS to null instead of being required: the dialog is up before
+// the answer arrives, and a line that waited for it would be blank for exactly as
+// long as the outage. (A default and not `remote?`, because
+// tests/conn-lost-modal-test.js evals this function as written: it has to stay
+// valid JavaScript.)
+export function connLostTargetText(remote = null) {
   const host = (remote && remote.host) || localStorage.getItem("clutch_ssh_host");
   const user = (remote && remote.user) || localStorage.getItem("clutch_ssh_user");
   const port = (remote && remote.port) || localStorage.getItem("clutch_ssh_port");

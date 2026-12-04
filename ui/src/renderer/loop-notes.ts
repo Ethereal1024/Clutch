@@ -24,7 +24,10 @@ export const NOTE_PROSE = {
 
 // What the two notes said before they had a name (ui/prompts/*.md, unchanged so
 // that older lines still read as retries rather than as things the user wrote).
-const LEGACY_NOTE_PROSE = [
+// The tuple type is the point: without it a `[regex, kind]` pair infers as
+// `(string | RegExp)[]`, and every reader of the pair is then a branch on which
+// half it got — `re.test` on a string, `NOTE_PROSE[kind]` with a RegExp.
+const LEGACY_NOTE_PROSE: [RegExp, string][] = [
   [/^Your previous reply contained no visible text/, "empty_response"],
   [/^ERROR: The previous response hit the max_tokens limit/, "max_tokens"],
 ];

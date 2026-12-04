@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: c6fafd3817106b620bf2f1b19d3675f9b6cddb8bd4d27574278d8cb6b00b70b5
+// sources sha256: f5a7e5339483c5cf3f88796e81842893823522fd7d26754051e23820ce25eb27
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -6926,7 +6926,7 @@
   var connLostAttempting = false;
   var connLostTimer = null;
   var connLostManualOnly = false;
-  function connLostTargetText(remote) {
+  function connLostTargetText(remote = null) {
     const host = remote && remote.host || localStorage.getItem("clutch_ssh_host");
     const user = remote && remote.user || localStorage.getItem("clutch_ssh_user");
     const port = remote && remote.port || localStorage.getItem("clutch_ssh_port");
