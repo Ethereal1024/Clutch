@@ -120,12 +120,24 @@ export function healSettingsMirror() {
   if (!cfg) return Promise.resolve(false); // nothing stored: nothing to heal from
   if (!(window.clutchSettings && window.clutchSettings.ensure)) return Promise.resolve(false);
   const failed = (why) => notice("Could not rebuild ~/.clutch/settings.json: " + why);
+  // An unreadable file is not a dead end: the host moves its bytes aside and rebuilds
+  // from the config this page holds (the file's own source). Said as INFO, and it
+  // names where the bytes went, because they are still the only copy of anything that
+  // was typed into the file by hand (a cached SSH password).
+  const keptAside = (kept) =>
+    notice(
+      "~/.clutch/settings.json could not be read, so its bytes were kept as ~/.clutch/" +
+        kept +
+        " and the file was rebuilt from the settings this window saved. Anything only the old file held (a cached SSH password) is still in the kept one.",
+      "info"
+    );
   return Promise.resolve(window.clutchSettings.ensure(cfg)).then(
     (r) => {
       if (r && r.ok === false) {
         failed(r.error || "the host refused it");
         return false;
       }
+      if (r && r.kept) keptAside(r.kept);
       return !!(r && r.healed);
     },
     (e) => {

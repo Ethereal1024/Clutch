@@ -23,9 +23,27 @@ function mirrorPath(): string {
 // bytes the user may have hand-edited, and ssh_secrets — the only copy of a
 // cached password — lives nowhere else. Answering "nothing set" for it is what
 // let the next save, heal or forget write a one-key object over the whole file,
-// so this throws instead. Every caller above already has a place to say it: the
+// so this throws instead. Every caller has a place to say it: the
 // UI save answers {ok:false, error}, the LLM proxy answers 502 with it, a session
 // start and a download fail with it.
+//
+// Throwing is right for every READER, because none of them knows what those bytes
+// held. The one caller that does is the whole-document heal (ensureSettingsMirror):
+// the renderer's config, the file's source, is in hand there, and it is the single
+// place allowed to move such a file — aside, as settings.json.corrupt, never over
+// an earlier kept one. "Fix or delete that file" cannot be the only way out on the
+// phone, where the file sits under the app's own filesDir and no file manager ever
+// reaches it.
+// One error for "this file exists and is not settings": the sentence a refusing
+// caller shows the user (it says what to do), and `reason` alone for the one caller
+// that does not refuse — the boot heal, which keeps the bytes aside. Both are built
+// here so the two can never drift.
+function unreadable(reason: string): Error {
+  const e: any = new Error(`~/.clutch/settings.json ${reason}; it was left untouched — fix or delete that file`);
+  e.reason = reason;
+  return e;
+}
+
 function readMirror(): any {
   let raw: string;
   try {
@@ -39,17 +57,13 @@ function readMirror(): any {
   try {
     doc = JSON.parse(raw);
   } catch (e: any) {
-    throw new Error(
-      `~/.clutch/settings.json cannot be read (${e && e.message}); it was left untouched — fix or delete that file`,
-    );
+    throw unreadable(`cannot be read (${e && e.message})`);
   }
   // parses, but is not the object this file holds (an array, a number, a
   // string): the same "exists and is not readable as settings" case the parse
   // error is, just later. Folding it to {} would let the next write replace it.
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-    throw new Error(
-      `~/.clutch/settings.json does not hold a settings object; it was left untouched — fix or delete that file`,
-    );
+    throw unreadable("does not hold a settings object");
   }
   return doc;
 }
@@ -69,12 +83,42 @@ function activeProfile(cur: any): any {
   return p;
 }
 
+// The one way these bytes reach disk: a temp file beside the real one, fsync'd,
+// then a rename over it.
+//
+// writeFileSync alone OPENS WITH O_TRUNC, so the window between "the file is
+// empty" and "the file is written" contains a file that exists and does not
+// parse — and the app can be killed in exactly that window (Android reclaims the
+// process, the user swipes it away, the engine is stopped). What is left then is
+// not "no settings yet": it is settings NOBODY CAN READ, which every reader above
+// refuses, so every later launch reports "Could not rebuild ~/.clutch/settings.json"
+// and the file stays broken until somebody deletes it by hand. A rename is one
+// step: a reader sees the old document or the whole new one, never a tear.
+function writeMirrorFile(doc: any) {
+  const p = mirrorPath();
+  const tmp = `${p}.${process.pid}.tmp`;
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  try {
+    fs.unlinkSync(tmp); // a temp left by a kill is not this write's file
+  } catch (e) {
+    /* none there */
+  }
+  // 0600 at creation: it holds api_key and ssh_secrets
+  const fd = fs.openSync(tmp, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, JSON.stringify(doc, null, 2));
+    fs.fsyncSync(fd); // the bytes are durable BEFORE the name points at them
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, p);
+}
+
 // The flat mirror the backend + LLM proxy read; (re)written on every UI save.
 /**
  * @param {any} data the renderer's config object ({} when nothing is set yet)
  */
 function writeSettingsMirror(data) {
-  const p = mirrorPath();
   const stored = readMirror() || {}; // unreadable: throws, nothing is written over it
   const secrets = stored.ssh_secrets; // not profile state: must survive the fold below
   const cur = activeProfile(stored) || {}; // legacy map: keep the active profile's values
@@ -95,27 +139,65 @@ function writeSettingsMirror(data) {
   if (data && data.source_mirror !== undefined) upd.source_mirror = String(data.source_mirror || "").trim();
   const flat = Object.assign({}, cur, upd);
   if (secrets) flat.ssh_secrets = secrets;
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(flat, null, 2), { mode: 0o600 });
+  writeMirrorFile(flat);
+}
+
+// Move bytes readMirror refused OUT of the way, never out of existence: one
+// rename, so neither name is ever half a document, and a name no earlier
+// quarantine is holding (a second break must not be the end of the first copy).
+// Returns the name it landed on, for the caller to say out loud.
+function quarantineMirror(why: any): string {
+  const p = mirrorPath();
+  for (let i = 0; ; i++) {
+    const kept = i ? `${p}.corrupt.${i}` : `${p}.corrupt`;
+    if (fs.existsSync(kept)) continue;
+    try {
+      fs.renameSync(p, kept);
+    } catch (e: any) {
+      throw new Error(
+        `${(why && why.reason) || (why && why.message) || why}; and keeping it as ~/.clutch/${path.basename(kept)} failed (${(e && e.message) || e})`,
+      );
+    }
+    return path.basename(kept);
+  }
 }
 
 // Self-heal the mirror: it is derived state that only a UI save recreates — if it
 // went missing or blank while localStorage still holds the config, the next
 // session silently boots with an EMPTY LLM config. Rebuild from the renderer's
-// copy, but ONLY then, and never over a file that is there: an unreadable file is
-// reported (readMirror) instead of replaced, and an existing readable one may hold
-// intentional manual edits.
+// copy, but ONLY then, and never over a file that PARSES: an existing readable one
+// may hold intentional manual edits, and nothing here is entitled to replace them.
+//
+// A file that exists and does not parse is the one case this call may not answer
+// with "fix or delete that file": the config it was derived from is right here, and
+// on the phone the file lives under the app's own filesDir where nothing can reach
+// it, so that answer repeats on every launch with the LLM config unusable for good.
+// The bytes are not ours to destroy, though — they are moved aside as
+// settings.json.corrupt (quarantineMirror), the same answer the page already gives
+// a localStorage record that will not parse. readMirror's throw goes on protecting
+// the file from every caller that does NOT hold the config: a save, a forget, the
+// proxy.
 /**
  * @param {any} data the renderer's config object ({} when nothing is set yet)
  * @param {(msg: string) => void} [log] one line per heal, for the tunnel log
- * @returns {{ ok: boolean, healed: boolean }}
+ * @returns {{ ok: boolean, healed: boolean, kept: string }} kept is the name the
+ *   unreadable bytes were moved to, "" when nothing was moved
  */
 function ensureSettingsMirror(data, log: (msg: string) => void = () => {}) {
-  const cur = readMirror(); // unreadable: throws, the bytes stay where the user can fix them
-  if (cur && (cur.base_url || cur.api_key || cur.model)) return { ok: true, healed: false };
+  let cur: any;
+  let kept = "";
+  try {
+    cur = readMirror();
+  } catch (e: any) {
+    kept = quarantineMirror(e);
+    cur = null;
+    const why = (e && e.reason) || `could not be read (${(e && e.message) || e})`;
+    log(`[settings] ~/.clutch/settings.json ${why} — kept as ~/.clutch/${kept}, rebuilt from the UI config`);
+  }
+  if (cur && (cur.base_url || cur.api_key || cur.model)) return { ok: true, healed: false, kept };
   writeSettingsMirror(data);
-  log("[settings] mirror missing — rebuilt ~/.clutch/settings.json from the UI config");
-  return { ok: true, healed: true };
+  if (!kept) log("[settings] mirror missing — rebuilt ~/.clutch/settings.json from the UI config");
+  return { ok: true, healed: true, kept };
 }
 
 // The settings as the backend + LLM proxy read them back: a legacy
@@ -152,27 +234,22 @@ function getSshSecret(host, user, port) {
 
 // what worked is reused next time (reconnect, app restart, either shell)
 function saveSshSecret(host, user, port, secret) {
-  const p = mirrorPath();
   const cur = readRawSettings();
   const secrets = Object.assign({}, cur.ssh_secrets || {});
   const id = sshSecretId(host, user, port);
   if (secrets[id] === String(secret)) return; // already this value: no rewrite
   secrets[id] = String(secret);
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(Object.assign({}, cur, { ssh_secrets: secrets }), null, 2), {
-    mode: 0o600,
-  });
+  writeMirrorFile(Object.assign({}, cur, { ssh_secrets: secrets }));
 }
 
 // a cached secret that stops working is dropped (and one the user replaces is
 // overwritten by saveSshSecret) — never a stale secret that keeps prompting
 function forgetSshSecret(host, user, port) {
-  const p = mirrorPath();
   const cur = readRawSettings();
   const id = sshSecretId(host, user, port);
   if (!cur.ssh_secrets || !(id in cur.ssh_secrets)) return;
   delete cur.ssh_secrets[id];
-  fs.writeFileSync(p, JSON.stringify(cur, null, 2), { mode: 0o600 });
+  writeMirrorFile(cur);
 }
 
 // ---- what the file HOLDS, for the page ----

@@ -2,8 +2,9 @@
 // (session children + the LLM proxy read it) that only a UI save recreates.
 // The app must rebuild it from the renderer's localStorage copy when it went
 // MISSING, must NOT touch an existing healthy file (manual edits), and must not
-// guess at a file that exists and does not parse: that one is reported, its
-// bytes left untouched.
+// guess at a file that exists and does not parse: nothing may overwrite those
+// bytes — the boot heal moves them aside (settings.json.corrupt) and rebuilds,
+// every other caller reports them and writes nothing.
 // Run: node tests/settings-mirror.test.js
 const assert = require("assert");
 const fs = require("fs");
@@ -65,7 +66,7 @@ async function main() {
 
   // 1. missing file -> rebuilt from the renderer's copy
   r = await ensure(null, CFG);
-  assert.deepStrictEqual(r, { ok: true, healed: true }, "missing file heals");
+  assert.deepStrictEqual(r, { ok: true, healed: true, kept: "" }, "missing file heals");
   const onDisk = JSON.parse(fs.readFileSync(SETTINGS, "utf-8"));
   assert.strictEqual(onDisk.api_key, "sk-test", "healed file carries the key");
   assert.strictEqual(onDisk.base_url, "https://api.example.com", "healed file carries the upstream");
@@ -74,30 +75,60 @@ async function main() {
   // 2. existing healthy file -> untouched (manual edits preserved)
   fs.writeFileSync(SETTINGS, JSON.stringify({ base_url: "https://manual.example", custom: "keep" }));
   r = await ensure(null, CFG);
-  assert.deepStrictEqual(r, { ok: true, healed: false }, "existing file is not clobbered");
+  assert.deepStrictEqual(r, { ok: true, healed: false, kept: "" }, "existing file is not clobbered");
   assert.strictEqual(JSON.parse(fs.readFileSync(SETTINGS, "utf-8")).custom, "keep", "manual keys survive");
 
-  // 3. corrupt file -> REPORTED, bytes untouched. Deriving "nothing configured"
+  // 3. corrupt file -> KEPT ASIDE, then rebuilt. Deriving "nothing configured"
   // from a file that exists and does not parse is what let the next save write a
   // one-key object over a hand-edited file whose ssh_secrets were the only copy
-  // of a cached password. The file is the user's; it stays where they can fix it.
+  // of a cached password — so no write may ever replace those bytes. But refusing
+  // forever is a dead end on the phone, where the file sits under the app's own
+  // filesDir: the boot heal holds the config the file was derived from, so it
+  // moves the bytes to settings.json.corrupt (a rename: they are never destroyed)
+  // and rebuilds. The answer names where they went, and the renderer says so too.
   fs.writeFileSync(SETTINGS, "{not json");
   r = await ensure(null, CFG);
-  assert.strictEqual(r.ok, false, "corrupt file is not silently replaced");
-  assert.match(r.error, /cannot be read/, "and the answer says why: " + r.error);
+  assert.deepStrictEqual(
+    r,
+    { ok: true, healed: true, kept: "settings.json.corrupt" },
+    "a corrupt file is kept aside and rebuilt, and the answer says where: " + JSON.stringify(r)
+  );
+  assert.strictEqual(
+    fs.readFileSync(SETTINGS + ".corrupt", "utf-8"),
+    "{not json",
+    "the bytes it could not read are all still there, under the kept name"
+  );
+  assert.strictEqual(
+    JSON.parse(fs.readFileSync(SETTINGS, "utf-8")).api_key,
+    "sk-test",
+    "and the file is now the renderer's config, which was the whole point"
+  );
+  // the heal is the ONLY caller allowed to move them: a save still refuses, and
+  // writes nothing over the file it cannot read
+  fs.writeFileSync(SETTINGS, "{not json");
+  r = await save(null, { api_key: "k1" });
+  assert.strictEqual(r.ok, false, "a save over a corrupt file is refused");
+  assert.match(r.error, /cannot be read/, "and says why: " + r.error);
   assert.match(r.error, /left untouched/, "and that its bytes were left alone");
   assert.strictEqual(fs.readFileSync(SETTINGS, "utf-8"), "{not json", "the corrupt bytes are still there");
-  r = await save(null, { api_key: "k1" });
-  assert.strictEqual(r.ok, false, "a save over a corrupt file is refused too");
-  assert.strictEqual(fs.readFileSync(SETTINGS, "utf-8"), "{not json", "and writes nothing over it");
 
-  // 3b. parses, but is not a settings object (an array) -> the same report: the
+  // 3b. parses, but is not a settings object (an array) -> the same treatment: the
   // bytes exist and are not this file's document, so they are not "nothing set".
   fs.writeFileSync(SETTINGS, "[1,2,3]");
   r = await ensure(null, CFG);
-  assert.strictEqual(r.ok, false, "a wrong-shaped document is not silently replaced either");
-  assert.match(r.error, /does not hold a settings object/, "and the answer names the shape: " + r.error);
-  assert.strictEqual(fs.readFileSync(SETTINGS, "utf-8"), "[1,2,3]", "its bytes are still there");
+  assert.strictEqual(r.ok, true, "a wrong-shaped document is kept aside as well");
+  assert.strictEqual(r.healed, true, "and the file is rebuilt");
+  assert.strictEqual(
+    r.kept,
+    "settings.json.corrupt.1",
+    "under a name no earlier quarantine holds: a second break must not be the end of the first copy — " + r.kept
+  );
+  assert.strictEqual(fs.readFileSync(SETTINGS + ".corrupt.1", "utf-8"), "[1,2,3]", "its bytes are kept");
+  assert.strictEqual(
+    fs.readFileSync(SETTINGS + ".corrupt", "utf-8"),
+    "{not json",
+    "and the copy kept before it is untouched"
+  );
 
   // 4. blank object -> heals
   fs.writeFileSync(SETTINGS, "{}");
@@ -188,6 +219,63 @@ async function main() {
   assert.strictEqual(got.ok, false, "an unreadable file does not answer as an empty one");
   assert.match(got.error, /cannot be read/, "it says why: " + got.error);
   assert.strictEqual(fs.readFileSync(SETTINGS, "utf-8"), "{not json", "and reading it changed nothing");
+
+  // 8. the write is ONE step on disk, not a truncate followed by a rewrite.
+  //
+  // writeFileSync opens with O_TRUNC, so between "empty" and "written" there is a
+  // file that exists and does not parse — and a process killed in that window
+  // (Android reclaims the app, the user swipes it away, the engine is stopped)
+  // leaves exactly the file section 3 reports: every later launch says "Could not
+  // rebuild ~/.clutch/settings.json" and nothing rewrites it. A temp file + rename
+  // makes the tear impossible: a reader has the old document or the whole new one.
+  //
+  // Watched from the fs side: nothing may ever write the settings path itself, and
+  // the rename must land a COMPLETE document that was already durable.
+  fs.rmSync(SETTINGS);
+  const seen = [];
+  const realWrite = fs.writeFileSync;
+  const realRename = fs.renameSync;
+  const realOpen = fs.openSync;
+  fs.openSync = function (file, ...rest) {
+    seen.push(["open", String(file)]);
+    return realOpen.call(fs, file, ...rest);
+  };
+  fs.writeFileSync = function (file, ...rest) {
+    seen.push(["write", typeof file === "number" ? "fd" : String(file)]);
+    return realWrite.call(fs, file, ...rest);
+  };
+  fs.renameSync = function (from, to) {
+    // the whole document exists under the temp name BEFORE the name changes
+    const doc = fs.readFileSync(String(from), "utf-8");
+    seen.push(["rename", String(from), String(to), JSON.parse(doc)]);
+    return realRename.call(fs, from, to);
+  };
+  try {
+    r = await save(null, { api_key: "k-atomic", base_url: "https://atomic.example" });
+  } finally {
+    fs.openSync = realOpen;
+    fs.writeFileSync = realWrite;
+    fs.renameSync = realRename;
+  }
+  assert.deepStrictEqual(r, { ok: true }, "the save still answers ok");
+  assert.ok(
+    !seen.some((c) => c[0] === "write" && c[1] === SETTINGS),
+    "the settings path is never opened for writing (that write is the tear)"
+  );
+  const moved = seen.filter((c) => c[0] === "rename");
+  assert.strictEqual(moved.length, 1, "exactly one rename lands the file");
+  assert.ok(
+    moved[0][1].startsWith(SETTINGS + ".") && moved[0][1].endsWith(".tmp"),
+    "from a temp file beside it (one filesystem, so the rename is atomic): " + moved[0][1]
+  );
+  assert.strictEqual(moved[0][2], SETTINGS, "onto the settings path itself");
+  assert.strictEqual(moved[0][3].api_key, "k-atomic", "and the document it carries is the new one, whole");
+  assert.strictEqual((fs.statSync(SETTINGS).mode & 0o777).toString(8), "600", "the file is still 0600");
+  assert.deepStrictEqual(
+    fs.readdirSync(path.dirname(SETTINGS)).filter((n) => n.endsWith(".tmp")),
+    [],
+    "and no temp file is left behind"
+  );
 
   fs.rmSync(FAKE_HOME, { recursive: true, force: true });
   console.log("settings mirror: all passed");

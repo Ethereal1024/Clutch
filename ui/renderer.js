@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: f5a7e5339483c5cf3f88796e81842893823522fd7d26754051e23820ce25eb27
+// sources sha256: 1fa5868259832c65dad7e9a0aea58e4aa897a6bbf284bbacaeae5ebfbf15769f
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -9832,12 +9832,17 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
     if (!cfg) return Promise.resolve(false);
     if (!(window.clutchSettings && window.clutchSettings.ensure)) return Promise.resolve(false);
     const failed = (why) => notice("Could not rebuild ~/.clutch/settings.json: " + why);
+    const keptAside = (kept) => notice(
+      "~/.clutch/settings.json could not be read, so its bytes were kept as ~/.clutch/" + kept + " and the file was rebuilt from the settings this window saved. Anything only the old file held (a cached SSH password) is still in the kept one.",
+      "info"
+    );
     return Promise.resolve(window.clutchSettings.ensure(cfg)).then(
       (r) => {
         if (r && r.ok === false) {
           failed(r.error || "the host refused it");
           return false;
         }
+        if (r && r.kept) keptAside(r.kept);
         return !!(r && r.healed);
       },
       (e) => {

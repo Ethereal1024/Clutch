@@ -431,13 +431,13 @@ async function main() {
   assert.strictEqual((fs.statSync(settingsPath).mode & 0o777), 0o600, "mirror stays 0600");
   assert.deepStrictEqual(
     await globalThis.clutchSettings.ensure({ api_key: "sk-x" }),
-    { ok: true, healed: false },
+    { ok: true, healed: false, kept: "" },
     "a healthy mirror is left alone"
   );
   fs.rmSync(settingsPath);
   assert.deepStrictEqual(
     await globalThis.clutchSettings.ensure({ api_key: "sk-heal" }),
-    { ok: true, healed: true },
+    { ok: true, healed: true, kept: "" },
     "a missing mirror heals"
   );
 
