@@ -274,6 +274,11 @@ async function main() {
       `the golden capture is incomplete (${missing.join(", ")} missing from tests/fixtures/clc) — ` +
         "regenerate it with: .venv/bin/python -m tests.clc_capture"
     );
+    // …and the verdict has to be the EXIT CODE, not just the line above: a bare
+    // `return` left failures=1 with no summary(), which printed FAIL and exited 0
+    // — a gate that cannot fail. Drop the scratch dir on the way out too.
+    fs.rmSync(tmp, { recursive: true, force: true });
+    summary("host-clc");
     return;
   }
   for (const name of names) fs.copyFileSync(path.join(FIX, name), path.join(work, name));
