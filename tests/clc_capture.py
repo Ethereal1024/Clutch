@@ -35,6 +35,7 @@ token the conform goldens use.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import shutil
 import tempfile
@@ -44,6 +45,7 @@ from agent.core.lazy import parse_durable, _make_reader
 from agent.events import (
     AssistantMessageEvent,
     CompactionEvent,
+    EVENT_TYPES,
     FinalEvent,
     ToolCallEvent,
     ToolResultEvent,
@@ -362,6 +364,14 @@ def capture() -> dict[str, bytes]:
         expected["header"]["size"] = total
         expected["header"]["readStart"] = read(0, 8).decode("utf-8")
 
+        # the field order of every event (agent/events.py). `eventToJson` writes a
+        # line in this order, so a line the JS side appends is byte-identical to
+        # Python's only while its table matches the dataclasses — which a JS
+        # reader cannot check for itself, hence a fixture. Ordered, not a set:
+        # the order IS the bytes.
+        expected["fields"] = {
+            name: [f.name for f in dataclasses.fields(cls)] for name, cls in EVENT_TYPES.items()
+        }
         files["expected.json"] = _dump(expected).encode("utf-8")
         return files
 

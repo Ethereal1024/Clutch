@@ -6,6 +6,117 @@
     "line": "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000099\", \"status\": \"aborted\", \"summary\": \"appended by the golden\"}",
     "offset": 1183
   },
+  "fields": {
+    "assistant_message": [
+      "type",
+      "timestamp",
+      "id",
+      "content",
+      "tool_calls",
+      "reasoning"
+    ],
+    "compaction": [
+      "type",
+      "timestamp",
+      "id",
+      "summary"
+    ],
+    "compaction_delta": [
+      "type",
+      "timestamp",
+      "id",
+      "chars",
+      "done",
+      "note"
+    ],
+    "final": [
+      "type",
+      "timestamp",
+      "id",
+      "status",
+      "summary"
+    ],
+    "llm_retry": [
+      "type",
+      "timestamp",
+      "id",
+      "attempt",
+      "max_retries",
+      "discard",
+      "message"
+    ],
+    "permission_request": [
+      "type",
+      "timestamp",
+      "id",
+      "request_id",
+      "tool",
+      "args_repr",
+      "reason"
+    ],
+    "reasoning_delta": [
+      "type",
+      "timestamp",
+      "id",
+      "content"
+    ],
+    "state_update": [
+      "type",
+      "timestamp",
+      "id",
+      "key",
+      "value",
+      "read_only",
+      "running_elsewhere",
+      "claim_owner"
+    ],
+    "step_start": [
+      "type",
+      "timestamp",
+      "id"
+    ],
+    "text_delta": [
+      "type",
+      "timestamp",
+      "id",
+      "content"
+    ],
+    "tool_call": [
+      "type",
+      "timestamp",
+      "id",
+      "name",
+      "arguments",
+      "tool_call_id",
+      "ui",
+      "path_arg"
+    ],
+    "tool_call_delta": [
+      "type",
+      "timestamp",
+      "id",
+      "tool_call_id",
+      "name",
+      "delta",
+      "ui"
+    ],
+    "tool_result": [
+      "type",
+      "timestamp",
+      "id",
+      "tool_call_id",
+      "content",
+      "is_error",
+      "diff"
+    ],
+    "user_message": [
+      "type",
+      "timestamp",
+      "id",
+      "content",
+      "note"
+    ]
+  },
   "files": {
     "compacted.clc": {
       "aligned": [

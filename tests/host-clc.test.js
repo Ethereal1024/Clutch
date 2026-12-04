@@ -225,8 +225,42 @@ async function capture(names, work) {
   check(clc.HEADER_PREFIX === "# clutch project v1" && clc.SEPARATOR === "---", "constants: header prefix and separator");
 }
 
+// ---- the field table IS the dataclasses' field order --------------------
+//
+// `eventToJson` writes the fields in `EVENT_DEFAULTS[type]`'s order, and a line
+// this side appends must be byte-identical to the one Python would have written
+// (`json.dumps(asdict(event))`). A field added to a dataclass and not to the
+// table is therefore a silent format bug — the line still parses, it just is not
+// the same line. The table cannot be compared against the dataclass from here,
+// so the capture records the order (`expected.json: fields`) and this compares.
+function fields() {
+  const golden = Object.entries(GOLDEN.fields || {});
+  check(golden.length > 0, "the capture records every event type's field order");
+  for (const [type, want] of golden) {
+    let got;
+    try {
+      const event = clc.eventFromDict({ type, timestamp: 1700000000.0, id: "000000000000" });
+      got = Object.keys(JSON.parse(clc.eventToJson(event)));
+    } catch (error) {
+      check(false, `${type}: the event table knows this type (${error && error.message})`);
+      continue;
+    }
+    check(
+      JSON.stringify(got) === JSON.stringify(want),
+      `${type}: ${want.length} fields, in the dataclass's order`,
+    );
+    if (JSON.stringify(got) !== JSON.stringify(want)) {
+      console.log("  py:", JSON.stringify(want));
+      console.log("  js:", JSON.stringify(got));
+    }
+  }
+}
+
 async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clc-replay-"));
+
+  fields();
+
   const work = path.join(tmp, "work");
   fs.mkdirSync(work, { recursive: true });
   const names = Object.keys(GOLDEN.files);
