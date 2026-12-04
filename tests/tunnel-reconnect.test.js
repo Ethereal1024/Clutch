@@ -74,6 +74,12 @@ const remote = {
   // does the start command actually bring a supervisor up? A start that runs and
   // leaves the port empty is the one failure the verdict has to carry by itself.
   startFails: false,
+  // Does the far side's SHELL keep the start's channel open for as long as the
+  // daemon lives? bash does — `cd X && nohup … &` backgrounds an AND-list, and
+  // the subshell left holding the channel's stdout outlives the shell that ran
+  // it. That is the field's 26 s: the start's exec returned when the SERVER
+  // exited, not when it answered. `true` makes fakeRemoteExec model it.
+  holdChannel: false,
   // What is RUNNING behind that port — the question a restart asks before its
   // pkill: `runs` sessions answered a run in flight, `doubt` session children
   // could not be asked whether one is, and `procfs: false` is a host this probe
@@ -84,6 +90,9 @@ const remote = {
   stopped: 0,
   started: 0,
   commands: [],
+  // how many start execs the bootstrap asked for the MARKER (instead of for the
+  // channel's close): 1 per start, and the number the field's failure was about
+  untilCalls: 0,
   // how many times the far host was asked about its OWN port over the exec
   // channel (one per heal round): the count is what says how many rounds the
   // healer actually spent, instead of a race with the clock
@@ -96,6 +105,7 @@ const remote = {
     installFails = false,
     measurable = true,
     startFails = false,
+    holdChannel = false,
     runs = 0,
     doubt = 0,
     procfs = true,
@@ -107,15 +117,38 @@ const remote = {
     this.installFails = installFails;
     this.measurable = measurable;
     this.startFails = startFails;
+    this.holdChannel = holdChannel;
     this.runs = runs;
     this.doubt = doubt;
     this.procfs = procfs;
     this.stopped = 0;
     this.started = 0;
     this.commands = [];
+    this.untilCalls = 0;
     this.selfAsks = 0;
   },
 };
+
+// What the start command's LAST LINE says, and what starting it did to the fake
+// world. Both exec shapes (wait-for-close and wait-for-marker) end with this, so
+// the fake world is not the thing under test -- the shape the bootstrap asks for is.
+function fakeStartAnswer(cmd) {
+  if (/agent-supervisor|agent\.supervisor/.test(cmd) && cmd.includes("nohup")) {
+    remote.started++;
+    if (!remote.startFails) {
+      remote.bound = true;
+      remote.serving = true; // the freshly started supervisor answers
+    }
+  }
+  const verdict = !remote.measurable
+    ? "UNMEASURABLE"
+    : remote.serving
+    ? "SERVING"
+    : remote.bound
+    ? "WEDGED"
+    : "DOWN";
+  return { code: 0, stdout: `\n__CLUTCH_START__ ${verdict}\n`, stderr: "" };
+}
 
 function fakeRemoteExec(cmd) {
   remote.commands.push(cmd);
@@ -131,21 +164,14 @@ function fakeRemoteExec(cmd) {
   // executes that command as a world would — run the start, then say what a wait
   // loop would have found at the end of its budget.
   if (cmd.includes("__CLUTCH_START__")) {
-    if (/agent-supervisor|agent\.supervisor/.test(cmd) && cmd.includes("nohup")) {
-      remote.started++;
-      if (!remote.startFails) {
-        remote.bound = true;
-        remote.serving = true; // the freshly started supervisor answers
-      }
-    }
-    const verdict = !remote.measurable
-      ? "UNMEASURABLE"
-      : remote.serving
-      ? "SERVING"
-      : remote.bound
-      ? "WEDGED"
-      : "DOWN";
-    return Promise.resolve({ code: 0, stdout: `\n__CLUTCH_START__ ${verdict}\n`, stderr: "" });
+    const answer = fakeStartAnswer(cmd);
+    // A shell that holds the channel says nothing more until the daemon under it
+    // dies -- and this fake's daemon never does. That is the field's shape exactly:
+    // the server answered 0.7 s after the start and its exec returned 26 s later,
+    // when the server reaped itself. So a call that waits for the CLOSE waits
+    // forever, and only a call that reads the marker line gets an answer.
+    if (remote.holdChannel) return new Promise(() => {});
+    return Promise.resolve(answer);
   }
   if (cmd.startsWith("pkill")) {
     remote.stopped++;
@@ -189,6 +215,20 @@ function fakeRemoteExec(cmd) {
   return Promise.resolve({ code: 0, stdout: "", stderr: "" });
 }
 
+// The one command whose answer is a line: the fake answers with it whatever its
+// shell would have done with the channel (holdChannel), because that is the point
+// of the shape. A marker the command does not print is a caller bug, not silence.
+function fakeRemoteExecUntil(cmd, marker) {
+  remote.commands.push(cmd);
+  remote.untilCalls++;
+  if (!String(cmd).includes(String(marker))) {
+    return Promise.reject(
+      new Error(`fake remote: asked for ${marker}, which this command never prints`)
+    );
+  }
+  return Promise.resolve(fakeStartAnswer(cmd));
+}
+
 let tarFetches = 0;
 const fakeArtifacts = {
   platformTag: () => "linux-x86_64",
@@ -211,6 +251,9 @@ const VERSION = "aaaaaaaaaaaaaaaa"; // 16 hex, exactly what the gate compares
 let uploads = 0;
 const fakeTunnelRemote = {
   remoteExec: fakeRemoteExec,
+  // the start's own shape: the answer is the marker LINE, so the channel's fate
+  // (held open by one shell, closed by another) is not part of the contract
+  remoteExecUntil: fakeRemoteExecUntil,
   uploadFile: () => {
     uploads++;
     return Promise.resolve();
@@ -334,6 +377,131 @@ async function main() {
     parseStartVerdict("") === "" && parseStartVerdict("__CLUTCH_START__ nonsense") === "",
     "…and an absent or unreadable report is no verdict at all"
   );
+
+  // ---- 1c. the start's answer is a LINE, not the shell letting go ----
+  //
+  // The field's regression, twice over. `cd X && nohup … &` backgrounds the whole
+  // AND-list, so in bash — what sshd runs for a login user — a subshell survives
+  // as the daemon's parent holding the exec channel's stdout. The start's exec then
+  // returns when the SERVER exits, not when it answers: the phone read "SERVING"
+  // 26 s late, at the supervisor's own idle exit, opened its forward onto an empty
+  // port and said "nothing is listening on the far side's 127.0.0.1:8890 (its
+  // server is not running) — reconnect". 0.2.5 survived it because its start had a
+  // 10 s budget and gave up first; 0.2.7 waits for the answer.
+  //
+  // The fake far side below is that shell: with holdChannel its start exec NEVER
+  // settles. Only a client that reads the marker line can come back at all, so
+  // this check fails outright if the bootstrap ever waits for the close again.
+  remote.reset({ version: VERSION, holdChannel: true });
+  const startAsked = Date.now();
+  const held = await Promise.race([
+    installServer(probeFor(), { force: "pylibs", progress: () => {} }).then((r) => ({
+      ...r,
+      ms: Date.now() - startAsked,
+    })),
+    new Promise((r) =>
+      setTimeout(
+        () =>
+          r({
+            ok: false,
+            error:
+              "the start's exec never came back: the client is waiting for the far side's shell " +
+              "to let go of a channel the daemon it started still holds",
+          }),
+        3000
+      )
+    ),
+  ]);
+  check(
+    held.installed === true,
+    `a start whose channel the far shell holds open still connects (got: ${held.error || "ok"})`
+  );
+  check(
+    typeof held.ms === "number" && held.ms < 3000,
+    `…and at once, not when the daemon dies (${held.ms} ms, deadline 3000)`
+  );
+  check(
+    remote.started === 1 && remote.untilCalls === 1,
+    `…after one start, read for its marker exactly once (started ${remote.started}, marker reads ${remote.untilCalls})`
+  );
+
+  // ---- 1d. the daemon holds no part of the channel ----
+  //
+  // The client fix reads the answer early whatever the shell does; this is the
+  // other half, and the one that makes the CLOSE honest too: the daemon is started
+  // inside a subshell whose own fds point at the log, so no writer of the channel
+  // outlives the shell. It has to run under bash — dash collapses the subshell away
+  // (that is why no test on this repo's /bin/sh ever saw the delay) — and the
+  // CONTROL below is the same daemon without the parentheses, which is the shape
+  // that held the field's channel for 26 s.
+  const bash = ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash"].find((f) => fs.existsSync(f));
+  if (!bash) {
+    check(true, "no bash on this box: the shell that holds the channel cannot be exercised here");
+  } else {
+    const { spawn } = require("child_process");
+    const { detachDaemon } = hop.bootstrap;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clutch-detach-"));
+    const log = path.join(dir, "daemon.log");
+    // how long the START's stdout stays open, in ms — EOF, or the kill that says
+    // it never came. Read a pipe exactly as remoteExec reads the channel.
+    const channelMs = (script, killAtMs) =>
+      new Promise((resolve) => {
+        const t0 = Date.now();
+        let settled = false;
+        let out = "";
+        const child = spawn(bash, ["-c", script], { stdio: ["ignore", "pipe", "pipe"] });
+        const done = (hung) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(killer);
+          resolve({ ms: Date.now() - t0, hung, out });
+        };
+        const killer = setTimeout(() => {
+          try {
+            child.kill("SIGKILL");
+          } catch (e) {
+            /* already gone */
+          }
+          done(true);
+        }, killAtMs);
+        child.stdout.on("data", (d) => (out += d));
+        child.stderr.on("data", (d) => (out += d));
+        child.on("close", () => done(false));
+      });
+
+    // the daemon answers ONLY after the shell has gone, which is the question the
+    // exec asks: "is the far side still running my command?"
+    const wrappedMark = path.join(dir, "wrapped");
+    const bareMark = path.join(dir, "bare");
+    const wrapped = await channelMs(
+      `cd ${dir} && ${detachDaemon(`sh -c 'sleep 1.2; echo alive >> ${wrappedMark}'`, log)}`,
+      3000
+    );
+    check(
+      !wrapped.hung && wrapped.ms < 700,
+      `a start's channel closes when the shell is done, not when the daemon dies (${wrapped.ms} ms under bash)`
+    );
+    const bare = await channelMs(
+      `cd ${dir} && sh -c 'sleep 1.2; echo alive >> ${bareMark}' >>${log} 2>&1 </dev/null &`,
+      3000
+    );
+    check(
+      bare.ms > 900,
+      `…and the control: without the parentheses the same daemon holds the channel for its whole life ` +
+        `(${bare.ms} ms, the daemon slept 1200) — the field's 26 s is that, at full length`
+    );
+    await new Promise((r) => setTimeout(r, 1500));
+    check(
+      fs.existsSync(wrappedMark),
+      "…while the daemon the shell released keeps running: this is a detach, not a kill"
+    );
+  }
+  for (const strategy of ["bundle", "pylibs"]) {
+    check(
+      /(^|&& )\( nohup setsid /.test(startCommand(strategy, "/home/u")),
+      `${strategy}: the daemon is started inside the subshell (the only form whose exec returns)`
+    );
+  }
 
   // a start that ran and left the port empty: the failure sentence is the start's
   // own report — not a state this side inferred from a silence it timed itself

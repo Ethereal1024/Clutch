@@ -36,7 +36,13 @@ const state = ctx.st;
 // the far side's command line — `sudo -S` reading the password from stdin — so
 // the value never appears in the remote process table. Ordinary callers pass
 // no stdin and keep the old shape.
-function remoteExec(command, timeoutMs = 60000, binary = false, stdin: string | null = null) {
+//
+// `until` is the marker an answer arrives under (see remoteExecUntil): the call
+// ends with the ANSWER, not with the far side's shell letting go of the channel.
+function execOnWire(
+  command,
+  { timeoutMs = 60000, binary = false, stdin = null, until = null }: any = {}
+) {
   return new Promise((resolve, reject) => {
     if (!state.sshClient) return reject(new Error("not connected"));
     state.sshClient.exec(command, (err, stream) => {
@@ -52,6 +58,9 @@ function remoteExec(command, timeoutMs = 60000, binary = false, stdin: string | 
       const out = [];
       let stderr = "";
       let done = false;
+      // only a caller that waits for a marker keeps the text it is scanning for:
+      // `out` is the bytes, this is the (small) answer being looked for in them
+      let seen = "";
       const finish = (code) => {
         if (done) return;
         done = true;
@@ -67,7 +76,24 @@ function remoteExec(command, timeoutMs = 60000, binary = false, stdin: string | 
         stream.close();
         finish(-1);
       }, timeoutMs);
-      stream.on("data", (d) => out.push(d));
+      stream.on("data", (d) => {
+        out.push(d);
+        if (!until || done) return;
+        seen += d.toString("utf8");
+        const at = seen.indexOf(until);
+        if (at < 0) return;
+        // …and the answer is the marker's whole LINE: a packet boundary can fall
+        // between `__CLUTCH_START__` and the word after it, and half an answer
+        // read as the answer is the same false failure this whole path exists to
+        // stop. The far side's every report ends the line (echo), and a report
+        // that never ends one is still bounded by the timeout.
+        if (seen.indexOf("\n", at) < 0) return;
+        // the answer is here and the far side has nothing left to tell us: hand
+        // it back now and drop the channel. Waiting for the close would make the
+        // caller's clock the far side's process lifetime (see remoteExecUntil).
+        stream.close();
+        finish(0);
+      });
       stream.stderr.on("data", (d) => (stderr += d));
       stream.on("close", (code) => finish(code));
       stream.on("error", (e) => {
@@ -77,6 +103,34 @@ function remoteExec(command, timeoutMs = 60000, binary = false, stdin: string | 
       });
     });
   });
+}
+
+// `stdin`: see execOnWire. The ordinary shape: the call ends when the far side's
+// command has exited and its shell has let go of the channel.
+function remoteExec(command, timeoutMs = 60000, binary = false, stdin: string | null = null) {
+  return execOnWire(command, { timeoutMs, binary, stdin });
+}
+
+// ---- an exec whose answer is a LINE, not the channel's close ----
+//
+// A command that starts a daemon and then reports on it has already said
+// everything it has to say long before the daemon exits — and the far side's
+// SHELL, not the daemon, decides when the channel closes: `cd … && nohup … &`
+// hands the channel to a backgrounded subshell that lives as long as the daemon,
+// and its redirects free the daemon's fds, not that subshell's. bash (what sshd
+// runs for a login user) does not collapse that subshell; dash does, which is why
+// a far side answering at once and a far side answering an idle-timeout late look
+// identical to every test on this repo's own /bin/sh.
+//
+// So the one command whose answer is a marker line — the start of the far
+// supervisor — is read for that line and no further: the caller gets its verdict
+// at the moment the verdict is written, whatever the shell underneath is still
+// holding open. It then resolves with code 0, which means "the answer arrived",
+// not the shell's exit status (nobody has seen that yet, and nobody needs to: a
+// start that could not run prints no verdict, and that path still ends on the
+// channel's close with the status it really had).
+function remoteExecUntil(command, marker, timeoutMs = 60000) {
+  return execOnWire(command, { timeoutMs, until: String(marker) });
 }
 
 function getSftp() {
@@ -347,6 +401,7 @@ function uploadFileViaExec(localPath, remotePath, timeoutMs = 120000, exec = rem
 
 return {
   remoteExec,
+  remoteExecUntil,
   uploadFile,
   uploadFileViaExec,
 };
@@ -354,6 +409,9 @@ return {
 
 // The old direct-require names resolve against the primary tunnel; `attach` is
 // this module's own export (see tunnel-core's compatSurface).
-module.exports = require("./tunnel-core").compatSurface("remote", ["remoteExec", "uploadFile", "uploadFileViaExec"], {
-  attach,
-});
+module.exports = require("./tunnel-core").compatSurface(
+  "remote",
+  ["remoteExec", "remoteExecUntil", "uploadFile", "uploadFileViaExec"],
+  {
+    attach,
+  });

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-bootstrap.ts and run `npm run build:host`.
-// source sha256: 15d851a636bd7b3f163d64a2e5a4cbf1d90140fbc79c28b9d8907e73f66f6b5c
+// source sha256: f8cc0f5d91a98648be87fe67121850ab178698e1115240df4bb8c778e90d1c28
 
 "use strict";
 // make the far side exist — probe, choose a strategy, install, start
@@ -23,7 +23,7 @@ function attach(ctx) {
     // and re-indenting 300-800 lines would have rewritten a diff whose point is that
     // nothing in them changed)
     const state = ctx.st;
-    const { remoteExec, uploadFile } = ctx.remote;
+    const { remoteExec, remoteExecUntil, uploadFile } = ctx.remote;
     // ---- bootstrap ----
     // How long a stopped remote server gets to let go of 8890 before we insist
     // (SIGKILL) and, past even that, report the process that is still holding it.
@@ -233,25 +233,45 @@ else:
             return p;
         return "python3";
     }
-    function startCommand(strategy, home, probe) {
-        // remote supervisor runs on 8890 like local; session children get --base-url later
-        const args = "--port " + REMOTE_API_PORT + " --idle-timeout 25";
-        const nohup = "nohup setsid ";
+    // ---- a daemon started by a command that has to RETURN ----
+    //
+    // The exec's channel closes when every writer of its stdout has gone, and
+    // `cd X && nohup … &` hands the channel to a backgrounded SUBSHELL that stays
+    // alive as the daemon's parent for the daemon's whole life. The `>>log 2>&1
+    // </dev/null` is on the daemon, so it frees the daemon's three fds — never the
+    // subshell's. bash, which is what sshd runs for a login user, keeps that subshell;
+    // dash collapses it (the exec optimisation), which is why every command run
+    // through this repo's own /bin/sh returned at once and the real far side did not.
+    //
+    // The cost of getting this wrong is the whole release: the start's exec then
+    // returned when the SERVER exited instead of when the server had answered, so the
+    // client read "SERVING" 26 s late — at the supervisor's own idle exit — and its
+    // health gate found nothing on 8890 ("nothing is listening on the far side's
+    // 127.0.0.1:8890 (its server is not running) — reconnect"). The parentheses make
+    // the release structural: the subshell, and the daemon under it, hold no part of
+    // the channel, whatever shell is underneath.
+    const START_LOG = "/tmp/clutch-server.log";
+    function detachDaemon(cmd, log = START_LOG) {
         // APPEND to the log, never truncate it: the failure worth reading is the one
         // the previous session died of, and `>` erases exactly that — the evidence is
         // gone at the moment someone reconnects to look at it (agent/procmgr/stdio.py
         // stamps every line, so attempts sharing the file stay separable).
-        const logredir = ">>/tmp/clutch-server.log 2>&1 </dev/null &";
+        return `( ${cmd} >>${log} 2>&1 </dev/null & )`;
+    }
+    function startCommand(strategy, home, probe) {
+        // remote supervisor runs on 8890 like local; session children get --base-url later
+        const args = "--port " + REMOTE_API_PORT + " --idle-timeout 25";
+        const nohup = "nohup setsid ";
         if (strategy === "bundle") {
             // explicit: a onefile's sys.executable cannot locate the sibling agent-server
-            return `${nohup}${home}/.clutch-server/agent-supervisor ${args} --agent-cmd ${home}/.clutch-server/agent-server ${logredir}`;
+            return detachDaemon(`${nohup}${home}/.clutch-server/agent-supervisor ${args} --agent-cmd ${home}/.clutch-server/agent-server`);
         }
         // pylibs: the remote runs its own code now (no wheel stack to import, so the
         // cold start is a bare `import agent.supervisor`), but a slow disk or a busy
         // server can still take seconds before the port answers — keep the idle
         // reaper at 25s (> the 20s start poll). NOTE: argparse takes the LAST
         // --idle-timeout, so never append a second one after ${args}.
-        return `cd ${home}/.clutch-server && ${nohup}env PYTHONPATH=site-packages ${pyBin(probe)} -m agent.supervisor ${args} ${logredir}`;
+        return `cd ${home}/.clutch-server && ${detachDaemon(`${nohup}env PYTHONPATH=site-packages ${pyBin(probe)} -m agent.supervisor ${args}`)}`;
     }
     // The start command's own answer.
     //
@@ -265,6 +285,11 @@ else:
     // missing interpreter, a `cd` that failed, a `nohup` the shell refused). The
     // budget is spent on the far side's clock, so a slow link can no longer be
     // mistaken for a slow server — or a fast one for a link that timed out.
+    //
+    // The verdict is a LINE, and the client reads THAT, not the channel's close
+    // (remoteExecUntil): a start command has said everything it has to say while the
+    // server it started is still running, and the far side's shell — not the server —
+    // decides when the channel closes (see detachDaemon).
     const START_VERDICT = "__CLUTCH_START__";
     const START_WAIT_S = 20; // a cold first import on a phone-class disk
     // What the wait loop reports, one token after START_VERDICT:
@@ -949,8 +974,11 @@ else:
             // ONE exec: the start, and the wait for its own port, run on the machine
             // that owns both. Its last line is the verdict (startWaitCmd); its exit
             // status says whether the start ran at all. The exec's own budget is wider
-            // than the wait so a report is never cut off by the wire.
-            const started = await remoteExec(startCommand(strategy, home, probe) + "\n" + startWaitCmd(probe), (START_WAIT_S + 15) * 1000);
+            // than the wait so a report is never cut off by the wire — and it is read to
+            // the VERDICT, not to the channel's close, because the shell that started the
+            // daemon may keep the channel for as long as the daemon lives (detachDaemon
+            // says how that cost a release).
+            const started = await remoteExecUntil(startCommand(strategy, home, probe) + "\n" + startWaitCmd(probe), START_VERDICT, (START_WAIT_S + 15) * 1000);
             const after = parseStartVerdict(started.stdout);
             tunnelLog(`[bootstrap] the start command reported ${after || "nothing"} (exit ${started.code})` +
                 (started.stderr ? `: ${String(started.stderr).trim().slice(0, 200)}` : ""));
@@ -1063,6 +1091,8 @@ else:
         pyBin,
         pylibsTreeSound,
         pylibsInstallCmd,
+        START_VERDICT,
+        detachDaemon,
         startCommand,
         startWaitCmd,
         parseStartVerdict,
@@ -1089,6 +1119,8 @@ module.exports = require("./tunnel-core").compatSurface("bootstrap", [
     "pyBin",
     "pylibsTreeSound",
     "pylibsInstallCmd",
+    "START_VERDICT",
+    "detachDaemon",
     "startCommand",
     "startWaitCmd",
     "parseStartVerdict",
