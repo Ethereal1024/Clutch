@@ -1,10 +1,10 @@
 {
   "append": {
     "bytes": 125,
-    "fileBytesAfter": 1359,
-    "fileBytesBefore": 1234,
+    "fileBytesAfter": 1383,
+    "fileBytesBefore": 1258,
     "line": "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000099\", \"status\": \"aborted\", \"summary\": \"appended by the golden\"}",
-    "offset": 1159
+    "offset": 1183
   },
   "files": {
     "compacted.clc": {
@@ -15,47 +15,47 @@
           "result": 0
         },
         {
-          "lo": 1027,
+          "lo": 1051,
           "reach": 4194304,
-          "result": 925
+          "result": 937
         },
         {
-          "lo": 812,
+          "lo": 824,
           "reach": 4194304,
           "result": 0
         },
         {
-          "lo": 925,
+          "lo": 937,
           "reach": 4194304,
-          "result": 925
+          "result": 937
         },
         {
-          "lo": 926,
+          "lo": 938,
           "reach": 16,
-          "result": 926
+          "result": 938
         }
       ],
       "cprLineOffset": 54,
-      "cprStart": 812,
+      "cprStart": 824,
       "durable": [
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}",
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}",
         "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}",
         "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}",
         "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000009\", \"summary\": \"the first turn, summarized\"}",
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\"}"
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\", \"note\": \"\"}"
       ],
       "eventStart": 79,
-      "fileBytes": 1106,
+      "fileBytes": 1130,
       "items": [
         [
-          812,
+          824,
           "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000009\", \"summary\": \"the first turn, summarized\"}"
         ],
         [
-          925,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\"}"
+          937,
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\", \"note\": \"\"}"
         ]
       ],
       "lastCompaction": "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000009\", \"summary\": \"the first turn, summarized\"}",
@@ -65,74 +65,74 @@
       },
       "pages": [
         {
-          "hi": 1027,
+          "hi": 1051,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ],
             [
-              337,
+              349,
               "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
             ],
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
+              824,
               "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000009\", \"summary\": \"the first turn, summarized\"}"
             ],
             [
-              925,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\"}"
+              937,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\", \"note\": \"\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 513,
+          "hi": 525,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 1027,
+          "hi": 1051,
           "items": [
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
+              824,
               "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000009\", \"summary\": \"the first turn, summarized\"}"
             ],
             [
-              925,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\"}"
+              937,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000010\", \"content\": \"second task\\n\", \"note\": \"\"}"
             ]
           ],
-          "lo": 342
+          "lo": 350
         },
         {
           "hi": 40,
@@ -140,19 +140,19 @@
           "lo": 1
         },
         {
-          "hi": 1027,
+          "hi": 1051,
           "items": [],
-          "lo": 1027
+          "lo": 1051
         },
         {
-          "hi": 1036,
+          "hi": 1060,
           "items": [],
-          "lo": 1032
+          "lo": 1056
         }
       ],
       "rawHead": "# clutch project v1\nname",
-      "size": 1106,
-      "windowBytes": 215
+      "size": 1130,
+      "windowBytes": 227
     },
     "fresh.clc": {
       "aligned": [
@@ -222,48 +222,48 @@
           "result": 0
         },
         {
-          "lo": 531,
+          "lo": 555,
           "reach": 4194304,
-          "result": 321
+          "result": 333
         },
         {
-          "lo": 209,
+          "lo": 221,
           "reach": 4194304,
           "result": 0
         },
         {
-          "lo": 423,
+          "lo": 447,
           "reach": 4194304,
-          "result": 321
+          "result": 333
         },
         {
-          "lo": 424,
+          "lo": 448,
           "reach": 16,
-          "result": 424
+          "result": 448
         }
       ],
       "cprLineOffset": null,
-      "cprStart": 209,
+      "cprStart": 221,
       "durable": [
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\", \"note\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000012\", \"status\": \"completed\", \"summary\": \"one\"}",
         "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000013\", \"summary\": \"summary of the first task\"}",
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\", \"note\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000015\", \"status\": \"completed\", \"summary\": \"two\"}"
       ],
       "eventStart": 43,
-      "fileBytes": 574,
+      "fileBytes": 598,
       "items": [
         [
-          209,
+          221,
           "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000013\", \"summary\": \"summary of the first task\"}"
         ],
         [
-          321,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\"}"
+          333,
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\", \"note\": \"\"}"
         ],
         [
-          423,
+          447,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000015\", \"status\": \"completed\", \"summary\": \"two\"}"
         ]
       ],
@@ -274,62 +274,62 @@
       },
       "pages": [
         {
-          "hi": 531,
+          "hi": 555,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000012\", \"status\": \"completed\", \"summary\": \"one\"}"
             ],
             [
-              209,
+              221,
               "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000013\", \"summary\": \"summary of the first task\"}"
             ],
             [
-              321,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\"}"
+              333,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\", \"note\": \"\"}"
             ],
             [
-              423,
+              447,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000015\", \"status\": \"completed\", \"summary\": \"two\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 265,
+          "hi": 277,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000011\", \"content\": \"first task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000012\", \"status\": \"completed\", \"summary\": \"one\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 531,
+          "hi": 555,
           "items": [
             [
-              209,
+              221,
               "{\"type\": \"compaction\", \"timestamp\": 1700000000.0, \"id\": \"000000000013\", \"summary\": \"summary of the first task\"}"
             ],
             [
-              321,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\"}"
+              333,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000014\", \"content\": \"second task\\n\", \"note\": \"\"}"
             ],
             [
-              423,
+              447,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000015\", \"status\": \"completed\", \"summary\": \"two\"}"
             ]
           ],
-          "lo": 177
+          "lo": 185
         },
         {
           "hi": 40,
@@ -337,19 +337,19 @@
           "lo": 1
         },
         {
-          "hi": 531,
+          "hi": 555,
           "items": [],
-          "lo": 531
+          "lo": 555
         },
         {
-          "hi": 540,
+          "hi": 564,
           "items": [],
-          "lo": 536
+          "lo": 560
         }
       ],
       "rawHead": "# clutch project v1\nname",
-      "size": 574,
-      "windowBytes": 322
+      "size": 598,
+      "windowBytes": 334
     },
     "noise.clc": {
       "aligned": [
@@ -359,7 +359,7 @@
           "result": 0
         },
         {
-          "lo": 314,
+          "lo": 338,
           "reach": 4194304,
           "result": 0
         },
@@ -369,32 +369,32 @@
           "result": 0
         },
         {
-          "lo": 204,
+          "lo": 228,
           "reach": 4194304,
           "result": 0
         },
         {
-          "lo": 205,
+          "lo": 229,
           "reach": 16,
-          "result": 205
+          "result": 229
         }
       ],
       "cprLineOffset": 41,
       "cprStart": 0,
       "durable": [
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\"}",
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000022\", \"content\": \"bom task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\", \"note\": \"\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000022\", \"content\": \"bom task\\n\", \"note\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000023\", \"status\": \"completed\", \"summary\": \"noisy\"}"
       ],
       "eventStart": 160,
-      "fileBytes": 474,
+      "fileBytes": 498,
       "items": [
         [
           0,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\"}"
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\", \"note\": \"\"}"
         ],
         [
-          204,
+          228,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000023\", \"status\": \"completed\", \"summary\": \"noisy\"}"
         ]
       ],
@@ -405,42 +405,38 @@
       },
       "pages": [
         {
-          "hi": 314,
+          "hi": 338,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\", \"note\": \"\"}"
             ],
             [
-              204,
+              228,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000023\", \"status\": \"completed\", \"summary\": \"noisy\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 157,
+          "hi": 169,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000021\", \"content\": \"noise task\\n\", \"note\": \"\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 314,
+          "hi": 338,
           "items": [
             [
-              104,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000022\", \"content\": \"bom task\\n\"}"
-            ],
-            [
-              204,
+              228,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000023\", \"status\": \"completed\", \"summary\": \"noisy\"}"
             ]
           ],
-          "lo": 104
+          "lo": 112
         },
         {
           "hi": 40,
@@ -448,19 +444,19 @@
           "lo": 1
         },
         {
-          "hi": 314,
+          "hi": 338,
           "items": [],
-          "lo": 314
+          "lo": 338
         },
         {
-          "hi": 323,
+          "hi": 347,
           "items": [],
-          "lo": 319
+          "lo": 343
         }
       ],
       "rawHead": "# clutch project v1\nname",
-      "size": 474,
-      "windowBytes": 314
+      "size": 498,
+      "windowBytes": 338
     },
     "plain.clc": {
       "aligned": [
@@ -470,9 +466,9 @@
           "result": 0
         },
         {
-          "lo": 1159,
+          "lo": 1183,
           "reach": 4194304,
-          "result": 812
+          "result": 824
         },
         {
           "lo": 0,
@@ -480,61 +476,61 @@
           "result": 0
         },
         {
-          "lo": 1054,
+          "lo": 1078,
           "reach": 4194304,
-          "result": 812
+          "result": 824
         },
         {
-          "lo": 1055,
+          "lo": 1079,
           "reach": 16,
-          "result": 1055
+          "result": 1079
         }
       ],
       "cprLineOffset": 50,
       "cprStart": 0,
       "durable": [
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}",
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}",
         "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}",
         "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}",
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}",
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
       ],
       "eventStart": 75,
-      "fileBytes": 1234,
+      "fileBytes": 1258,
       "items": [
         [
           0,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
         ],
         [
-          101,
+          113,
           "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
         ],
         [
-          337,
+          349,
           "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
         ],
         [
-          555,
+          567,
           "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
         ],
         [
-          703,
+          715,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
         ],
         [
-          812,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+          824,
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
         ],
         [
-          914,
+          938,
           "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
         ],
         [
-          1054,
+          1078,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
         ]
       ],
@@ -545,86 +541,86 @@
       },
       "pages": [
         {
-          "hi": 1159,
+          "hi": 1183,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ],
             [
-              337,
+              349,
               "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
             ],
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+              824,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
             ],
             [
-              914,
+              938,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
             ],
             [
-              1054,
+              1078,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 579,
+          "hi": 591,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ],
             [
-              337,
+              349,
               "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 1159,
+          "hi": 1183,
           "items": [
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+              824,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
             ],
             [
-              914,
+              938,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
             ],
             [
-              1054,
+              1078,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
             ]
           ],
-          "lo": 386
+          "lo": 394
         },
         {
           "hi": 40,
@@ -632,19 +628,19 @@
           "lo": 1
         },
         {
-          "hi": 1159,
+          "hi": 1183,
           "items": [],
-          "lo": 1159
+          "lo": 1183
         },
         {
-          "hi": 1168,
+          "hi": 1192,
           "items": [],
-          "lo": 1164
+          "lo": 1188
         }
       ],
       "rawHead": "# clutch project v1\nname",
-      "size": 1234,
-      "windowBytes": 1159
+      "size": 1258,
+      "windowBytes": 1183
     },
     "torn.clc": {
       "aligned": [
@@ -654,9 +650,9 @@
           "result": 0
         },
         {
-          "lo": 1178,
+          "lo": 1202,
           "reach": 4194304,
-          "result": 812
+          "result": 824
         },
         {
           "lo": 0,
@@ -664,61 +660,61 @@
           "result": 0
         },
         {
-          "lo": 1054,
+          "lo": 1078,
           "reach": 4194304,
-          "result": 812
+          "result": 824
         },
         {
-          "lo": 1055,
+          "lo": 1079,
           "reach": 16,
-          "result": 1055
+          "result": 1079
         }
       ],
       "cprLineOffset": 50,
       "cprStart": 0,
       "durable": [
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}",
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}",
         "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}",
         "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}",
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}",
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}",
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}",
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
       ],
       "eventStart": 75,
-      "fileBytes": 1253,
+      "fileBytes": 1277,
       "items": [
         [
           0,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
         ],
         [
-          101,
+          113,
           "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
         ],
         [
-          337,
+          349,
           "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
         ],
         [
-          555,
+          567,
           "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
         ],
         [
-          703,
+          715,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
         ],
         [
-          812,
-          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+          824,
+          "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
         ],
         [
-          914,
+          938,
           "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
         ],
         [
-          1054,
+          1078,
           "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
         ]
       ],
@@ -729,86 +725,86 @@
       },
       "pages": [
         {
-          "hi": 1178,
+          "hi": 1202,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ],
             [
-              337,
+              349,
               "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
             ],
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+              824,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
             ],
             [
-              914,
+              938,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
             ],
             [
-              1054,
+              1078,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 589,
+          "hi": 601,
           "items": [
             [
               0,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\"}"
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000001\", \"content\": \"alpha task\\n\", \"note\": \"\"}"
             ],
             [
-              101,
+              113,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000002\", \"content\": \"reading alpha\\n\", \"tool_calls\": [{\"id\": \"c1\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\"}], \"reasoning\": \"the file is small\"}"
             ],
             [
-              337,
+              349,
               "{\"type\": \"tool_call\", \"timestamp\": 1700000000.0, \"id\": \"000000000003\", \"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"alpha.txt\\\"}\", \"tool_call_id\": \"c1\", \"ui\": {\"title\": \"read file\", \"lines\": 3}, \"path_arg\": \"path\"}"
             ]
           ],
           "lo": 0
         },
         {
-          "hi": 1178,
+          "hi": 1202,
           "items": [
             [
-              555,
+              567,
               "{\"type\": \"tool_result\", \"timestamp\": 1700000000.0, \"id\": \"000000000004\", \"tool_call_id\": \"c1\", \"content\": \"alpha\\n\", \"is_error\": false, \"diff\": \"\"}"
             ],
             [
-              703,
+              715,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000005\", \"status\": \"completed\", \"summary\": \"done\"}"
             ],
             [
-              812,
-              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+              824,
+              "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
             ],
             [
-              914,
+              938,
               "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
             ],
             [
-              1054,
+              1078,
               "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
             ]
           ],
-          "lo": 392
+          "lo": 400
         },
         {
           "hi": 40,
@@ -816,19 +812,19 @@
           "lo": 1
         },
         {
-          "hi": 1178,
+          "hi": 1202,
           "items": [],
-          "lo": 1178
+          "lo": 1202
         },
         {
-          "hi": 1187,
+          "hi": 1211,
           "items": [],
-          "lo": 1183
+          "lo": 1207
         }
       ],
       "rawHead": "# clutch project v1\nname",
-      "size": 1253,
-      "windowBytes": 1178
+      "size": 1277,
+      "windowBytes": 1202
     }
   },
   "format": 1,
@@ -874,14 +870,14 @@
     "plain.clc": [
       {
         "progress": {
-          "done": 1234,
-          "total": 1234
+          "done": 1258,
+          "total": 1258
         }
       },
       {
         "progress": {
-          "done": 1234,
-          "total": 1234
+          "done": 1258,
+          "total": 1258
         }
       },
       {
@@ -900,6 +896,7 @@
         "event": {
           "content": "alpha task\n",
           "id": "000000000001",
+          "note": "",
           "timestamp": 1700000000.0,
           "type": "user_message"
         },
@@ -920,7 +917,7 @@
           ],
           "type": "assistant_message"
         },
-        "offset": 101
+        "offset": 113
       },
       {
         "event": {
@@ -936,7 +933,7 @@
             "title": "read file"
           }
         },
-        "offset": 337
+        "offset": 349
       },
       {
         "event": {
@@ -948,7 +945,7 @@
           "tool_call_id": "c1",
           "type": "tool_result"
         },
-        "offset": 555
+        "offset": 567
       },
       {
         "event": {
@@ -958,16 +955,17 @@
           "timestamp": 1700000000.0,
           "type": "final"
         },
-        "offset": 703
+        "offset": 715
       },
       {
         "event": {
           "content": "beta 任务\n",
           "id": "000000000006",
+          "note": "",
           "timestamp": 1700000000.0,
           "type": "user_message"
         },
-        "offset": 812
+        "offset": 824
       },
       {
         "event": {
@@ -978,7 +976,7 @@
           "tool_calls": [],
           "type": "assistant_message"
         },
-        "offset": 914
+        "offset": 938
       },
       {
         "event": {
@@ -988,7 +986,7 @@
           "timestamp": 1700000000.0,
           "type": "final"
         },
-        "offset": 1054
+        "offset": 1078
       },
       {
         "done": true
@@ -997,32 +995,32 @@
   },
   "read_only": {
     "cprStart": 0,
-    "fileBytes": 1234,
+    "fileBytes": 1258,
     "readOnly": true,
     "unchanged": true,
-    "windowBytes": 1273
+    "windowBytes": 1297
   },
   "set_cpr_start": {
-    "cprStart": 812,
-    "fileBytes": 1234,
-    "fileBytesBefore": 1234,
-    "headerLine": "cpr_start=0000000812\n",
+    "cprStart": 824,
+    "fileBytes": 1258,
+    "fileBytesBefore": 1258,
+    "headerLine": "cpr_start=0000000824\n",
     "items": [
       [
-        812,
-        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\"}"
+        824,
+        "{\"type\": \"user_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000006\", \"content\": \"beta 任务\\n\", \"note\": \"\"}"
       ],
       [
-        914,
+        938,
         "{\"type\": \"assistant_message\", \"timestamp\": 1700000000.0, \"id\": \"000000000007\", \"content\": \"beta done\\n\", \"tool_calls\": [], \"reasoning\": \"\"}"
       ],
       [
-        1054,
+        1078,
         "{\"type\": \"final\", \"timestamp\": 1700000000.0, \"id\": \"000000000008\", \"status\": \"completed\", \"summary\": \"\"}"
       ]
     ],
-    "offset": 812,
-    "windowBytes": 347
+    "offset": 824,
+    "windowBytes": 359
   },
   "source": "agent/core/lazy.py + agent/project/format.py (deployment A/C)",
   "timestamp": 1700000000.0,

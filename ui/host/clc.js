@@ -50,7 +50,7 @@ const { dirname, ValueError, OSError, FileNotFoundError } = require("./fs");
 // contract: `json.dumps(asdict(event))` writes the dataclass's field order, so
 // this table is what makes a re-appended event byte-identical to the Python one.
 const EVENT_DEFAULTS = {
-  user_message: { content: "" },
+  user_message: { content: "", note: "" },
   step_start: {},
   text_delta: { content: "" },
   reasoning_delta: { content: "" },
@@ -58,7 +58,7 @@ const EVENT_DEFAULTS = {
   tool_call: { name: "", arguments: "", tool_call_id: "", ui: {}, path_arg: "" },
   tool_call_delta: { tool_call_id: "", name: "", delta: "", ui: {} },
   tool_result: { tool_call_id: "", content: "", is_error: false, diff: "" },
-  state_update: { key: "execution_status", value: "", read_only: null },
+  state_update: { key: "execution_status", value: "", read_only: null, running_elsewhere: null, claim_owner: null },
   final: { status: "", summary: "" },
   permission_request: { request_id: "", tool: "", args_repr: "", reason: "" },
   compaction: { summary: "" },

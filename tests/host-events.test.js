@@ -124,7 +124,7 @@ function escaping() {
   const wrapped = events.writeSse(make({ type: "user_message", content: "héllo中😀\u007f" }), 1);
   check(
     wrapped ===
-      'data: {"offset": 1, "event": {"type": "user_message", "timestamp": 1700000000.0, "id": "000000000000", "content": "h\\u00e9llo\\u4e2d\\ud83d\\ude00\\u007f"}}\n\n',
+      'data: {"offset": 1, "event": {"type": "user_message", "timestamp": 1700000000.0, "id": "000000000000", "content": "h\\u00e9llo\\u4e2d\\ud83d\\ude00\\u007f", "note": ""}}\n\n',
     "a wrapped frame ASCII-escapes its content (json.dumps' default, astral as a surrogate pair)"
   );
   const bare = events.writeSse(make({ type: "user_message", content: "héllo中😀" }));
