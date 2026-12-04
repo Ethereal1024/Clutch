@@ -380,8 +380,20 @@ function main() {
       "and a listener aimed at a destroyed service is cleared"
     );
 
-    // NodeEngine: `started` meant "did we ever call start" — the same proxy the
-    // markers were accused of. `running` means node is on its thread right now.
+    // NodeEngine answers two DIFFERENT questions, and this is the pair the 0.2.6
+    // crash came from — they were one flag there, so the answer to "may this
+    // process start an engine" was read as "is the engine alive", and a second
+    // caller booted a second node inside the same process.
+    //
+    //   started — one start per process, never cleared: libnode initialises V8 and
+    //             its platform once per process, and the start WIPES
+    //             filesDir/nodejs-project, so a second call is not a retry: it is
+    //             a second engine and a payload torn out from under the first.
+    //   running — alive NOW, set by the caller that starts it and cleared by the
+    //             node thread in a `finally` when the native call RETURNS, which
+    //             is why native-lib.cpp must JOIN its pthread: the detach it used
+    //             to do answered 0 the instant the thread was born, so `running`
+    //             went false microseconds into a healthy engine's life.
     check(
       /private var running = false/.test(ENGINE) && /fun isRunning\(\): Boolean = running/.test(ENGINE),
       "NodeEngine answers 'is node on its thread now'"
@@ -392,12 +404,36 @@ function main() {
     );
     const thread = ktBody(ENGINE, "fun ensureStarted(ctx: Context)");
     check(
+      /if\s*\(started\)\s*return/.test(thread),
+      "a second caller gets no second engine (the process has exactly one start to give)"
+    );
+    check(
+      !/if\s*\(running\)\s*return/.test(thread),
+      "and liveness is NOT what gates the start (an engine that exits cannot be started again in this process)"
+    );
+    check(
+      thread.indexOf("started = true") > 0 && thread.indexOf("started = true") < thread.indexOf("copyProject(ctx)"),
+      "the one start is claimed BEFORE the payload is wiped, so two callers cannot both wipe it"
+    );
+    check(
       thread.indexOf("running = true") > 0 && thread.indexOf("running = true") < thread.indexOf("Thread({"),
-      "a start in flight already counts as running (a second caller must not copy the project again)"
+      "and a start in flight already counts as running (nothing may act on 'not yet')"
     );
     check(
       /finally\s*\{[\s\S]{0,160}?running = false[\s\S]{0,160}?onExit\?\.invoke\(code\)/.test(thread),
       "and the exit is fired from the node thread's finally: every way out, a throw included"
+    );
+
+    // the native half: the answer the Kotlin flag depends on
+    const NATIVE = read("android/app/src/main/cpp/native-lib.cpp");
+    const JNI = NATIVE.slice(NATIVE.indexOf("Java_io_clutch_mobile_NodeEngine_startNodeWithArguments"));
+    check(
+      /pthread_join\(tid,\s*nullptr\)/.test(JNI) && !/pthread_detach/.test(JNI),
+      "the JNI call lasts as long as the engine: it joins node's pthread instead of detaching it"
+    );
+    check(
+      /na->code = node::Start\(/.test(NATIVE) && /return static_cast<jint>\(code\)/.test(JNI),
+      "and answers with node's own exit code, not 0 the moment its thread was created"
     );
   }
 

@@ -5,7 +5,9 @@
 //      os.homedir()/os.tmpdir() (N2), so these two lines place ~/.clutch/…
 //      inside the app sandbox;
 //   2. pipe stdout/stderr into logcat (Android discards them otherwise);
-//   3. run node on a worker pthread so the UI thread returns immediately.
+//   3. run node on a worker pthread so the UI thread returns immediately, and
+//      join that pthread so the caller's answer is the engine's OWN answer (its
+//      exit code, at its exit — not "0" microseconds after the start).
 #include <jni.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -79,11 +81,14 @@ struct NodeArgs {
     // (this pinned header's Start takes char**, not const char* const*)
     std::vector<std::string> storage;
     std::vector<char *> argv;
+    // what node::Start answered: the engine's real exit code, filled in by
+    // node_thread and read after the join below
+    int code = -1;
 };
 
 void *node_thread(void *p) {
     auto *na = static_cast<NodeArgs *>(p);
-    node::Start(static_cast<int>(na->argv.size()), na->argv.data());
+    na->code = node::Start(static_cast<int>(na->argv.size()), na->argv.data());
     return nullptr;
 }
 
@@ -121,6 +126,17 @@ Java_io_clutch_mobile_NodeEngine_startNodeWithArguments(JNIEnv *env, jclass,
         delete na;
         return -1;
     }
-    pthread_detach(tid);
-    return 0;
+    // JOIN, and answer with what node answered: this call IS the engine's
+    // lifetime, so it must end when the engine ends and not when its thread is
+    // born. The detach that used to be here handed the caller 0 microseconds
+    // after the start, which made "is node running?" answer false for an engine
+    // that had years of work left: the shell then booted a SECOND engine in the
+    // same process (wiping filesDir/nodejs-project under the first) and libnode
+    // took the app down with it. Node is initialised once per process — there is
+    // no such thing as a second Start here — so the truth has to come from this
+    // thread, and this is the only place that has it.
+    int code = -1;
+    if (pthread_join(tid, nullptr) == 0) code = na->code;
+    delete na;
+    return static_cast<jint>(code);
 }
