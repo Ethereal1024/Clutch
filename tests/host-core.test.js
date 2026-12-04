@@ -120,7 +120,7 @@ function makeCore({ tunnel = { active: false, url: null }, over = {} } = {}) {
           base: () => LOCAL_BASE,
           wake: async () => {
             state.wakes.push(1);
-            return true;
+            return { ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" };
           },
         }
       : over.local;
@@ -316,7 +316,12 @@ async function main() {
   {
     const { core, sessions } = makeCore({
       tunnel: { active: true, url: FAR_BASE },
-      over: { local: { base: () => null, wake: async () => false } },
+      over: {
+        local: {
+          base: () => null,
+          wake: async () => ({ ok: false, mine: false, code: "unspawnable", build: "", error: "no local supervisor" }),
+        },
+      },
     });
     await core.ensureSlotBackend(fakeWin(10));
     await core.stopAllBackends();
@@ -1006,7 +1011,7 @@ async function main() {
     };
     const executors = createExecutors({
       tunnel: tunnelModule,
-      local: { base: () => LOCAL_BASE, wake: async () => true },
+      local: { base: () => LOCAL_BASE, wake: async () => ({ ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" }) },
       log: () => {},
     });
     const logs = [];

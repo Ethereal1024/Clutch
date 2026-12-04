@@ -756,7 +756,7 @@ async function main() {
         ensureSupervisor: async () => {
           wakes++;
           awake = true;
-          return true;
+          return { ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" };
         },
       },
     });
@@ -789,15 +789,25 @@ async function main() {
     );
 
     // a supervisor that will not come up is one sentence, and nothing else is asked
-    // of a machine that is not answering
+    // of a machine that is not answering. WHICH sentence is the wake's own — the one
+    // that names the reason (an exit status, a missing bundle) — instead of a generic
+    // "could not be started" that sends the reader to the log for it
     const stuck = view({
       lib: fakeLib({ specs: [CHECKOUT], held: [] }),
-      deps: { ensureSupervisor: async () => false },
+      deps: {
+        ensureSupervisor: async () => ({
+          ok: false,
+          mine: false,
+          code: "exited",
+          build: "",
+          error: "the supervisor exited before it answered (code=3 signal=null)",
+        }),
+      },
     });
     const r3 = await stuck.api.install("clutch-memory", EMPTY_WIN, {});
     check(
-      !r3.ok && /not running and could not be started/.test(r3.error || ""),
-      "a supervisor that will not start is reported in words the page can draw"
+      !r3.ok && /exited before it answered \(code=3 signal=null\)/.test(r3.error || ""),
+      "a supervisor that will not start is reported in the wake's own words, not a generic refusal"
     );
     check(
       stuck.lib.calls.inventories === 0 && stuck.lib.calls.uploads.length === 0 && stuck.lib.calls.fetches.length === 0,
@@ -829,6 +839,49 @@ async function main() {
     });
     const l = await read.api.list(EMPTY_WIN);
     check(l.held.length === 0 && /did not answer/.test(l.inventoryError || "") && !l.error, "a read of a machine that is not running stays a sentence, not a wake -- and not a place that cannot be aimed at");
+
+    // ---- the other question the wake answers: WHOSE code is behind the port.
+    //
+    // The port is fixed and machine-wide, so after an upgrade a predecessor is
+    // usually still answering it, and it answers every write as if it were this
+    // build -- an install through it looks exactly like a successful install and
+    // lands in the old component table (八 G2). So `ok` is not enough for a write:
+    // a supervisor that stands up but is not this build's is a refusal in ITS own
+    // words (the manual step travels in the sentence), and nothing is sent to it.
+    const MANUAL =
+      "the supervisor on 8890 is build 0.2.4 and this app is 0.2.5; it would not let go — " +
+      "quit every Clutch window and run `pkill -f agent-supervisor`, then reopen";
+    const stale = view({
+      lib: fakeLib({ specs: [CHECKOUT], held: [{ name: "clutch-memory", version: VERSION, digest: DIGEST }] }),
+      deps: {
+        ensureSupervisor: async () => ({ ok: true, mine: false, code: "stale", build: "0.2.4", error: MANUAL }),
+      },
+    });
+    const w = [
+      ["an install", () => stale.api.install("clutch-memory", EMPTY_WIN, {})],
+      ["a removal", () => stale.api.remove("clutch-memory", {}, "session", EMPTY_WIN)],
+      ["the on/off switch", () => stale.api.setDisabled("clutch-memory", true, "session", EMPTY_WIN)],
+      ["a setting", () => stale.api.setSetting("clutch-memory", { level: "debug" }, "session", EMPTY_WIN)],
+    ];
+    const refusedWrites = [];
+    for (const [what, run] of w) {
+      const v = await run();
+      check(!v.ok && v.error === MANUAL, `${what} onto a supervisor of another build is refused in ITS words, manual step included`);
+      refusedWrites.push(v.error === MANUAL);
+    }
+    check(
+      stale.lib.calls.inventories === 0 &&
+        stale.lib.calls.uploads.length === 0 &&
+        stale.lib.calls.fetches.length === 0 &&
+        stale.lib.calls.removals.length === 0 &&
+        stale.lib.calls.switches.length === 0 &&
+        stale.lib.calls.settingWrites.length === 0,
+      "and a predecessor is sent nothing: one gate in front of every host-side write"
+    );
+    // ... while a read still works: chat runs this build's agent-server whoever
+    // holds the port, so a stale supervisor is not a reason to blank the page
+    const heard = await stale.api.list(EMPTY_WIN);
+    check(heard.held.length === 1 && !heard.error, "but a READ of that machine is answered, not refused -- a predecessor still holds the components");
   }
 
   // ---- 12. the mirrors: a fetch the release host could not answer is retried

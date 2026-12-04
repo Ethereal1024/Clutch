@@ -27,7 +27,11 @@
 //                                                 (host-core.ts backendExecutor;
 //                                                 "local" is this machine)
 //   slotBase(win, slot)   => "http://…"           that slot's supervisor URL
-//   ensureSupervisor()=> true | false             start THIS machine's supervisor
+//   ensureSupervisor()=> { ok, mine, code, error } start THIS machine's supervisor
+//                                                 and say whose it is (八 G2: `ok`
+//                                                 is "a supervisor answers", `mine`
+//                                                 is "its host-side code is this
+//                                                 build's")
 //                      (absent on a host that owns none — the phone, N4)
 //   log(...)          => sink
 //   lib               => ui/components.js (the install layer itself)
@@ -462,6 +466,43 @@ function createComponentsView(deps) {
     await facilitiesLib.ensureFacilities(facilitiesLib.localExec, requires, { escalate: "pkexec", log });
   }
 
+  // A HOST-SIDE WRITE — landing bytes, removing them, flipping a component's bit,
+  // saving its settings — is done by the SUPERVISOR's code on that machine, not by
+  // this app's. So a write aimed at THIS machine passes one gate first, and it asks
+  // two questions that are not the same question:
+  //
+  //   is it running  because it exits when it is idle, and the plugin tab can be
+  //                  open before any window holds a session. A WRITE is the user
+  //                  asking that machine to do something, and this client holds its
+  //                  spawn command: an idle-exited supervisor is started here rather
+  //                  than reported as "did not answer";
+  //   is it MINE     because this machine's port is fixed and outlives the app, so
+  //                  after an upgrade a predecessor is usually still answering it —
+  //                  and the code behind that port is the code the update replaced.
+  //                  A component installed by the old host looks exactly like a
+  //                  successful install (八 G2), so "answers" is not enough here:
+  //                  "cannot tell whose" is not mine either.
+  //
+  // A READ does not come through here (see list()): reading a machine that is not
+  // running is a fact the page can draw, and waking one to answer a question nobody
+  // has asked it to answer yet is not this layer's business. A tunnel's far side
+  // starts its own supervisor, so this gate is only ever THIS machine's.
+  //
+  // Answers the sentence to refuse with, or "" to go ahead.
+  async function hostWriteGate(t, say = (..._a) => {}) {
+    if (!t || t.kind !== "local" || !ensureSupervisor) return "";
+    say("wake");
+    const woken = await ensureSupervisor();
+    if (!woken || !woken.ok) {
+      return (
+        (woken && woken.error) ||
+        "this machine's supervisor is not running and could not be started (the app log says why)"
+      );
+    }
+    if (!woken.mine) return woken.error || `this machine's supervisor is not this build (${woken.code})`;
+    return "";
+  }
+
   // Hand ONE component to the machine the session runs on — the session-domain
   // half of `install` (the client-domain half is `clientInstall`).
   //
@@ -493,31 +534,11 @@ function createComponentsView(deps) {
       };
     }
 
-    // The machine's supervisor exits when it is idle (it is the app that starts it
-    // on demand), and the plugin tab can be open before any window holds a session
-    // — so the machine this install is aimed at may not be running. A WRITE is the
-    // user asking that machine to do something, and this client is the one holding
-    // its spawn command: an idle-exited supervisor is started here rather than
-    // reported as "did not answer". A READ stays honest (list() says "not
-    // answering", the page draws that) — waking a machine to answer a question
-    // nobody asked it to answer yet is not this layer's business.
-    //
-    // It happens HERE, at the first moment the machine itself has to answer, so a
-    // request this client refuses on its own (an unknown name, no bytes for this
-    // platform) never starts a machine for nothing. And it is only ever the LOCAL
-    // one: the far side of a tunnel starts its own supervisor, exactly as it does
-    // in VS Code, where installing onto a remote server is part of that machine's
-    // server start rather than the client's.
-    if (t.kind === "local" && ensureSupervisor) {
-      say("wake");
-      if (!(await ensureSupervisor())) {
-        return {
-          ok: false,
-          name,
-          error: "this machine's supervisor is not running and could not be started (the app log says why)",
-        };
-      }
-    }
+    // The gate happens HERE, at the first moment the machine itself has to answer,
+    // so a request this client refuses on its own (an unknown name, no bytes for
+    // this platform) never starts a machine for nothing.
+    const asleep = await hostWriteGate(t, say);
+    if (asleep) return { ok: false, name, error: asleep };
 
     let have = [];
     try {
@@ -648,6 +669,8 @@ function createComponentsView(deps) {
     const t = target(win, slot);
     const problem = trouble(t);
     if (problem) return { ok: false, name, error: problem };
+    const asleep = await hostWriteGate(t);
+    if (asleep) return { ok: false, name, error: asleep };
     try {
       const res = await lib.hostRemove(t.base, name, version);
       return {
@@ -698,6 +721,8 @@ function createComponentsView(deps) {
     const t = target(win, slot);
     const problem = trouble(t);
     if (problem) return { ok: false, name, error: problem };
+    const asleep = await hostWriteGate(t);
+    if (asleep) return { ok: false, name, error: asleep };
     try {
       const res = await lib.hostSetDisabled(t.base, name, disabled);
       return {
@@ -758,6 +783,8 @@ function createComponentsView(deps) {
     const t = target(win, slot);
     const problem = trouble(t);
     if (problem) return { ok: false, name, error: problem };
+    const asleep = await hostWriteGate(t);
+    if (asleep) return { ok: false, name, error: asleep };
     try {
       const res = await lib.hostSetSetting(t.base, name, values && typeof values === "object" ? values : {});
       return {

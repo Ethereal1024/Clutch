@@ -237,7 +237,10 @@ function makeCore(tunnel) {
     tunnelFor: (id) => (id === FAR_ID ? hop : null),
     listTunnels: () => (tunnel.active ? [hop] : []),
   };
-  const local = { base: () => LOCAL_BASE, wake: async () => true };
+  const local = {
+    base: () => LOCAL_BASE,
+    wake: async () => ({ ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" }),
+  };
   const executors = createExecutors({ tunnel: tunnelModule, local, log: () => {} });
   return createHostCore({
     executors,

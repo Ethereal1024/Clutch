@@ -74,7 +74,7 @@ function localWorld(has) {
           base: () => LOCAL_BASE,
           wake: async () => {
             wakes.push(1);
-            return true;
+            return { ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" };
           },
         }
       : null,

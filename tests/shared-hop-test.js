@@ -178,7 +178,10 @@ function sharedHopCore(sessions) {
     tunnelFor: (id) => (id === REMOTE_ID ? hop : null),
     listTunnels: () => [hop],
   };
-  const local = { base: () => LOCAL_BASE, wake: async () => true };
+  const local = {
+    base: () => LOCAL_BASE,
+    wake: async () => ({ ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" }),
+  };
   const executors = createExecutors({ tunnel: tunnelModule, local, log: () => {} });
   const coreInstance = createHostCore({ executors, log: () => {}, sessions });
   return { core: coreInstance, executors, hop, FAR_BASE };
@@ -240,7 +243,13 @@ function sharedHopCore(sessions) {
     "an empty primary hands over nothing (null), so the shell keeps its ordinary teardown for an unnamed hop");
 
   // ---- 5) the move landed: an unpinned slot follows THIS machine again ----
-  const executors = createExecutors({ tunnel, local: { base: () => LOCAL_BASE, wake: async () => true } });
+  const executors = createExecutors({
+      tunnel,
+      local: {
+        base: () => LOCAL_BASE,
+        wake: async () => ({ ok: true, mine: true, code: "mine", build: "0.0.0-test", error: "" }),
+      },
+    });
   check(executors.defaultId() === LOCAL_ID,
     `with the hop handed over, "the endpoint the window is on" is this machine again (got ${executors.defaultId()})`);
 

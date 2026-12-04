@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/executors.ts and run `npm run build:host`.
-// source sha256: 522477a8ad5c7d19fde7b3ca366f3b8fc1e3875a97f3a8a486d95828f19f1d8c
+// source sha256: 1c99e6589011a0b58902944f8b683bc6fbc07c687b7c3ab7138d26dfac47d471
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -31,7 +31,12 @@ Object.defineProperty(exports, "__esModule", { value: true });
 //   status()      { active, url, target } — what the page and the picker are told
 //   base()        the supervisor base a session is claimed on, or null
 //   ready()       make the supervisor answer, when starting it is OURS to do: the
-//                 local one is a child of this app, the far side starts its own
+//                 local one is a child of this app, the far side starts its own.
+//                 TRUE where a supervisor ANSWERS — a session can be claimed there
+//                 whatever build is behind the port (its children are the
+//                 agent-server on disk), which is a different question from whose
+//                 host-side code it is (that one belongs to whoever does host-side
+//                 work: server-bootstrap's `mine`, components-view's gate)
 //   restart()     it is up (or was) and is not answering — reboot it. Answers
 //                 { ok, code, error } (a failed connect's shape), because a
 //                 refusal is not a failure to recover: the far side may be
@@ -76,17 +81,25 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => { } } =
             status: () => ({ active: !!localBase(), url: localBase(), target: null }),
             base: localBase,
             target: () => null,
-            ready: async () => (local && local.wake ? Boolean(await local.wake()) : false),
+            // the wake answers { ok, mine, code, error } (server-bootstrap): a session
+            // can be claimed where a supervisor ANSWERS, and whether its host-side code
+            // is this build's is a different question — one that only a caller doing
+            // host-side work has to ask (`mine`)
+            ready: async () => {
+                if (!local || typeof local.wake !== "function")
+                    return false;
+                const woken = await local.wake();
+                return Boolean(woken && woken.ok);
+            },
             // this machine's supervisor is a child of this app: starting it again is
             // ours to do, and nothing of the user's is running under it that a wake
-            // would end — hence no refusal branch here, only "it answered" or not.
+            // would end — hence no refusal branch here, only the wake's own verdict,
+            // unread (no code of this endpoint's own to add to it)
             restart: async () => {
                 if (!local || typeof local.wake !== "function") {
                     return { ok: false, code: "absent", error: "this build has no supervisor of its own to restart" };
                 }
-                if (await local.wake())
-                    return { ok: true };
-                return { ok: false, code: "silent", error: "this machine's supervisor did not answer after a wake" };
+                return local.wake();
             },
             // the session listens on a port of THIS machine: nothing to forward
             forward: async (port) => ({ localPort: port, close: () => { } }),

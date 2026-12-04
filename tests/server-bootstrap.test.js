@@ -231,9 +231,17 @@ async function main() {
   // (ui/components-view.js injects this as its ensureSupervisor dep)
   const { ensureSupervisor } = fresh();
   assert(typeof ensureSupervisor === "function", "server-bootstrap exports the wake the plugin tab injects");
-  assert(await ensureSupervisor(), "the wake brings an idle-exited supervisor back up");
+  // the wake answers two questions that are not the same one (八 G2): `ok` is
+  // "a supervisor answers here, a session can be claimed", `mine` is "the
+  // host-side code behind it is THIS build's, so host-side work may be done on
+  // it". A fresh spawn is both.
+  const woke = await ensureSupervisor();
+  assert(woke && woke.ok, "the wake brings an idle-exited supervisor back up");
+  assert.strictEqual(woke.mine, true, "and what it started is this build's own host code");
+  assert.strictEqual(woke.code, "mine", `the wake names which case it is (got ${woke.code})`);
   assert(await supervisorUp(), "and it answers after the wake");
-  assert(await ensureSupervisor(), "a second wake on a running supervisor is a probe, not a spawn");
+  const again = await ensureSupervisor();
+  assert(again.ok && again.mine, "a second wake on a running supervisor is a probe, not a spawn");
   await waitFor("supervisor idle-exits after the wake", async () => !(await supervisorUp()), 20000);
 
   // ---- a child that dies on its feet is a failed start, not a slow one ----
@@ -241,7 +249,8 @@ async function main() {
   // supervisor PROCESS with a status and a line of stderr. The wait used to poll
   // only the port, so it reported a 20 s timeout ("slow machine") twenty seconds
   // after the exit code that had already answered. The child's exit is read as an
-  // answer, at the moment it happens.
+  // answer, at the moment it happens — and it is an answer about the START, so it
+  // is `ok:false` with the case named ("exited"), not a verdict about a build.
   {
     const childProcess = require("child_process");
     const realSpawn = childProcess.spawn;
@@ -262,7 +271,9 @@ async function main() {
       childProcess.spawn = realSpawn;
       console.error = realErr;
     }
-    assert.strictEqual(ok, false, "a supervisor that exits before answering is a failed start");
+    assert.strictEqual(ok.ok, false, "a supervisor that exits before answering is a failed start");
+    assert.strictEqual(ok.code, "exited", `and it says so by name (got ${ok.code})`);
+    assert(/exited before it answered \(code=3 signal=null\)/.test(ok.error || ""), `the verdict carries the exit status: ${ok.error}`);
     assert(waited < 5000, `it is reported as soon as it exits, not after the health budget (waited ${waited} ms)`);
     assert(
       said.some((l) => l.includes("exited before it answered") && l.includes("code=3")),
@@ -299,7 +310,9 @@ async function main() {
   const seen = await supervisorIdentity(`http://127.0.0.1:${SUPERVISOR_PORT}`);
   assert.strictEqual(seen.state, "up", "the predecessor answers like a supervisor");
   assert.strictEqual(seen.version, "0.0.0-predecessor", "and names a build that is not this app's");
-  assert(await fresh().ensureSupervisor(), "ensureSupervisor retires it and takes the port");
+  const replaced = await fresh().ensureSupervisor();
+  assert(replaced.ok && replaced.mine, "ensureSupervisor retires it and takes the port");
+  assert.strictEqual(replaced.code, "mine", `the replacement is this build's (got ${replaced.code})`);
   const taken = await supervisorIdentity(`http://127.0.0.1:${SUPERVISOR_PORT}`);
   assert.strictEqual(taken.state, "up", "a supervisor answers after the predecessor is gone");
   assert.strictEqual(taken.version, ownVersion, "and it is THIS build's supervisor");
@@ -308,6 +321,62 @@ async function main() {
   assert(await supervisorUp(), "the port is held by a live supervisor, not by silence");
   await post(`http://127.0.0.1:${SUPERVISOR_PORT}/api/shutdown`, {});
   await waitFor("supervisor idle-exits after the upgrade check", async () => !(await supervisorUp()), 20000);
+
+  // ---- the predecessor that will not let go: the case the two-field verdict
+  // exists for. A supervisor that ignores SIGTERM keeps the port, and what is
+  // left is an app that CAN chat on it (a session child is the agent-server on
+  // disk, i.e. this build's code) but must never let it do host-side work — a
+  // component installed by the retired code looks exactly like a successful
+  // install. So: ok, not mine, code "stale", and the manual step in the sentence
+  // rather than in a log line the user never sees.
+  predecessor = spawn(
+    process.execPath,
+    [
+      "-e",
+      `const http = require("http");
+       process.on("SIGTERM", () => {});
+       const s = http.createServer((q, r) => {
+         if (q.url === "/api/health") {
+           r.writeHead(200, { "Content-Type": "application/json" });
+           r.end(JSON.stringify({ status: "ok", version: "0.0.0-stubborn", pid: process.pid }));
+           return;
+         }
+         r.writeHead(404, { "Content-Type": "application/json" }).end("{}");
+       });
+       s.listen(Number(process.env.PORT), "127.0.0.1", () => console.log("ready"));`,
+    ],
+    { env: { ...process.env, PORT: String(SUPERVISOR_PORT) }, stdio: ["ignore", "pipe", "inherit"] }
+  );
+  const stubborn = predecessor;
+  await waitFor("the stubborn predecessor takes the port", async () => supervisorUp(), 15000);
+  {
+    const said = [];
+    const realErr = console.error;
+    console.error = (...a) => said.push(a.join(" "));
+    let held;
+    try {
+      held = await fresh().ensureSupervisor();
+    } finally {
+      console.error = realErr;
+    }
+    assert.strictEqual(held.ok, true, "a supervisor answers here, so a session can still be claimed");
+    assert.strictEqual(held.mine, false, "but it is not this build's host code");
+    assert.strictEqual(held.code, "stale", `and the case has a name (got ${held.code})`);
+    assert(/would not let go/.test(held.error || ""), `the manual step travels in the sentence: ${held.error}`);
+    assert(/pkill -f agent-supervisor/.test(held.error || ""), "and it is a step the user can actually run");
+    assert(
+      said.some((l) => l.includes("still its")),
+      `the log says it kept the port: ${said.join(" | ")}`
+    );
+    const still = await supervisorIdentity(`http://127.0.0.1:${SUPERVISOR_PORT}`);
+    assert.strictEqual(still.version, "0.0.0-stubborn", "and the port is still the predecessor's -- nothing was started on top of it");
+  }
+  try {
+    stubborn.kill("SIGKILL");
+  } catch {
+    /* already gone */
+  }
+  await waitFor("the stubborn predecessor is gone", async () => !(await supervisorUp()), 10000);
 
   console.log("all passed (machine supervisor + per-window sessions)");
 }
