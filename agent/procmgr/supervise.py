@@ -51,7 +51,7 @@ from agent.procmgr.stdio import log
 # gave up sooner would be declaring the session gone while the host still holds it.
 STALE_S = 300.0
 REAP_INTERVAL_S = 2.0
-IDLE_TIMEOUT_S = 8.0  # no children for this long -> self-exit
+IDLE_TIMEOUT_S = 8.0  # no children AND no client for this long -> self-exit
 # How often the banner wait looks away from the queue to ask whether the child
 # is still there (wait_port): short enough that a dead child is reported at
 # once, long enough that a slow start costs nothing but a poll.
@@ -173,7 +173,11 @@ class ProcessSupervisor:
         self.label = label
         self.processes: dict[str, ManagedProcess] = {}
         self._lock = threading.Lock()
-        self.last_activity = time.time()  # last moment a child existed
+        # last moment somebody used this process: a child existed, one was
+        # spawned or stopped, or a client spoke to us (touch). The idle reaper
+        # reads it, and "nobody is talking" is a different question from "no
+        # child is running" — see touch().
+        self.last_activity = time.time()
         self.exit_event = threading.Event()
         # armed by request_idle_exit: exit as soon as no children remain
         self.exit_when_idle = False
@@ -291,6 +295,27 @@ class ProcessSupervisor:
             if not self.processes:
                 self.exit_when_idle = True
 
+    def touch(self) -> None:
+        """Somebody is USING this process: the idle clock restarts.
+
+        The reaper's question is "is anyone still using me", and a client that is
+        mid-connect uses this server as much as a session does — it claims a
+        session, asks for host code, opens channels. Counting only children made
+        the idle budget a deadline the CLIENT had to beat: a supervisor a client
+        had just started spent that budget on the client's own bootstrap and
+        reaped itself under the connect that started it. That is what the field's
+        phone met — a server that answered /api/health every half second for
+        twenty seconds and then, 26 s after it was started and 15 s before its
+        session was claimed, was not there any more, and a health gate that could
+        only say "nothing is listening on the far side's 127.0.0.1:8890".
+
+        What counts as use is the caller's judgement (agent.supervisor's handler
+        skips the liveness probe: asking "are you alive" must not be what keeps
+        the answer yes). This only records that somebody spoke.
+        """
+        with self._lock:
+            self.last_activity = time.time()
+
     def shutdown_all(self) -> None:
         """Best effort: kill every child (idle exit / SIGTERM)."""
         with self._lock:
@@ -343,6 +368,10 @@ class ProcessSupervisor:
                     n = len(self.processes)
                     exit_when_idle = self.exit_when_idle
                     last_activity = self.last_activity
+                # idle = no children AND nobody has spoken for idle_timeout_s:
+                # a client mid-connect keeps its own supervisor alive by asking
+                # it (touch), so the budget is never a deadline the connect has
+                # to beat
                 if n == 0 and (exit_when_idle or now - last_activity > self.idle_timeout_s):
                     log(f"[{self.label}] idle, exiting")
                     self.exit_event.set()

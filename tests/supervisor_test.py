@@ -193,6 +193,56 @@ def main() -> int:
     check(ok, "supervisor self-exits after last session stops")
     sup4.shutdown_all()
 
+    # ---- 5b. use counts, and only use ----
+    #
+    # The field's phone: a supervisor the client had just started answered
+    # /api/health every half second for twenty seconds, and then — 26 s after it
+    # was started and 15 s before its session was claimed — it was gone, and the
+    # health gate could only say "nothing is listening on the far side's
+    # 127.0.0.1:8890". The reaper's question had been "does a child exist", so the
+    # client's own bootstrap was spent as idleness against it, and the idle budget
+    # became a deadline the connect had to beat. Anything a client actually DOES
+    # now touches the clock (supervise.touch), so the budget only runs while
+    # nobody is speaking.
+    #
+    # …and the exception is the liveness probe itself: "are you alive?" may not be
+    # the thing that keeps the answer yes, or one monitor's poll would hold an
+    # unused server up for as long as it polls (tests/server-bootstrap.test.js
+    # waits for the idle exit by polling exactly that, and it is right to).
+    sup4b, port4b, _ = start_supervisor(stale_s=60, idle_timeout_s=0.6)
+    base4b = f"http://127.0.0.1:{port4b}"
+    asked = 0
+    asking_until = time.time() + 2.0
+    while time.time() < asking_until:
+        st, _ = http_get(f"{base4b}/api/components")
+        check(st == 200, "a client's request for the host code is answered")
+        asked += 1
+        time.sleep(0.2)  # well inside the 0.6 s budget the reaper reads
+    check(asked >= 8, f"{asked} real requests over 2 s, each inside the 0.6 s budget")
+    check(
+        not sup4b.exit_event.is_set(),
+        "a supervisor with no children that is being USED never reaps itself (the field's 26 s)",
+    )
+    ok = wait_until(lambda: sup4b.exit_event.is_set(), 10.0, "idle-exit once nobody asks")
+    check(ok, "…and it still exits once the requests stop: the reaper counts use, it does not stop reaping")
+    sup4b.shutdown_all()
+
+    sup4c, port4c, _ = start_supervisor(stale_s=60, idle_timeout_s=0.6)
+    base4c = f"http://127.0.0.1:{port4c}"
+    probing_until = time.time() + 1.6
+    probes = 0
+    while time.time() < probing_until:
+        st, _ = http_get(f"{base4c}/api/health")
+        check(st == 200, "the liveness probe is answered")
+        probes += 1
+        time.sleep(0.2)
+    check(probes >= 6, f"{probes} probes over 1.6 s")
+    check(
+        sup4c.exit_event.is_set(),
+        "but a liveness probe alone does not keep an unused supervisor alive: asking is not using",
+    )
+    sup4c.shutdown_all()
+
     # ---- 6. no parent watchdog: a session child ignores CLUTCH_SUPERVISOR_PID ----
     import subprocess as _sp
 

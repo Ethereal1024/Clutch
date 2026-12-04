@@ -452,6 +452,23 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args) -> None:  # quiet by default
         pass
 
+    def handle_one_request(self) -> None:
+        # A request is somebody USING this supervisor, whether or not it ever
+        # becomes a session: the idle reaper must not count a client's own
+        # bootstrap — the claims it is about to make, the host code it is about
+        # to run — as idleness (agent/procmgr/supervise.touch says what that
+        # cost). Touched here rather than per route so a verb nobody thought of
+        # counts too, and AFTER the request so the one request that is not use is
+        # excluded: /api/health asks "are you alive?", and the act of asking must
+        # not be what makes the answer yes — otherwise any monitor's poll keeps an
+        # unused server up forever (tests/server-bootstrap.test.js polls exactly
+        # that while it waits for the idle exit, and it is right to).
+        super().handle_one_request()
+        sup = getattr(self, "supervisor", None)
+        path = getattr(self, "path", "") or ""
+        if sup is not None and urlsplit(path).path != "/api/health":
+            sup.touch()
+
     def _json(self, obj, status: int = 200) -> None:
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
