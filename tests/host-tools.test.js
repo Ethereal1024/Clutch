@@ -11,7 +11,7 @@
 //   * the REGISTRY the run loop calls — names, OpenAI schemas, policy words,
 //     the derived `mutates`/`undo`, and every wired fact of a `Tool` (including
 //     the two names no tool declares: defaults, and NO invented `mutates`);
-//   * the SHELL half byte for byte: the chat-mode classifier's 42 verdicts with
+//   * the SHELL half byte for byte: the chat-mode classifier's verdicts with
 //     their details, `_tokenize`'s 29 answers, and the 24 blocked-command
 //     sentences;
 //   * EVERY CALL through `ToolRegistry.execute` — 46 of them, each recording
@@ -293,7 +293,7 @@ const verdicts = fixture.classify.map((entry) => {
   const [verdict, detail] = tools.classifyCommand(entry.command);
   return { command: entry.command, verdict, detail };
 });
-checkSame(verdicts, fixture.classify, "classify: 42 verdicts and their details");
+checkSame(verdicts, fixture.classify, `classify: ${fixture.classify.length} verdicts and their details`);
 
 const tokenized = fixture.tokenize.map((entry) => ({
   command: entry.command,

@@ -75,6 +75,36 @@
         "needs_log": false
       },
       {
+        "name": "trigger",
+        "declaration": {
+          "name": "trigger",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+              }
+            },
+            "required": [
+              "command",
+              "timeout"
+            ]
+          },
+          "access": "command",
+          "ui": {
+            "preview": "command",
+            "summary": "trigger {command}",
+            "countdown": "timeout"
+          }
+        },
+        "needs_log": false
+      },
+      {
         "name": "grep_memory",
         "declaration": {
           "name": "grep_memory",
@@ -150,6 +180,81 @@
           }
         },
         "needs_log": true
+      },
+      {
+        "name": "sleep",
+        "declaration": {
+          "name": "sleep",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "sleep {seconds}s",
+            "collapse": "never",
+            "chrome": "quiet",
+            "countdown": "seconds"
+          }
+        },
+        "needs_log": false
+      },
+      {
+        "name": "start_tick",
+        "declaration": {
+          "name": "start_tick",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "seconds between ticks (at least 1)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "start tick every {seconds}s",
+            "collapse": "never",
+            "chrome": "quiet"
+          }
+        },
+        "needs_log": false
+      },
+      {
+        "name": "end_tick",
+        "declaration": {
+          "name": "end_tick",
+          "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+          "parameters": {
+            "properties": {},
+            "required": []
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "end tick",
+            "collapse": "never",
+            "chrome": "quiet"
+          }
+        },
+        "needs_log": false
       }
     ],
     "chat": [
@@ -157,7 +262,7 @@
         "name": "run_command",
         "declaration": {
           "name": "run_command",
-          "description": "Run a shell command and return its output. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state. Whitelisted examples: ls, cat, grep, find, pwd, whoami, id, uname, date, echo, printf, which, df, du, free, uptime, ps, lsusb, lspci, lscpu, dmesg, nvidia-smi, ip, ss, ping, hostname, head, tail, wc, sort, uniq, diff, stat, file, git status/log/diff, sed without -i, curl without -o. Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).",
+          "description": "Run a shell command and return its output. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name. A program with no writing mode passes (ls, cat, grep, head, tail, wc, diff, stat, pwd, whoami, uname, df, du, free, uptime, ps); a program that has one passes only when the arguments shown pick no writing mode (git log / status / diff, sed without -i and without w/W/e, sort without -o, find without -delete/-exec/-fprint, curl without -o/-O/-d/-T). Rejected outright: output redirects (>), command substitution ($(...), backticks), a variable in front of a program (A=1 ls — it hides what would run), a program invoked by path (./script.sh), and any program this check has no proof for (make, python3, npm, history). Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).\n",
           "parameters": {
             "properties": {
               "command": {
@@ -172,6 +277,36 @@
           "access": "command",
           "ui": {
             "preview": "command"
+          }
+        },
+        "needs_log": false
+      },
+      {
+        "name": "trigger",
+        "declaration": {
+          "name": "trigger",
+          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+              }
+            },
+            "required": [
+              "command",
+              "timeout"
+            ]
+          },
+          "access": "command",
+          "ui": {
+            "preview": "command",
+            "summary": "trigger {command}",
+            "countdown": "timeout"
           }
         },
         "needs_log": false
@@ -252,13 +387,92 @@
           }
         },
         "needs_log": true
+      },
+      {
+        "name": "sleep",
+        "declaration": {
+          "name": "sleep",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "sleep {seconds}s",
+            "collapse": "never",
+            "chrome": "quiet",
+            "countdown": "seconds"
+          }
+        },
+        "needs_log": false
+      },
+      {
+        "name": "start_tick",
+        "declaration": {
+          "name": "start_tick",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "seconds between ticks (at least 1)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "start tick every {seconds}s",
+            "collapse": "never",
+            "chrome": "quiet"
+          }
+        },
+        "needs_log": false
+      },
+      {
+        "name": "end_tick",
+        "declaration": {
+          "name": "end_tick",
+          "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+          "parameters": {
+            "properties": {},
+            "required": []
+          },
+          "access": "",
+          "ui": {
+            "group": "time",
+            "form": "row",
+            "summary": "end tick",
+            "collapse": "never",
+            "chrome": "quiet"
+          }
+        },
+        "needs_log": false
       }
     ]
   },
   "registry": {
     "work_no_log": {
       "names": [
-        "run_command"
+        "run_command",
+        "trigger",
+        "sleep",
+        "start_tick",
+        "end_tick"
       ],
       "schemas": [
         {
@@ -279,16 +493,102 @@
               ]
             }
           }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "trigger",
+            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+                },
+                "timeout": {
+                  "type": "number",
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                }
+              },
+              "required": [
+                "command",
+                "timeout"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "sleep",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "start_tick",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "seconds between ticks (at least 1)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "end_tick",
+            "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
         }
       ],
       "access": {
-        "run_command": "command"
+        "run_command": "command",
+        "trigger": "command",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "access_arg": {
-        "run_command": "command"
+        "run_command": "command",
+        "trigger": "command",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "path_arg": {
-        "run_command": ""
+        "run_command": "",
+        "trigger": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "ui": {
         "run_command": {
@@ -302,7 +602,68 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "mutates": true,
+          "undo": false
+        },
+        "trigger": {
+          "group": null,
+          "chip": "name",
+          "summary": "trigger {command}",
+          "preview": "command",
+          "header": "",
+          "form": "block",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "",
+          "countdown": "timeout",
+          "mutates": true,
+          "undo": false
+        },
+        "sleep": {
+          "group": "time",
+          "chip": "name",
+          "summary": "sleep {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "seconds",
+          "mutates": false,
+          "undo": false
+        },
+        "start_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "start tick every {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
+          "undo": false
+        },
+        "end_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "end tick",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
           "undo": false
         }
       },
@@ -342,7 +703,162 @@
             "body": "text",
             "collapse": "never",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
+          }
+        },
+        "trigger": {
+          "name": "trigger",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+              }
+            },
+            "required": [
+              "command",
+              "timeout"
+            ]
+          },
+          "access": "command",
+          "access_arg": "command",
+          "cancelable": true,
+          "snapshot": false,
+          "snapshot_arg": "command",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": null,
+            "chip": "name",
+            "summary": "trigger {command}",
+            "preview": "command",
+            "header": "",
+            "form": "block",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "",
+            "countdown": "timeout"
+          }
+        },
+        "sleep": {
+          "name": "sleep",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "sleep {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": "seconds"
+          }
+        },
+        "start_tick": {
+          "name": "start_tick",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "seconds between ticks (at least 1)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "start tick every {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
+          }
+        },
+        "end_tick": {
+          "name": "end_tick",
+          "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+          "parameters": {
+            "properties": {},
+            "required": []
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "end tick",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
           }
         }
       },
@@ -361,6 +877,7 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "undo": false
         },
         "tool": null
@@ -369,8 +886,12 @@
     "work": {
       "names": [
         "run_command",
+        "trigger",
         "grep_memory",
-        "read_memory"
+        "read_memory",
+        "sleep",
+        "start_tick",
+        "end_tick"
       ],
       "schemas": [
         {
@@ -388,6 +909,30 @@
               },
               "required": [
                 "command"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "trigger",
+            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+                },
+                "timeout": {
+                  "type": "number",
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                }
+              },
+              "required": [
+                "command",
+                "timeout"
               ]
             }
           }
@@ -439,22 +984,84 @@
               "required": []
             }
           }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "sleep",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "start_tick",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "seconds between ticks (at least 1)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "end_tick",
+            "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
         }
       ],
       "access": {
         "run_command": "command",
+        "trigger": "command",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "access_arg": {
         "run_command": "command",
+        "trigger": "command",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "path_arg": {
         "run_command": "",
+        "trigger": "",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "ui": {
         "run_command": {
@@ -468,6 +1075,22 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
+          "mutates": true,
+          "undo": false
+        },
+        "trigger": {
+          "group": null,
+          "chip": "name",
+          "summary": "trigger {command}",
+          "preview": "command",
+          "header": "",
+          "form": "block",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "",
+          "countdown": "timeout",
           "mutates": true,
           "undo": false
         },
@@ -487,6 +1110,7 @@
           "collapse": "long",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "mutates": true,
           "undo": false
         },
@@ -507,7 +1131,53 @@
           "collapse": "long",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "mutates": true,
+          "undo": false
+        },
+        "sleep": {
+          "group": "time",
+          "chip": "name",
+          "summary": "sleep {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "seconds",
+          "mutates": false,
+          "undo": false
+        },
+        "start_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "start tick every {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
+          "undo": false
+        },
+        "end_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "end tick",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
           "undo": false
         }
       },
@@ -547,7 +1217,52 @@
             "body": "text",
             "collapse": "never",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
+          }
+        },
+        "trigger": {
+          "name": "trigger",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+              }
+            },
+            "required": [
+              "command",
+              "timeout"
+            ]
+          },
+          "access": "command",
+          "access_arg": "command",
+          "cancelable": true,
+          "snapshot": false,
+          "snapshot_arg": "command",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": null,
+            "chip": "name",
+            "summary": "trigger {command}",
+            "preview": "command",
+            "header": "",
+            "form": "block",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "",
+            "countdown": "timeout"
           }
         },
         "grep_memory": {
@@ -598,7 +1313,8 @@
             "body": "text",
             "collapse": "long",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
           }
         },
         "read_memory": {
@@ -644,7 +1360,118 @@
             "body": "text",
             "collapse": "long",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
+          }
+        },
+        "sleep": {
+          "name": "sleep",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "sleep {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": "seconds"
+          }
+        },
+        "start_tick": {
+          "name": "start_tick",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "seconds between ticks (at least 1)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "start tick every {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
+          }
+        },
+        "end_tick": {
+          "name": "end_tick",
+          "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+          "parameters": {
+            "properties": {},
+            "required": []
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "end tick",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
           }
         }
       },
@@ -663,6 +1490,7 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "undo": false
         },
         "tool": null
@@ -671,15 +1499,19 @@
     "chat": {
       "names": [
         "run_command",
+        "trigger",
         "grep_memory",
-        "read_memory"
+        "read_memory",
+        "sleep",
+        "start_tick",
+        "end_tick"
       ],
       "schemas": [
         {
           "type": "function",
           "function": {
             "name": "run_command",
-            "description": "Run a shell command and return its output. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state. Whitelisted examples: ls, cat, grep, find, pwd, whoami, id, uname, date, echo, printf, which, df, du, free, uptime, ps, lsusb, lspci, lscpu, dmesg, nvidia-smi, ip, ss, ping, hostname, head, tail, wc, sort, uniq, diff, stat, file, git status/log/diff, sed without -i, curl without -o. Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).",
+            "description": "Run a shell command and return its output. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name. A program with no writing mode passes (ls, cat, grep, head, tail, wc, diff, stat, pwd, whoami, uname, df, du, free, uptime, ps); a program that has one passes only when the arguments shown pick no writing mode (git log / status / diff, sed without -i and without w/W/e, sort without -o, find without -delete/-exec/-fprint, curl without -o/-O/-d/-T). Rejected outright: output redirects (>), command substitution ($(...), backticks), a variable in front of a program (A=1 ls — it hides what would run), a program invoked by path (./script.sh), and any program this check has no proof for (make, python3, npm, history). Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).\n",
             "parameters": {
               "type": "object",
               "properties": {
@@ -690,6 +1522,30 @@
               },
               "required": [
                 "command"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "trigger",
+            "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+                },
+                "timeout": {
+                  "type": "number",
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                }
+              },
+              "required": [
+                "command",
+                "timeout"
               ]
             }
           }
@@ -741,22 +1597,84 @@
               "required": []
             }
           }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "sleep",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "start_tick",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "seconds": {
+                  "type": "number",
+                  "description": "seconds between ticks (at least 1)"
+                }
+              },
+              "required": [
+                "seconds"
+              ]
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "end_tick",
+            "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+            "parameters": {
+              "type": "object",
+              "properties": {},
+              "required": []
+            }
+          }
         }
       ],
       "access": {
         "run_command": "command",
+        "trigger": "command",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "access_arg": {
         "run_command": "command",
+        "trigger": "command",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "path_arg": {
         "run_command": "",
+        "trigger": "",
         "grep_memory": "",
-        "read_memory": ""
+        "read_memory": "",
+        "sleep": "",
+        "start_tick": "",
+        "end_tick": ""
       },
       "ui": {
         "run_command": {
@@ -770,6 +1688,22 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
+          "mutates": true,
+          "undo": false
+        },
+        "trigger": {
+          "group": null,
+          "chip": "name",
+          "summary": "trigger {command}",
+          "preview": "command",
+          "header": "",
+          "form": "block",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "",
+          "countdown": "timeout",
           "mutates": true,
           "undo": false
         },
@@ -789,6 +1723,7 @@
           "collapse": "long",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "mutates": true,
           "undo": false
         },
@@ -809,14 +1744,60 @@
           "collapse": "long",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "mutates": true,
+          "undo": false
+        },
+        "sleep": {
+          "group": "time",
+          "chip": "name",
+          "summary": "sleep {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "seconds",
+          "mutates": false,
+          "undo": false
+        },
+        "start_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "start tick every {seconds}s",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
+          "undo": false
+        },
+        "end_tick": {
+          "group": "time",
+          "chip": "name",
+          "summary": "end tick",
+          "preview": "args",
+          "header": "",
+          "form": "row",
+          "body": "text",
+          "collapse": "never",
+          "highlight": "",
+          "chrome": "quiet",
+          "countdown": "",
+          "mutates": false,
           "undo": false
         }
       },
       "tools": {
         "run_command": {
           "name": "run_command",
-          "description": "Run a shell command and return its output. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state. Whitelisted examples: ls, cat, grep, find, pwd, whoami, id, uname, date, echo, printf, which, df, du, free, uptime, ps, lsusb, lspci, lscpu, dmesg, nvidia-smi, ip, ss, ping, hostname, head, tail, wc, sort, uniq, diff, stat, file, git status/log/diff, sed without -i, curl without -o. Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).",
+          "description": "Run a shell command and return its output. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name. A program with no writing mode passes (ls, cat, grep, head, tail, wc, diff, stat, pwd, whoami, uname, df, du, free, uptime, ps); a program that has one passes only when the arguments shown pick no writing mode (git log / status / diff, sed without -i and without w/W/e, sort without -o, find without -delete/-exec/-fprint, curl without -o/-O/-d/-T). Rejected outright: output redirects (>), command substitution ($(...), backticks), a variable in front of a program (A=1 ls — it hides what would run), a program invoked by path (./script.sh), and any program this check has no proof for (make, python3, npm, history). Never attempt mutating commands (rm, mv, touch, mkdir, git commit, python3 script.py, ...) — they are rejected. cwd is fixed to the workspace root. Interactive commands are blocked (bare python, vi, vim, less).\n",
           "parameters": {
             "properties": {
               "command": {
@@ -849,7 +1830,52 @@
             "body": "text",
             "collapse": "never",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
+          }
+        },
+        "trigger": {
+          "name": "trigger",
+          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+          "parameters": {
+            "properties": {
+              "command": {
+                "type": "string",
+                "description": "shell command string to run; the loop waits for it to finish instead of the command tool's short budget"
+              },
+              "timeout": {
+                "type": "number",
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+              }
+            },
+            "required": [
+              "command",
+              "timeout"
+            ]
+          },
+          "access": "command",
+          "access_arg": "command",
+          "cancelable": true,
+          "snapshot": false,
+          "snapshot_arg": "command",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": null,
+            "chip": "name",
+            "summary": "trigger {command}",
+            "preview": "command",
+            "header": "",
+            "form": "block",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "",
+            "countdown": "timeout"
           }
         },
         "grep_memory": {
@@ -900,7 +1926,8 @@
             "body": "text",
             "collapse": "long",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
           }
         },
         "read_memory": {
@@ -946,7 +1973,118 @@
             "body": "text",
             "collapse": "long",
             "highlight": "",
-            "chrome": ""
+            "chrome": "",
+            "countdown": ""
+          }
+        },
+        "sleep": {
+          "name": "sleep",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "sleep {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": "seconds"
+          }
+        },
+        "start_tick": {
+          "name": "start_tick",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "parameters": {
+            "properties": {
+              "seconds": {
+                "type": "number",
+                "description": "seconds between ticks (at least 1)"
+              }
+            },
+            "required": [
+              "seconds"
+            ]
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "start tick every {seconds}s",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
+          }
+        },
+        "end_tick": {
+          "name": "end_tick",
+          "description": "Stop the periodic ticker started by start_tick: no further tick messages are appended and the loop is no longer asked to continue. Calling end_tick when no ticker is running is not an error — the result says so, and you carry on.",
+          "parameters": {
+            "properties": {},
+            "required": []
+          },
+          "access": "",
+          "access_arg": "",
+          "cancelable": false,
+          "snapshot": false,
+          "snapshot_arg": "path",
+          "guard": null,
+          "kind": "system",
+          "needs_log": false,
+          "owner": null,
+          "template": null,
+          "defaults": null,
+          "ui": {
+            "group": "time",
+            "chip": "name",
+            "summary": "end tick",
+            "preview": "args",
+            "header": "",
+            "form": "row",
+            "body": "text",
+            "collapse": "never",
+            "highlight": "",
+            "chrome": "quiet",
+            "countdown": ""
           }
         }
       },
@@ -965,6 +2103,7 @@
           "collapse": "never",
           "highlight": "",
           "chrome": "",
+          "countdown": "",
           "undo": false
         },
         "tool": null
@@ -999,8 +2138,8 @@
     },
     {
       "command": "A=1 ls",
-      "verdict": "read",
-      "detail": "read-only command"
+      "verdict": "unknown",
+      "detail": "a variable in front of 'ls' hides what would run"
     },
     {
       "command": "A=1 B=2",
@@ -1020,12 +2159,12 @@
     {
       "command": "git commit -m x",
       "verdict": "write",
-      "detail": "'git' is a write operation"
+      "detail": "git 'commit' is a write operation"
     },
     {
       "command": "git branch --show-current",
       "verdict": "write",
-      "detail": "'git' is a write operation"
+      "detail": "git 'branch' is a write operation"
     },
     {
       "command": "git",
@@ -1040,12 +2179,12 @@
     {
       "command": "sed -i s/a/b/ x",
       "verdict": "write",
-      "detail": "'sed' is a write operation"
+      "detail": "sed '-i' writes in place"
     },
     {
       "command": "sed --in-place=.bak s/a/b/ x",
       "verdict": "write",
-      "detail": "'sed' is a write operation"
+      "detail": "sed '--in-place' writes in place"
     },
     {
       "command": "curl http://x",
@@ -1055,17 +2194,17 @@
     {
       "command": "curl -o out http://x",
       "verdict": "write",
-      "detail": "'curl' is a write operation"
+      "detail": "curl writes a local file (-o/-O/-D/-c/--trace)"
     },
     {
       "command": "curl -so out http://x",
       "verdict": "write",
-      "detail": "'curl' is a write operation"
+      "detail": "curl writes a local file (-o/-O/-D/-c/--trace)"
     },
     {
       "command": "curl --remote-name http://x",
       "verdict": "write",
-      "detail": "'curl' is a write operation"
+      "detail": "curl writes a local file (-o/-O/-D/-c/--trace)"
     },
     {
       "command": "find . -name '*.py'",
@@ -1075,27 +2214,27 @@
     {
       "command": "find . -name '*.py' -delete",
       "verdict": "write",
-      "detail": "'find' is a write operation"
+      "detail": "find '-delete' writes or runs a command"
     },
     {
       "command": "find . -fprint out",
       "verdict": "write",
-      "detail": "'find' is a write operation"
+      "detail": "find '-fprint' writes or runs a command"
     },
     {
       "command": "./script.sh",
       "verdict": "unknown",
-      "detail": "'./script.sh' cannot be proven read-only"
+      "detail": "'./script.sh' is run by path, not by a name this check knows"
     },
     {
       "command": "/bin/ls",
       "verdict": "unknown",
-      "detail": "'/bin/ls' cannot be proven read-only"
+      "detail": "'/bin/ls' is run by path, not by a name this check knows"
     },
     {
       "command": "echo hi > out.log",
       "verdict": "write",
-      "detail": "'echo' is a write operation"
+      "detail": "it writes through a redirect (>)"
     },
     {
       "command": "echo hi < in.log",
@@ -1105,7 +2244,7 @@
     {
       "command": "cat 'a>b.txt'",
       "verdict": "write",
-      "detail": "'cat' is a write operation"
+      "detail": "it writes through a redirect (>)"
     },
     {
       "command": "rm -rf /",
@@ -1170,7 +2309,7 @@
     {
       "command": "git status; git commit -m x",
       "verdict": "write",
-      "detail": "'git' is a write operation"
+      "detail": "git 'commit' is a write operation"
     },
     {
       "command": "cd src && ls",
@@ -1181,6 +2320,241 @@
       "command": "sudo apt install x",
       "verdict": "unknown",
       "detail": "'sudo' cannot be proven read-only"
+    },
+    {
+      "command": "sed -i s/a/b/ x",
+      "verdict": "write",
+      "detail": "sed '-i' writes in place"
+    },
+    {
+      "command": "sed 's/a/b/w out'",
+      "verdict": "write",
+      "detail": "sed 's///w' writes a file or runs a command"
+    },
+    {
+      "command": "sed 'e id'",
+      "verdict": "write",
+      "detail": "sed 'e' runs a command"
+    },
+    {
+      "command": "sed '/w/p'",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "sed -n '/x/,/y/p' x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "sed '1,5d' x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "sed -f s.sed x",
+      "verdict": "unknown",
+      "detail": "sed reads its script from a file this check cannot see"
+    },
+    {
+      "command": "sed 's/a/b/' x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "sort -o out x",
+      "verdict": "write",
+      "detail": "sort writes a file (-o, or temporaries under -T)"
+    },
+    {
+      "command": "sort --output=out x",
+      "verdict": "write",
+      "detail": "sort writes a file (-o, or temporaries under -T)"
+    },
+    {
+      "command": "sort x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "uniq a b",
+      "verdict": "write",
+      "detail": "uniq writes its second operand"
+    },
+    {
+      "command": "uniq x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "tree -o out",
+      "verdict": "write",
+      "detail": "tree '-o' writes a file"
+    },
+    {
+      "command": "tree .",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "curl -O http://x",
+      "verdict": "write",
+      "detail": "curl writes a local file (-o/-O/-D/-c/--trace)"
+    },
+    {
+      "command": "curl -d a=b http://x",
+      "verdict": "unknown",
+      "detail": "curl would send a request that can change the far side"
+    },
+    {
+      "command": "curl -X POST http://x",
+      "verdict": "unknown",
+      "detail": "curl would send a request that can change the far side"
+    },
+    {
+      "command": "curl -T f http://x",
+      "verdict": "write",
+      "detail": "curl writes a local file (-o/-O/-D/-c/--trace)"
+    },
+    {
+      "command": "date -s 2020-01-01",
+      "verdict": "write",
+      "detail": "date '-s' sets the clock"
+    },
+    {
+      "command": "date 010112002020",
+      "verdict": "write",
+      "detail": "a bare date operand sets the clock"
+    },
+    {
+      "command": "date '+%F'",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "hostname box",
+      "verdict": "write",
+      "detail": "hostname with a name sets it"
+    },
+    {
+      "command": "hostname",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "dmesg -c",
+      "verdict": "write",
+      "detail": "dmesg would clear the buffer or change the console"
+    },
+    {
+      "command": "dmesg -n 1",
+      "verdict": "write",
+      "detail": "dmesg would clear the buffer or change the console"
+    },
+    {
+      "command": "dmesg",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "ip link set eth0 down",
+      "verdict": "write",
+      "detail": "ip 'set' changes the network state"
+    },
+    {
+      "command": "ip addr show",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "ip -b cmds.txt",
+      "verdict": "unknown",
+      "detail": "ip '-b' runs the commands in a file this check cannot see"
+    },
+    {
+      "command": "ip netns exec ns ls",
+      "verdict": "write",
+      "detail": "ip 'exec' changes the network state"
+    },
+    {
+      "command": "ss -K dst 1.2.3.4",
+      "verdict": "write",
+      "detail": "ss '-K' kills sockets and '-D' writes a file"
+    },
+    {
+      "command": "ss -ltn",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "nvidia-smi -r",
+      "verdict": "write",
+      "detail": "nvidia-smi '-r' changes the GPU"
+    },
+    {
+      "command": "nvidia-smi",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "file -C -m x",
+      "verdict": "write",
+      "detail": "file '-C' compiles a magic file"
+    },
+    {
+      "command": "file x",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "git frobnicate",
+      "verdict": "unknown",
+      "detail": "git 'frobnicate' is not a subcommand this check knows"
+    },
+    {
+      "command": "git -c alias.x='!rm -rf /' x",
+      "verdict": "unknown",
+      "detail": "git 'x' is not a subcommand this check knows"
+    },
+    {
+      "command": "git log --output=out",
+      "verdict": "unknown",
+      "detail": "git log --output=out lets the invocation name a program to run"
+    },
+    {
+      "command": "git --exec-path=/tmp revision --parseopt",
+      "verdict": "unknown",
+      "detail": "git 'revision' is not a subcommand this check knows"
+    },
+    {
+      "command": "git rev-parse HEAD",
+      "verdict": "read",
+      "detail": "read-only command"
+    },
+    {
+      "command": "LD_PRELOAD=/x.so ls",
+      "verdict": "unknown",
+      "detail": "a variable in front of 'ls' hides what would run"
+    },
+    {
+      "command": "A=1 cat a.txt",
+      "verdict": "unknown",
+      "detail": "a variable in front of 'cat' hides what would run"
+    },
+    {
+      "command": "history",
+      "verdict": "unknown",
+      "detail": "'history' cannot be proven read-only"
+    },
+    {
+      "command": "ipconfig",
+      "verdict": "unknown",
+      "detail": "'ipconfig' cannot be proven read-only"
+    },
+    {
+      "command": "ls; pwd",
+      "verdict": "read",
+      "detail": "read-only command"
     }
   ],
   "tokenize": [
@@ -1954,7 +3328,7 @@
       },
       "ran": [],
       "result": {
-        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: 'echo' is a write operation).\n\nCommand: echo hi > out.log\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: it writes through a redirect (>)).\n\nCommand: echo hi > out.log\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
         "error": true,
         "diff": ""
       }
@@ -1982,7 +3356,7 @@
       },
       "ran": [],
       "result": {
-        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (unknown: './script.sh' cannot be proven read-only).\n\nCommand: ./script.sh\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (unknown: './script.sh' is run by path, not by a name this check knows).\n\nCommand: ./script.sh\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
         "error": true,
         "diff": ""
       }
@@ -2026,7 +3400,7 @@
       },
       "ran": [],
       "result": {
-        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: 'git' is a write operation).\n\nCommand: git commit -m x\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: git 'commit' is a write operation).\n\nCommand: git commit -m x\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
         "error": true,
         "diff": ""
       }
@@ -2040,7 +3414,7 @@
       },
       "ran": [],
       "result": {
-        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: 'curl' is a write operation).\n\nCommand: curl -o out http://x\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: curl writes a local file (-o/-O/-D/-c/--trace)).\n\nCommand: curl -o out http://x\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
         "error": true,
         "diff": ""
       }
@@ -2054,7 +3428,7 @@
       },
       "ran": [],
       "result": {
-        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: 'find' is a write operation).\n\nCommand: find . -delete\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (write: find '-delete' writes or runs a command).\n\nCommand: find . -delete\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
         "error": true,
         "diff": ""
       }
@@ -2090,18 +3464,16 @@
       }
     },
     {
-      "name": "chat var assignment",
+      "name": "chat variable in front of a program",
       "mode": "chat",
       "tool": "run_command",
       "args": {
         "command": "A=1 ls"
       },
-      "ran": [
-        "A=1 ls"
-      ],
+      "ran": [],
       "result": {
-        "content": "OK: command succeeded\nstdout:\nalpha.txt\n",
-        "error": false,
+        "content": "CHAT MODE: this command was rejected because it is not provably read-only — it\nmay modify the workspace or system state (unknown: a variable in front of 'ls' hides what would run).\n\nCommand: A=1 ls\n\nChat mode only allows read-only commands (ls, cat, grep, find, pwd, nvidia-smi,\ngit status/log/diff, ...). Do not retry it and do not try to work around the\nrestriction. If the task needs this command, tell the user to switch to work\nmode (the mode button next to Run), then the command can run normally.",
+        "error": true,
         "diff": ""
       }
     },
@@ -2142,7 +3514,7 @@
       },
       "ran": [],
       "result": {
-        "content": "ERROR: unknown tool 'not_a_tool'. Available tools: run_command\n",
+        "content": "ERROR: unknown tool 'not_a_tool'. Available tools: run_command, trigger, sleep, start_tick, end_tick\n",
         "error": true,
         "diff": ""
       }
@@ -3039,15 +4411,19 @@
     ],
     "no_log": {
       "names": [
-        "run_command"
+        "run_command",
+        "trigger",
+        "sleep",
+        "start_tick",
+        "end_tick"
       ],
       "grep": {
-        "content": "ERROR: unknown tool 'grep_memory'. Available tools: run_command\n",
+        "content": "ERROR: unknown tool 'grep_memory'. Available tools: run_command, trigger, sleep, start_tick, end_tick\n",
         "error": true,
         "diff": ""
       },
       "read": {
-        "content": "ERROR: unknown tool 'read_memory'. Available tools: run_command\n",
+        "content": "ERROR: unknown tool 'read_memory'. Available tools: run_command, trigger, sleep, start_tick, end_tick\n",
         "error": true,
         "diff": ""
       }

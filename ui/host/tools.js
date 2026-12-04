@@ -1,12 +1,13 @@
 // The host's own tool face on the far-root host: the envelope every result takes,
-// the three tools the HOST declares for itself, and the registry the run loop calls.
+// the tools the HOST declares for itself, and the registry the run loop calls.
 //
 // Ported from:
 //
 //   * `agent/tools/envelope.py`   — `Envelope(content, error, diff)`;
-//   * `agent/tools/host.py`       — the three declarations (`run_command`,
-//     `grep_memory`, `read_memory`) as DATA, in the same shape a component's
-//     manifest speaks, and the prose file each one's description comes from;
+//   * `agent/tools/host.py`       — the declarations (`run_command`, `trigger`,
+//     `grep_memory`, `read_memory`, and the client-native `sleep`/`start_tick`/
+//     `end_tick`) as DATA, in the same shape a component's manifest speaks, and
+//     the prose file each one's description comes from;
 //   * `agent/tools/registry.py`   — `Call`, `Tool`, `SystemTool`, `ExtensionTool`,
 //     `_bootstrap`, `ToolRegistry.{schemas,names,access,access_arg,path_arg,ui,
 //     tool,execute,_coerce_types}` (the COMPONENT half of a call is
@@ -20,7 +21,8 @@
 //     (the protected-path refusal);
 //   * `agent/tools/shell.py`      — the chat-mode read-only classifier, the
 //     blocked-command list, the path-escape/protected-token scan, truncation and
-//     the `run_command` envelope;
+//     the `run_command` envelope, and `run_trigger` (the same guards, under the
+//     deadline the CALL gave);
 //   * `agent/tools/recall.py`     — `grep_memory` / `read_memory` over the
 //     session's own log, streaming it in chunks;
 //   * `agent/tools/transport.py:56` — `failure_envelope` (the one rendering of a
@@ -110,6 +112,7 @@ const DEFAULT_UI = Object.freeze({
   collapse: "never",
   highlight: "",
   chrome: "",
+  countdown: "",
 });
 const UI_KEYS = [...Object.keys(DEFAULT_UI), "mutates"];
 
@@ -208,14 +211,26 @@ function uiOf(spec) {
 
 // ------------------------------------------------------------- the host tools --
 //
-// `tools/host.py`: the three declarations, as DATA in the same vocabulary a
+// `tools/host.py`: the declarations, as DATA in the same vocabulary a
 // component's manifest speaks. `implementation` is the one field a component's
 // declaration never has.
+
+// The tools whose implementation is the CLIENT's, not this layer's: a `sleep`
+// that suspends the loop and a ticker (`start_tick`/`end_tick`) that pokes it
+// awake. The declaration travels to the model like any other (same parser, same
+// diagnostics, same prose convention); the CALL is answered by the client's
+// dispatcher, so the tool wired here carries the refusal a call sent to this
+// endpoint gets.
+const CLIENT_NATIVE_NAMES = ["sleep", "start_tick", "end_tick"];
 
 function hostDeclarations(config, render) {
   if (typeof render !== "function") throw new TypeError("hostDeclarations needs render(name, vars)");
   const chat = setting(config, "mode") === "chat";
-  const prose = (name) => render(`tools/${name}${chat ? "_chat" : ""}.md`);
+  // The bootstrap tools have a work and a chat wording, because the same call
+  // means something else in each mode (a command's read-only classifier, the log
+  // readers' scope). A client-native tool is not conditional on mode: one file.
+  const prose = (name) =>
+    render(CLIENT_NATIVE_NAMES.includes(name) ? `tools/${name}.md` : `tools/${name}${chat ? "_chat" : ""}.md`);
   return [
     {
       name: "run_command",
@@ -230,6 +245,36 @@ function hostDeclarations(config, render) {
         ui: { preview: "command" },
       },
       implementation: runCommand,
+      needsLog: false,
+    },
+    {
+      name: "trigger",
+      declaration: {
+        name: "trigger",
+        description: prose("trigger"),
+        parameters: {
+          properties: {
+            command: {
+              type: "string",
+              description:
+                "shell command string to run; the loop waits for it to finish instead of the command tool's short budget",
+            },
+            timeout: {
+              type: "number",
+              description:
+                "required: how many seconds the loop waits for the command, counted from the call. At that deadline " +
+                "the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)",
+            },
+          },
+          required: ["command", "timeout"],
+        },
+        access: "command",
+        // the call waits for a deadline it was GIVEN, and that deadline is the one
+        // number about the call a reader needs at a glance: the row counts the
+        // seconds still to go from the live `tool_started` anchor
+        ui: { preview: "command", summary: "trigger {command}", countdown: "timeout" },
+      },
+      implementation: runTrigger,
       needsLog: false,
     },
     {
@@ -294,6 +339,68 @@ function hostDeclarations(config, render) {
       },
       implementation: readMemory,
       needsLog: true,
+    },
+    {
+      name: "sleep",
+      declaration: {
+        name: "sleep",
+        description: prose("sleep"),
+        parameters: {
+          properties: {
+            seconds: {
+              type: "number",
+              description:
+                "how long to suspend the loop, in seconds (at most 3600; " +
+                "0 is refused — use start_tick for a heartbeat)",
+            },
+          },
+          required: ["seconds"],
+        },
+        access: "",
+        ui: {
+          group: "time",
+          form: "row",
+          summary: "sleep {seconds}s",
+          collapse: "never",
+          chrome: "quiet",
+          // the call waits for real seconds that are still passing while its row
+          // is on the page: the row shows a bar and the seconds left, counted
+          // from the live `tool_started` anchor
+          countdown: "seconds",
+        },
+      },
+      implementation: null,
+      clientNative: true,
+      needsLog: false,
+    },
+    {
+      name: "start_tick",
+      declaration: {
+        name: "start_tick",
+        description: prose("start_tick"),
+        parameters: {
+          properties: { seconds: { type: "number", description: "seconds between ticks (at least 1)" } },
+          required: ["seconds"],
+        },
+        access: "",
+        ui: { group: "time", form: "row", summary: "start tick every {seconds}s", collapse: "never", chrome: "quiet" },
+      },
+      implementation: null,
+      clientNative: true,
+      needsLog: false,
+    },
+    {
+      name: "end_tick",
+      declaration: {
+        name: "end_tick",
+        description: prose("end_tick"),
+        parameters: { properties: {}, required: [] },
+        access: "",
+        ui: { group: "time", form: "row", summary: "end tick", collapse: "never", chrome: "quiet" },
+      },
+      implementation: null,
+      clientNative: true,
+      needsLog: false,
     },
   ];
 }
@@ -432,11 +539,28 @@ function declarationOf(spec, guards) {
 function systemTool(declaration, spec, guards, render) {
   const implementation = declaration.implementation;
   const needsLog = Boolean(declaration.needsLog);
+  const clientNative = Boolean(declaration.clientNative);
   const tool = {
     ...declarationOf(spec, guards),
     kind: "system",
+    // `registry.Tool.host`: the host's own function, and `null` for a tool the
+    // CLIENT answers. `mutates` reads it (a host command may change the tree).
+    host: implementation || null,
+    // Stop reaches a call the host is running; a client-native call was answered
+    // by the client's own dispatcher, so there is nothing here to stop.
+    cancelable: Boolean(implementation),
+    clientNative,
     needsLog,
     run(call) {
+      if (!implementation) {
+        // Declared here, answered there: a request that arrives at the exec
+        // endpoint for a client-native tool was sent to the wrong half. Saying so
+        // is the point — "no implementation" would read as a host bug.
+        return envelope(
+          `ERROR: ${tool.name} is answered by the client, not by this endpoint; do not call it again.`,
+          { error: true }
+        );
+      }
       // `render` rides the ctx because a host implementation is where the host
       // speaks (`run_command` renders the blocked/refused/failed wording); in
       // Python it is a module import, and this is the JS spelling of that import.
@@ -484,7 +608,11 @@ function extensionTool(declaration, spec, guards, runStatement) {
 
 function wireTool(declaration, ctx) {
   const spec = declaration.declaration;
-  if (declaration.implementation) return systemTool(declaration, spec, ctx.guards, ctx.render);
+  // A client-native declaration has no implementation and is still a system tool:
+  // its `run` is the refusal, not a component statement.
+  if (declaration.implementation || declaration.clientNative) {
+    return systemTool(declaration, spec, ctx.guards, ctx.render);
+  }
   return extensionTool(declaration, spec, ctx.guards, ctx.runStatement || null);
 }
 
@@ -590,7 +718,10 @@ function createRegistry(options = {}) {
     if (!found) return { ...DEFAULT_UI, undo: false };
     const block = { ...found.ui };
     if (!Object.prototype.hasOwnProperty.call(block, "mutates")) {
-      block.mutates = Boolean(found.snapshot || found.kind === "system");
+      // `tool.snapshot or tool.host is not None`: a component's write, or the
+      // host's own COMMAND. A client-native tool has no host function — the
+      // client answers it, and nothing here can change the tree the UI shows.
+      block.mutates = Boolean(found.snapshot || found.host !== null);
     } else {
       block.mutates = Boolean(block.mutates);
     }
@@ -808,17 +939,24 @@ function pyFloat(value, message) {
 // `tools/shell.py`. The classifier is default-deny: static analysis can only ever
 // PROVE a command read-only.
 
+// A "read" verdict is a claim about ONE invocation, proved from the grammar of
+// the program that invocation runs — its own arguments — never from its name.
+// `READ_ONLY_CMDS` are the programs whose interface has no way to say "write"
+// (for these the name IS the proof); `PROOFS` are the ones that do have a write
+// mode, and each entry reads the arguments the way the program reads them. A
+// program in neither table is `unknown`, and chat mode refuses it and says so.
+// Guessing from the name alone is what let `sed 'e id'`, `sort -o out`,
+// `uniq a b`, `tree -o out`, `curl -O` and `git -c alias.x='!rm -rf /' x` pass
+// as read-only.
 const READ_ONLY_CMDS = new Set([
-  "ls", "cat", "grep", "find", "pwd", "cd", "whoami", "id", "uname", "date",
+  "ls", "cat", "grep", "pwd", "cd", "whoami", "id", "uname",
   "echo", "printf", "which", "type", "true", "false", "test", "[",
-  "df", "du", "free", "uptime", "ps", "lsusb", "lspci", "lscpu", "dmesg",
-  "nvidia-smi", "ip", "ss", "netstat", "ping", "hostname", "who", "w",
-  "sort", "uniq", "head", "tail", "wc", "diff", "stat", "file",
+  "df", "du", "free", "uptime", "ps", "lsusb", "lspci", "lscpu",
+  "netstat", "ping", "who", "w", "head", "tail", "wc", "diff", "stat",
   "basename", "dirname", "realpath", "readlink", "seq", "cut", "tr",
-  "getent", "history", "git", "sed", "curl",
+  "getent",
   // cmd.exe / Windows names (harmless where they don't exist)
-  "dir", "tree", "where", "findstr", "ver", "systeminfo", "ipconfig",
-  "tasklist", "fc",
+  "dir", "where", "findstr", "ver", "systeminfo", "tasklist", "fc",
 ]);
 
 const WRITE_CMDS = new Set([
@@ -847,6 +985,16 @@ const GIT_WRITE = new Set([
   "cherry-pick", "revert", "gc", "prune", "pack", "update-index",
   "update-ref", "symbolic-ref", "write-tree", "commit-tree", "notes",
   "am", "format-patch", "filter-branch", "reflog", "worktree", "archive",
+]);
+
+// The subcommand is the program: `status` reads and `commit` writes. These
+// options can name a program of their own (`-c alias.x='!rm -rf /' x`,
+// `--exec-path`, `--ext-diff`, `--output=FILE`), so a read subcommand carrying
+// one is not a read.
+const GIT_UNPROVABLE = new Set(["-c", "--config-env", "--exec-path", "--ext-diff", "-O", "--open-files-in-pager"]);
+const GIT_UNPROVABLE_PREFIX = ["--output"];
+const GIT_VALUE_OPTS = new Set([
+  "-C", "-c", "-O", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path",
 ]);
 
 const SEPARATORS = new Set([";", "&&", "||", "|", "|&", "&"]);
@@ -945,58 +1093,456 @@ function tokenize(command) {
   return out;
 }
 
-// `shell._segment`: the first command token, skipping VAR=value prefixes.
-function segment(seg) {
-  for (const tok of seg) {
-    if (tok.includes("=") && !tok.startsWith("-")) continue;
-    return tok;
-  }
-  return "";
+// `shell._is_assignment`: a `VAR=value` word, which the shell removes before
+// running anything.
+function isAssignment(tok) {
+  return tok.includes("=") && !tok.startsWith("-");
 }
 
-// `shell._classify_segment`: read / write / unknown for one separator-less segment.
+// `shell._is_flag`: an option, not an operand (`-` and `--` are operands).
+function isFlag(tok) {
+  return tok.startsWith("-") && tok !== "-" && tok !== "--";
+}
+
+// `shell._cluster`: the letters of a short-option cluster (`-rn` -> "rn").
+function cluster(tok) {
+  return tok.startsWith("--") || !isFlag(tok) ? "" : tok.slice(1);
+}
+
+// `shell._writes_by_flag`: true if an argument asks for a write — a long option
+// (`--output`, also spelled `--output=FILE`) or a short-option cluster holding
+// one of `letters` (`-so` is curl's `-s -o`, a write).
+function writesByFlag(rest, longs, letters) {
+  for (const tok of rest) {
+    if (longs.includes(tok) || longs.some((name) => tok.startsWith(name + "="))) return true;
+    if ([...letters].some((letter) => cluster(tok).includes(letter))) return true;
+  }
+  return false;
+}
+
+// `shell._operands`: the operands, skipping options and the value a value-taking
+// option consumes (`date -d "2 days ago" +%F` has one operand).
+function operands(rest, valueFlags) {
+  const out = [];
+  let i = 0;
+  while (i < rest.length) {
+    if (valueFlags.has(rest[i])) {
+      i += 2;
+      continue;
+    }
+    if (isFlag(rest[i])) {
+      i += 1;
+      continue;
+    }
+    out.push(rest[i]);
+    i += 1;
+  }
+  return out;
+}
+
+// `shell._git_subcommand`: the first word that is not an option, skipping the
+// global options that take a value (`git -C dir status`, `git -c k=v status`).
+function gitSubcommand(rest) {
+  let i = 0;
+  while (i < rest.length) {
+    const tok = rest[i];
+    if (tok === "--") {
+      i += 1;
+      continue;
+    }
+    if (!isFlag(tok)) return tok;
+    i += GIT_VALUE_OPTS.has(tok) ? 2 : 1;
+  }
+  return null;
+}
+
+function proveGit(rest) {
+  const sub = gitSubcommand(rest);
+  if (GIT_WRITE.has(sub)) return ["write", `git '${sub}' is a write operation`];
+  if (sub === null) return ["read", "git with no subcommand prints status"];
+  if (!GIT_READ.has(sub)) {
+    // an alias, or a subcommand this table does not know: an alias can run any
+    // program at all, and "a subcommand I have not heard of" is not a read
+    return ["unknown", `git '${sub}' is not a subcommand this check knows`];
+  }
+  for (const tok of rest) {
+    if (GIT_UNPROVABLE.has(tok) || GIT_UNPROVABLE_PREFIX.some((name) => tok.startsWith(name))) {
+      return ["unknown", `git ${sub} ${tok} lets the invocation name a program to run`];
+    }
+  }
+  return ["read", `git '${sub}' reads`];
+}
+
+// `shell._sed_scan`: index just past the first unescaped `delim` at or after `i`
+// — the closing delimiter of a sed regex or replacement — or -1.
+function sedScan(script, i, delim) {
+  while (i < script.length) {
+    const ch = script[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === delim) return i + 1;
+    if (ch === "\n") return -1;
+    i += 1;
+  }
+  return -1;
+}
+
+// `shell._sed_address`: index just past one address (`/re/`, `\%re%`, a line
+// number, `$`, `+N`, `~N`, `first~step`) at `i`, or -1 when there is none there.
+function sedAddress(script, i) {
+  const n = script.length;
+  if (i >= n) return -1;
+  const ch = script[i];
+  if (ch === "/") return sedScan(script, i + 1, "/");
+  if (ch === "\\") return i + 1 < n ? sedScan(script, i + 2, script[i + 1]) : -1;
+  if (ch === "$") return i + 1;
+  if (/^[0-9]$/.test(ch)) {
+    while (i < n && /^[0-9]$/.test(script[i])) i += 1;
+    if (i < n && "~+-".includes(script[i])) {
+      i += 1;
+      while (i < n && /^[0-9]$/.test(script[i])) i += 1;
+    }
+    return i;
+  }
+  return -1;
+}
+
+// `shell._sed_script_writes`: the refusal for a sed script that writes a file or
+// runs a program, or null when it only reads. A script this walk cannot follow
+// is refused too: a proof is not a guess.
+function sedScriptWrites(script) {
+  let i = 0;
+  const n = script.length;
+  let depth = 0;
+  while (i < n) {
+    const ch = script[i];
+    if (" \t;".includes(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "\n") {
+      i += 1;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < n && script[i] !== "\n") i += 1;
+      continue;
+    }
+    // addresses (up to two) and their `!` negation, before the command letter
+    while (i < n) {
+      while (i < n && " \t".includes(script[i])) i += 1;
+      if (i < n && script[i] === "!") {
+        i += 1;
+        continue;
+      }
+      const end = sedAddress(script, i);
+      if (end < 0) break;
+      i = end;
+      if (i < n && script[i] === ",") {
+        i += 1;
+        continue;
+      }
+      break;
+    }
+    while (i < n && " \t".includes(script[i])) i += 1;
+    if (i >= n) break;
+    const cmd = script[i];
+    i += 1;
+    if (cmd === "w" || cmd === "W") return ["write", `sed '${cmd}' writes a file`];
+    if (cmd === "e") return ["write", "sed 'e' runs a command"];
+    if (cmd === "{") {
+      depth += 1;
+      continue;
+    }
+    if (cmd === "}") {
+      depth -= 1;
+      if (depth < 0) return ["unknown", "sed script has an unmatched '}'"];
+      continue;
+    }
+    if (cmd === "s" || cmd === "y") {
+      if (i >= n) return ["unknown", `sed '${cmd}' with no delimiter`];
+      const delim = script[i];
+      i = sedScan(script, i + 1, delim); // the regex (y: the source set)
+      if (i < 0) return ["unknown", `sed '${cmd}' is not closed by its delimiter`];
+      i = sedScan(script, i, delim); // the replacement
+      if (i < 0) return ["unknown", `sed '${cmd}' is not closed by its delimiter`];
+      if (cmd === "s") {
+        while (i < n && !";\n}".includes(script[i])) {
+          if ("wWe".includes(script[i])) {
+            return ["write", `sed 's///${script[i]}' writes a file or runs a command`];
+          }
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if ("aic".includes(cmd)) {
+      // the text argument runs to the end of the line, `\` continuing it
+      while (i < n) {
+        if (script[i] === "\\" && i + 1 < n && script[i + 1] === "\n") {
+          i += 2;
+          continue;
+        }
+        if (script[i] === "\n") break;
+        i += 1;
+      }
+      continue;
+    }
+    if ("rRbtTlqQv:".includes(cmd)) {
+      // the argument runs to `;` or the line's end
+      while (i < n && !";\n}".includes(script[i])) i += 1;
+      continue;
+    }
+    if ("=dDgGhHnNpPxzZF".includes(cmd)) continue;
+    return ["unknown", `sed command '${cmd}' is not one this check knows`];
+  }
+  if (depth) return ["unknown", "sed script has an unmatched '{'"];
+  return null;
+}
+
+function proveSed(rest) {
+  const scripts = [];
+  const plain = [];
+  let i = 0;
+  while (i < rest.length) {
+    const tok = rest[i];
+    i += 1;
+    if (tok.startsWith("--")) {
+      if (tok.startsWith("--in-place")) return ["write", "sed '--in-place' writes in place"];
+      if (tok === "--expression" || tok === "--file" || tok.startsWith("--expression=") || tok.startsWith("--file=")) {
+        let arg;
+        if (tok.includes("=")) {
+          arg = tok.slice(tok.indexOf("=") + 1);
+        } else if (i < rest.length) {
+          arg = rest[i];
+          i += 1;
+        } else {
+          return ["unknown", `sed '${tok}' without an argument`];
+        }
+        if (tok.startsWith("--file")) {
+          return ["unknown", "sed reads its script from a file this check cannot see"];
+        }
+        scripts.push(arg);
+      }
+      continue;
+    }
+    if (isFlag(tok)) {
+      const letters = tok.slice(1);
+      for (let pos = 0; pos < letters.length; pos += 1) {
+        const ch = letters[pos];
+        if (ch === "i") return ["write", "sed '-i' writes in place"];
+        if (ch === "f") return ["unknown", "sed reads its script from a file this check cannot see"];
+        if (ch === "e") {
+          // the rest of the cluster, or the next word, is the script
+          const attached = tok.slice(2 + pos);
+          if (attached) {
+            scripts.push(attached);
+            break;
+          }
+          if (i < rest.length) {
+            scripts.push(rest[i]);
+            i += 1;
+            break;
+          }
+          return ["unknown", "sed '-e' without a script"];
+        }
+      }
+      continue;
+    }
+    plain.push(tok);
+  }
+  if (!scripts.length) {
+    // no -e: the first operand IS the script (`sed 's/a/b/' file`)
+    if (!plain.length) return ["unknown", "sed with no script"];
+    scripts.push(plain[0]);
+  }
+  for (const script of scripts) {
+    const refusal = sedScriptWrites(script);
+    if (refusal !== null) return refusal;
+  }
+  return ["read", "sed reads and prints"];
+}
+
+function proveFind(rest) {
+  for (const tok of rest) {
+    if (tok === "-delete" || tok === "-exec" || tok === "-execdir" || tok === "-ok"
+      || tok === "-okdir" || tok.startsWith("-fprint") || tok.startsWith("-fls")) {
+      return ["write", `find '${tok}' writes or runs a command`];
+    }
+  }
+  return ["read", "find reads the tree"];
+}
+
+function proveSort(rest) {
+  if (writesByFlag(rest, ["--output", "--compress-program", "--temporary-directory"], "oT")) {
+    return ["write", "sort writes a file (-o, or temporaries under -T)"];
+  }
+  return ["read", "sort reads and prints"];
+}
+
+function proveUniq(rest) {
+  // `uniq [INPUT [OUTPUT]]`: a second operand is a file it writes. An option
+  // value (`-f 2`) is counted as an operand too, which only errs toward refusal.
+  if (rest.filter((tok) => !isFlag(tok)).length >= 2) {
+    return ["write", "uniq writes its second operand"];
+  }
+  return ["read", "uniq reads and prints"];
+}
+
+function proveTree(rest) {
+  if (writesByFlag(rest, ["--output"], "o")) return ["write", "tree '-o' writes a file"];
+  return ["read", "tree reads the tree"];
+}
+
+function proveCurl(rest) {
+  if (
+    writesByFlag(
+      rest,
+      [
+        "--output", "--remote-name", "--upload-file", "--dump-header",
+        "--cookie-jar", "--trace", "--trace-ascii", "--trace-config",
+        "--libcurl", "--etag-save", "--hsts", "--alt-svc", "--output-dir",
+        "--stderr",
+      ],
+      "oOTDc"
+    )
+  ) {
+    return ["write", "curl writes a local file (-o/-O/-D/-c/--trace)"];
+  }
+  // a request with a body or a chosen method can change the far side, which is
+  // not something this check can prove anything about
+  if (writesByFlag(rest, ["--data", "--json", "--form", "--request", "--upload-file"], "dFX")) {
+    return ["unknown", "curl would send a request that can change the far side"];
+  }
+  return ["read", "curl only fetches"];
+}
+
+function proveDate(rest) {
+  const valueFlags = new Set(["-d", "--date", "-f", "--file", "-r", "--reference"]);
+  if (writesByFlag(rest, ["--set"], "s")) return ["write", "date '-s' sets the clock"];
+  // POSIX: a bare operand (`date MMDDhhmm`) sets the clock; `+FORMAT` is the
+  // output format and only prints
+  if (operands(rest, valueFlags).some((tok) => !tok.startsWith("+"))) {
+    return ["write", "a bare date operand sets the clock"];
+  }
+  return ["read", "date prints the time"];
+}
+
+function proveHostname(rest) {
+  if (writesByFlag(rest, ["--file", "--boot", "--set"], "bF")) return ["write", "hostname would set the name"];
+  if (rest.filter((tok) => !isFlag(tok)).length) return ["write", "hostname with a name sets it"];
+  return ["read", "hostname prints the name"];
+}
+
+function proveDmesg(rest) {
+  if (
+    writesByFlag(
+      rest,
+      ["--read-clear", "--clear", "--console-level", "--console-off", "--console-on"],
+      "cCnDE"
+    )
+  ) {
+    return ["write", "dmesg would clear the buffer or change the console"];
+  }
+  return ["read", "dmesg reads the kernel ring buffer"];
+}
+
+const IP_VALUE_OPTS = new Set(["-f", "--family", "-n", "--netns"]);
+const IP_READ_VERBS = new Set(["show", "list", "ls", "get"]);
+const IP_WRITE_VERBS = new Set([
+  "set", "add", "del", "delete", "flush", "change", "replace", "append",
+  "prepend", "attach", "detach", "restore", "exec", "update", "monitor",
+]);
+
+function proveIp(rest) {
+  // `-b FILE` runs the commands in a file: the file is the program
+  if (rest.some((tok) => tok === "-b" || tok === "--batch" || tok === "-force" || tok.startsWith("--batch="))) {
+    return ["unknown", "ip '-b' runs the commands in a file this check cannot see"];
+  }
+  let i = 0;
+  while (i < rest.length && isFlag(rest[i])) i += IP_VALUE_OPTS.has(rest[i]) ? 2 : 1;
+  const words = rest.slice(i).filter((tok) => !isFlag(tok));
+  const verb = words.length > 1 ? words[1] : null;
+  if (verb === null || IP_READ_VERBS.has(verb)) return ["read", "ip prints the state"];
+  if (IP_WRITE_VERBS.has(verb)) return ["write", `ip '${verb}' changes the network state`];
+  return ["unknown", `ip '${verb}' is not a verb this check knows`];
+}
+
+function proveSs(rest) {
+  if (writesByFlag(rest, ["--kill", "--diag"], "KD")) {
+    return ["write", "ss '-K' kills sockets and '-D' writes a file"];
+  }
+  return ["read", "ss lists sockets"];
+}
+
+const NVIDIA_WRITE = new Set([
+  "-r", "--gpu-reset", "-rgc", "-lmc", "--lock-memory-clocks",
+  "-lgc", "--lock-gpu-clocks", "--reset-gpu-clocks",
+  "--reset-memory-clocks", "-pl", "--power-limit", "-pm",
+  "--persistence-mode", "-e", "--ecc-config", "-ac",
+  "--applications-clocks", "-rac", "--reset-applications-clocks",
+  "-c", "--compute-mode", "-mig", "--mig", "--gpu-recovery",
+]);
+
+function proveNvidiaSmi(rest) {
+  for (const tok of rest) {
+    if (NVIDIA_WRITE.has(tok) || ["--set-", "--clear-", "--reset-", "--apply-"].some((p) => tok.startsWith(p))) {
+      return ["write", `nvidia-smi '${tok}' changes the GPU`];
+    }
+  }
+  return ["read", "nvidia-smi prints the GPU state"];
+}
+
+function proveFile(rest) {
+  if (writesByFlag(rest, ["--compile"], "C")) return ["write", "file '-C' compiles a magic file"];
+  return ["read", "file prints what a file is"];
+}
+
+const PROOFS = {
+  git: proveGit,
+  sed: proveSed,
+  find: proveFind,
+  sort: proveSort,
+  uniq: proveUniq,
+  tree: proveTree,
+  curl: proveCurl,
+  date: proveDate,
+  hostname: proveHostname,
+  dmesg: proveDmesg,
+  ip: proveIp,
+  ss: proveSs,
+  "nvidia-smi": proveNvidiaSmi,
+  file: proveFile,
+};
+
+// `shell._classify_segment`: read / write / unknown for one separator-less
+// segment, with the phrase that says why.
 function classifySegment(seg) {
-  if (!seg.length) return "read";
+  if (!seg.length) return ["read", "empty segment"];
   // ">" = output redirect (quoted too, conservatively); "<" alone is read-only input
   for (const tok of seg) {
-    if (tok.includes(">")) return "write";
+    if (tok.includes(">")) return ["write", "it writes through a redirect (>)"];
   }
-  const name = segment(seg);
-  if (!name) return "read"; // pure VAR=val assignment: no side effects
-  if (name.includes("/")) return "unknown"; // path-invoked binary: unprovable
-  const rest = seg.slice(1);
-
-  if (name === "git") {
-    const subs = rest.filter((tok) => !tok.startsWith("-"));
-    if (subs.some((sub) => GIT_WRITE.has(sub))) return "write";
-    if (subs.some((sub) => GIT_READ.has(sub))) return "read";
-    return "read"; // bare `git` / `git -C dir` -> default status
+  let prefix = 0;
+  while (prefix < seg.length && isAssignment(seg[prefix])) prefix += 1;
+  if (prefix === seg.length) return ["read", "a variable assignment runs no program"];
+  if (prefix) {
+    // `LD_PRELOAD=/x.so ls` runs `ls` only to the eye: a variable in front of a
+    // program is a knob no argument grammar can see, so it is refused
+    return ["unknown", `a variable in front of ${repr(seg[prefix])} hides what would run`];
   }
-  if (name === "sed") {
-    if (rest.some((tok) => tok === "-i" || tok.startsWith("--in-place"))) return "write";
-    return "read";
+  const name = seg[0];
+  if (name.includes("/") || name.includes("\\")) {
+    // path-invoked binary (./script.sh, /bin/..., .\x.exe): unprovable
+    return ["unknown", `${repr(name)} is run by path, not by a name this check knows`];
   }
-  if (name === "curl") {
-    // -o/--output write a file; combined short flags (-so) contain "o"
-    if (rest.some((tok) => tok.startsWith("--output") || tok.startsWith("--remote-name"))) return "write";
-    if (rest.some((tok) => tok.startsWith("-") && !tok.startsWith("--") && tok.includes("o"))) return "write";
-    return "read";
-  }
-  if (name === "find") {
-    if (
-      rest.some(
-        (tok) => tok === "-delete" || tok === "-exec" || tok === "-execdir" || tok === "-ok"
-          || tok.startsWith("-fprint") || tok.startsWith("-fls")
-      )
-    ) {
-      return "write";
-    }
-    return "read";
-  }
-
-  if (READ_ONLY_CMDS.has(name)) return "read";
-  if (WRITE_CMDS.has(name)) return "write";
-  return "unknown";
+  const proof = PROOFS[name];
+  if (proof !== undefined) return proof(seg.slice(1));
+  if (READ_ONLY_CMDS.has(name)) return ["read", `'${name}' has no mode that writes`];
+  if (WRITE_CMDS.has(name)) return ["write", `'${name}' is a write operation`];
+  return ["unknown", `'${name}' cannot be proven read-only`];
 }
 
 // `shell.classify_command`: ("read" | "write" | "unknown", detail). "read" means
@@ -1022,26 +1568,20 @@ function classifyCommand(command) {
   if (tokens === null) return ["unknown", "command cannot be parsed (unbalanced quotes?)"];
   // command-separator segments: each one must be read-only
   let current = [];
+  let index = 0;
   for (const tok of tokens) {
     if (SEPARATORS.has(tok)) {
-      const verdict = classifySegment(current);
-      if (verdict !== "read") {
-        const name = segment(current);
-        // NB: CPython's `f"segment {_segment(seg) or '?'!r} ..."` applies `!r`
-        // to the '?' fallback only (precedence), so a NAMED command is unquoted
-        // here. That is frozen, not tidied.
-        return [verdict, `segment ${name || repr("?")} is a ${verdict} operation`];
-      }
+      index += 1;
+      const [verdict, detail] = classifySegment(current);
+      if (verdict !== "read") return [verdict, `${detail} (segment ${index})`];
       current = [];
     } else {
       current.push(tok);
     }
   }
-  const verdict = classifySegment(current);
+  const [verdict, detail] = classifySegment(current);
   if (verdict === "read") return ["read", "read-only command"];
-  const name = segment(current);
-  if (verdict === "write") return ["write", `'${name}' is a write operation`];
-  return ["unknown", `'${name}' cannot be proven read-only`];
+  return [verdict, detail];
 }
 
 // `shell._blocked_reason`: commands that hang in a non-TTY pipe. The host's own
@@ -1077,8 +1617,9 @@ function failureEnvelope(error, options = {}) {
   if (error && error.aborted) return envelope(render("errors/command_aborted.md"), { error: true });
   if (error && error.timeout) {
     const seconds = Number(options.timeoutSeconds === undefined ? 0 : options.timeoutSeconds);
+    const template = options.timeoutTemplate || "errors/command_timeout.md";
     return envelope(
-      render("errors/command_timeout.md", {
+      render(template, {
         seconds: `${seconds.toFixed(0)}s`,
         hint: render("errors/interactive_hint.md"),
       }),
@@ -1088,14 +1629,11 @@ function failureEnvelope(error, options = {}) {
   return envelope(render("errors/execution_failed.md", { error: errorTextOf(error) }), { error: true });
 }
 
-// `shell.run_command`: the loop's escape hatch, inside the workspace, under the
-// host's own decisions (chat-mode classifier, blocked list, the path-escape and
-// protected-token scan, timeout, truncation, Stop).
-async function runCommand(workspace, config, args, ctx = {}) {
+// `shell._run`: ONE command, run under every guard this layer has, with
+// `timeoutSeconds` as its deadline (run_command's config value, trigger's own
+// argument) and `timeoutTemplate` as the words its expiry is reported in.
+async function runGuarded(workspace, config, command, timeoutSeconds, ctx, timeoutTemplate) {
   const render = ctx.render;
-  if (typeof render !== "function") throw new TypeError("runCommand needs render in its ctx");
-  const command = String((args && args.command) === undefined || (args && args.command) === null ? "" : args.command);
-
   const blocked = blockedReason(config, command);
   if (blocked) return envelope(`ERROR: ${render(blocked.template, blocked.vars)}`, { error: true });
 
@@ -1159,15 +1697,10 @@ async function runCommand(workspace, config, args, ctx = {}) {
 
   let answer;
   try {
-    answer = await workspace.run(command, Number(setting(config, "commandTimeout")), {
-      cancel: ctx.cancel || null,
-    });
+    answer = await workspace.run(command, Number(timeoutSeconds), { cancel: ctx.cancel || null });
   } catch (error) {
     if (error instanceof TransportError) {
-      return failureEnvelope(error, {
-        render,
-        timeoutSeconds: Number(setting(config, "commandTimeout")),
-      });
+      return failureEnvelope(error, { render, timeoutSeconds: Number(timeoutSeconds), timeoutTemplate });
     }
     return envelope(render("errors/execution_failed.md", { error: errorTextOf(error) }), { error: true });
   }
@@ -1182,6 +1715,84 @@ async function runCommand(workspace, config, args, ctx = {}) {
   }
   if (!parts.length) return envelope("OK: command succeeded, no output.");
   return envelope(`OK: command succeeded\n${parts.join("\n")}`);
+}
+
+// `shell.run_command`: the loop's escape hatch, inside the workspace, under the
+// host's own decisions (chat-mode classifier, blocked list, the path-escape and
+// protected-token scan, timeout, truncation, Stop).
+async function runCommand(workspace, config, args, ctx = {}) {
+  if (typeof ctx.render !== "function") throw new TypeError("runCommand needs render in its ctx");
+  const command = String((args && args.command) === undefined || (args && args.command) === null ? "" : args.command);
+  return runGuarded(
+    workspace,
+    config,
+    command,
+    Number(setting(config, "commandTimeout")),
+    ctx,
+    "errors/command_timeout.md"
+  );
+}
+
+// `shell.TRIGGER_TIMEOUT_S`: six hours — the ceiling the model reads back when it
+// asks for more than it may have.
+const TRIGGER_TIMEOUT_S = 6 * 60 * 60;
+
+// Python's `f"{value:g}"`: six significant digits, trailing zeros dropped, so the
+// number the model is told to change is the number it wrote.
+function pyG(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return String(number);
+  if (number === 0) return "0";
+  const text = number.toPrecision(6);
+  if (!text.includes("e")) return text.replace(/\.?0+$/, "");
+  // CPython switches to exponent form outside 1e-5 <= |x| < 1e6; inside that
+  // window the fixed spelling is what it prints.
+  const abs = Math.abs(number);
+  if (abs >= 1e-5 && abs < 1e6) {
+    return number.toFixed(Math.max(0, 5 - Math.floor(Math.log10(abs)))).replace(/\.?0+$/, "");
+  }
+  return text;
+}
+
+// `shell._trigger_seconds`: the deadline a trigger call asked for, or the answer
+// that says why not. There is no default and nothing is rounded: the argument IS
+// the wait, so a call that does not say it is refused by name rather than
+// answered with a guessed clock, and an ask above the ceiling is refused too —
+// silencing a twelve-hour ask down to six would be the same lie in a friendlier
+// shape.
+function triggerSeconds(timeout, render) {
+  const ceiling = `${pyG(TRIGGER_TIMEOUT_S)} s (six hours)`;
+  let detail;
+  if (timeout === undefined || timeout === null) {
+    detail = "the call did not give one";
+  } else if (typeof timeout === "boolean" || typeof timeout !== "number") {
+    detail = `it is a number of seconds, and this is ${repr(timeout)}`;
+  } else if (Number.isNaN(timeout)) {
+    detail = "NaN is not a length of time";
+  } else if (timeout <= 0) {
+    detail = `it must be greater than 0, and this is ${pyG(timeout)} s`;
+  } else if (timeout > TRIGGER_TIMEOUT_S) {
+    detail = `this asks for ${pyG(timeout)} s, above the ceiling`;
+  } else {
+    return [Number(timeout), null];
+  }
+  return [0, envelope(render("errors/trigger_timeout_argument.md", { detail, ceiling }), { error: true })];
+}
+
+// `shell.run_trigger`: `run_command` with the caller's own deadline, for a
+// command whose length is the point. Every guard is shared — the interactive
+// block, chat mode's classifier, the escape/protected-path scan, the python
+// syntax pre-check, Stop — because a trigger is a command this layer runs, judged
+// by this layer's policy exactly like any other. What is its own is the clock,
+// and the clock is the CALL's: only the model knows whether the thing it is
+// starting is a minute of tests or an hour of build.
+async function runTrigger(workspace, config, args, ctx = {}) {
+  const render = ctx.render;
+  if (typeof render !== "function") throw new TypeError("runTrigger needs render in its ctx");
+  const command = String((args && args.command) === undefined || (args && args.command) === null ? "" : args.command);
+  const [seconds, refusal] = triggerSeconds(args && args.timeout, render);
+  if (refusal) return refusal;
+  return runGuarded(workspace, config, command, seconds, ctx, "errors/trigger_timeout.md");
 }
 
 // ------------------------------------------------------- the log readers ----
@@ -1563,6 +2174,7 @@ module.exports = {
   // the host's own tools (host.py / shell.py / recall.py)
   hostDeclarations,
   runCommand,
+  runTrigger,
   grepMemory,
   readMemory,
   classifyCommand,
