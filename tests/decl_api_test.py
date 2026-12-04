@@ -2,7 +2,7 @@
 
 Run: .venv/bin/python -m tests.decl_api_test
 
-The derivation moved to the frontend (TODO.md D1/P3-1, `ui/tool-decl.js`), so
+The derivation moved to the frontend (`ui/tool-decl.js`), so
 what is left here is data — and this suite pins that it really is data. What it
 checks:
 

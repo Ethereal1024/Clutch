@@ -1,9 +1,9 @@
 // GENERATED FILE — do not edit; edit src/host/tool-client.ts and run `npm run build:host`.
-// source sha256: a14e6f0afe0c0d47f046a689697e47957b48d070fce6a2b7810a28a93af00973
+// source sha256: 1bd91abf2c1d804653efd154ac6b4b474c8ef919ad5487b027b97b3cf38e0650
 
 // One tool call, run where the tools are: POST /api/exec from the host half (P3).
 //
-// The loop moved here (TODO.md D1) and the execution layer kept the only thing
+// The loop moved here and the execution layer kept the only thing
 // it can really decide — what happens when a call runs, and whether it may. So
 // this file is the host's side of that one request, and it holds no policy at
 // all: it sends the model's own call (`name`, the raw JSON `arguments`, the

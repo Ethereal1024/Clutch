@@ -482,7 +482,7 @@ class LazyEventLog:
         states what is being asked. The model window is therefore not enough for
         a reader that RESUMES the turn (the host's loop re-reads the log every
         step and answers the task from that head; agent/loop.py held the task in
-        a variable instead, which is the state TODO.md I6 forbids). /api/log
+        a variable instead, which the loop's no-state rule forbids). /api/log
         hands the window PLUS this head, and the fold answers ``task`` from it.
 
         The walk goes back only to that boundary — never to the whole history —

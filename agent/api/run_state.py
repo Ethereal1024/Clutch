@@ -1,6 +1,6 @@
 """POST /api/run/state — the HOST's lease on the run slot (P2-3).
 
-The loop that drives a turn lives in the client now (TODO.md D1): the model
+The loop that drives a turn lives in the client now: the model
 call, the context, the tools and the final are all produced by ui/run.js. What
 the client cannot do is tell THIS process's other readers that a turn is in
 flight — and five of them ask one flag: `/api/health`'s `in_flight` (what the

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/prompt.ts and run `npm run build:host`.
-// source sha256: 6f8d32934a0efb405208be9766de3d1289597ceceef0fa31afefcaee3d48857f
+// source sha256: 5fb1b0153f819935c3e678d49f53ffeedf506197e672d1a7d70db5887bab8739
 
 "use strict";
 // The loop's own words, loaded from files instead of embedded in code.
@@ -8,7 +8,7 @@
 // file, and the code that asks for it names the file and nothing else. That is
 // how the Python half did it (agent/prompts/__init__.py: `load` + `render`) and
 // this is the same pair, kept deliberately identical — the templates moved
-// beside this module (ui/prompts/, TODO.md P1-3), the semantics did not move at
+// beside this module (ui/prompts/), the semantics did not move at
 // all.
 //
 // The placeholder language is `string.Template`'s, because the templates were

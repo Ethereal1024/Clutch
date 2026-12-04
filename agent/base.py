@@ -1,6 +1,6 @@
 """Server base class: the contract every backend host shares.
 
-This machine is the EXECUTION layer (TODO.md D1): it opens projects, holds the
+This machine is the EXECUTION layer: it opens projects, holds the
 write lock, appends durable lines to a `.clc`, runs one tool call per request
 (api/exec.py) and answers the run-slot lease its client claims (api/run_state.py).
 The loop that drives a turn lives in the client; there is no model client on

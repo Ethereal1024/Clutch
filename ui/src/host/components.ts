@@ -1150,7 +1150,7 @@ function destinationOf(spec) {
   if (!starts && !what.entry) {
     // no process anywhere: legal, and not this machine's to start (invariant I5).
     // It is still this CLIENT's to hold — what it contributes is read where the
-    // loop runs, and the loop is the frontend's (decision D1 in TODO.md).
+    // loop runs, and the loop is the frontend's.
     return { place: PLACE_CLIENT, read: true, error: null };
   }
   return { place: starts ? PLACE_SESSION : PLACE_CLIENT, read: true, error: null };

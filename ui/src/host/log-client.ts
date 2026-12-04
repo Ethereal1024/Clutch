@@ -16,7 +16,7 @@
 //
 // Nothing is cached and nothing is retried. A read is the log as it is right
 // now (the loop re-reads every step: a cached copy would be a second truth whose
-// tail a `kill -9` loses, TODO.md I6), and a failed read is an ERROR, never an
+// tail a `kill -9` loses), and a failed read is an ERROR, never an
 // empty log — an empty log reads as "the turn finished", which is the one wrong
 // answer a lost connection could produce (I3: no degradation).
 //

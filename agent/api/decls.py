@@ -35,7 +35,7 @@ so only the fields the loaded declarations NAME are served — a field nothing
 names is not part of any schema and has no business crossing — and only when
 the value is a number or a bool. Credentials are strings, so a manifest cannot
 name its way to one; a knob that really is text and belongs in the surface has
-to be added here deliberately, which is the fail-closed direction (TODO.md I3).
+to be added here deliberately: this surface fails closed, never open.
 """
 
 from __future__ import annotations

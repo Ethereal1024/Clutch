@@ -7,7 +7,7 @@
 // it — a phone frozen under a lock screen, a laptop suspended, a session killed
 // mid-tool. The next entry point re-reads the tail and does what the tail says.
 // There is no "resume" feature and no checkpoint to restore, because there is no
-// state to lose (TODO.md I6).
+// state to lose.
 //
 // This module is the fold and nothing else: no append, no model call, no tool
 // run. It answers, for a list of events, "is a turn open, and what is its next
@@ -48,7 +48,7 @@
 // tests/durable-types.test.js: it reads this set and Python's `DURABLE_TYPES`
 // (agent/events.py) and fails if they differ by one name. TS is for "the
 // renderer agrees with itself"; the assertion is for "the log agrees with the
-// reader", and a type could never be (TODO.md P7-2).
+// reader", and a type could never be.
 /**
  * @typedef {"user_message" | "assistant_message" | "tool_call" | "tool_result" | "final" | "compaction"} DurableEventType
  */

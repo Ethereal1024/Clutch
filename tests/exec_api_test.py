@@ -2,7 +2,7 @@
 
 Run: .venv/bin/python -m tests.exec_api_test
 
-The loop moved to the host half (TODO.md D1), so a tool call now arrives as an
+The loop moved to the host half, so a tool call now arrives as an
 HTTP request instead of a Python frame. What this suite pins:
 
   1. The answer is the ONE shape every tool result already has —

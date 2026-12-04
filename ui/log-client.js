@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/log-client.ts and run `npm run build:host`.
-// source sha256: 5c18748e1ba0a3d5650ec273ec0ea9d334defc8222fe76698227c21486933070
+// source sha256: 494fac0cf8a6029f1f55bd70dfaa8631df9ebe9fc6a438dea970dbff59d495f7
 
 // The session machine's .clc, seen from here: ui/run.js's log ports over HTTP (P2).
 //
@@ -19,7 +19,7 @@
 //
 // Nothing is cached and nothing is retried. A read is the log as it is right
 // now (the loop re-reads every step: a cached copy would be a second truth whose
-// tail a `kill -9` loses, TODO.md I6), and a failed read is an ERROR, never an
+// tail a `kill -9` loses), and a failed read is an ERROR, never an
 // empty log — an empty log reads as "the turn finished", which is the one wrong
 // answer a lost connection could produce (I3: no degradation).
 //

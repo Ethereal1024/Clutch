@@ -30,7 +30,7 @@
 //
 // The first three answer promises: the log is not in this process (desktop: the
 // supervisor's HTTP; phone: the loopback bridge), so neither the size question
-// nor the write can be synchronous (TODO.md P1-4).
+// nor the write can be synchronous.
 //
 // P2 owns the first three (the byte-addressed log); P1-2 owns the fourth. This
 // module owns the decision and the transcript.

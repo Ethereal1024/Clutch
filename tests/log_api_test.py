@@ -2,7 +2,7 @@
 
 Run: .venv/bin/python -m tests.log_api_test
 
-The loop lives in the host half (TODO.md D1), so the three ports it drives —
+The loop lives in the host half, so the three ports it drives —
 `read`, `append`, `slideWindow` (ui/run.js, ui/compaction.js) — have to exist on
 the execution layer, which stays the only writer of the file. This suite pins
 what a client can rely on:
@@ -12,7 +12,7 @@ what a client can rely on:
      open turn. That head is the point: compaction happens DURING a turn and
      slides cpr_start past the turn's `user_message`, and the host's loop
      answers its `task` from that line instead of holding it in a variable
-     (the retired loop's `run(task)` did; TODO.md I6 forbids it). A read that
+     (the retired loop's `run(task)` did; the no-state rule forbids it). A read that
      stopped at cpr_start would resume a turn with no task.
   2. POST /api/log appends ONE line through the same writer every other path
      uses, answers the offset the log stamped on it (what a follow-up slide

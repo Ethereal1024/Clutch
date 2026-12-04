@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/components.ts and run `npm run build:host`.
-// source sha256: 9ee1041706521924cf7b86fc7ce316cea9194e1057f857e23ae5a1fa5c6bedbf
+// source sha256: fb6b242de21b1be9a8e86266d24efeb24c8e4cce7b45443fab026a37f1820dcd
 
 // The install layer's SENDING half: getting a component's artifact onto the
 // machine whose server will run it.
@@ -1148,7 +1148,7 @@ function destinationOf(spec) {
     if (!starts && !what.entry) {
         // no process anywhere: legal, and not this machine's to start (invariant I5).
         // It is still this CLIENT's to hold — what it contributes is read where the
-        // loop runs, and the loop is the frontend's (decision D1 in TODO.md).
+        // loop runs, and the loop is the frontend's.
         return { place: PLACE_CLIENT, read: true, error: null };
     }
     return { place: starts ? PLACE_SESSION : PLACE_CLIENT, read: true, error: null };

@@ -4,7 +4,7 @@
 // file, and the code that asks for it names the file and nothing else. That is
 // how the Python half did it (agent/prompts/__init__.py: `load` + `render`) and
 // this is the same pair, kept deliberately identical — the templates moved
-// beside this module (ui/prompts/, TODO.md P1-3), the semantics did not move at
+// beside this module (ui/prompts/), the semantics did not move at
 // all.
 //
 // The placeholder language is `string.Template`'s, because the templates were

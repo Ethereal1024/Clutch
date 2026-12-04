@@ -28,7 +28,7 @@
 // safe_substitute over the files the loop actually loads — the loop's own prose
 // in `ui/prompts/*.md` (system, the modes, the task, the terminating notes) and
 // the machine text the tool layer still keeps in `agent/prompts/`
-// (`unknown_tool.md`; see TODO.md P3-2). A renamed variable in a template — or a
+// (`unknown_tool.md`). A renamed variable in a template — or a
 // wrong variable in this module — shows up as a literal `$name` in a system
 // prompt instead of passing quietly.
 //

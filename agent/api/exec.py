@@ -1,12 +1,13 @@
 """POST /api/exec: ONE tool call, run here, judged here (P3).
 
-The loop lives in the host half (TODO.md D1/D3), so a tool call arrives as a
-request instead of a Python frame: the host decided *which* call the model made
-and what to show the page, and this endpoint answers the only question left —
-what happened. Its answer is the one shape every producer of a tool result
-already speaks (`tools/envelope.Envelope`): `{content, is_error, diff}`. The
-host appends that as the `tool_result` durable event; it never learns the tool's
-arguments' meaning, and this side never learns the conversation.
+The loop lives in the host half and the judgement in this one, so a tool call
+arrives as a request instead of a Python frame: the host decided *which* call
+the model made and what to show the page, and this endpoint answers the only
+question left — what happened. Its answer is the one shape every producer of a
+tool result already speaks (`tools/envelope.Envelope`): `{content, is_error,
+diff}`. The host appends that as the `tool_result` durable event; it never
+learns the tool's arguments' meaning, and this side never learns the
+conversation.
 
 Permission lives here and only here (D3). The declarations say which policy word
 a call is under (`registry.access` / `access_arg`) and `core.permission` judges

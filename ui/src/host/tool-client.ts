@@ -1,6 +1,6 @@
 // One tool call, run where the tools are: POST /api/exec from the host half (P3).
 //
-// The loop moved here (TODO.md D1) and the execution layer kept the only thing
+// The loop moved here and the execution layer kept the only thing
 // it can really decide — what happens when a call runs, and whether it may. So
 // this file is the host's side of that one request, and it holds no policy at
 // all: it sends the model's own call (`name`, the raw JSON `arguments`, the

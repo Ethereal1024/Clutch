@@ -2,7 +2,7 @@
 
 Run: .venv/bin/python -m tests.run_state_test
 
-The loop that drives a turn lives in the client (TODO.md D1), so the client is
+The loop that drives a turn lives in the client, so the client is
 the only one who can say the turn is still alive. Five readers on this side ask
 one flag — `/api/health`'s in_flight, the `execution_status` frame a reconnecting
 window is handed, the project-switch gates, the rollback gate, and the release

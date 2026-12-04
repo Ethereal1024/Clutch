@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-session.ts and run `npm run build:host`.
-// source sha256: aba613f56c6238dd78fe7038b29029139b837b5d9ff57a5d921808c79f3274a6
+// source sha256: 2bb7b575184599fec37791357cd3edf6ffea7f108dac38e62754a39f9fd7226d
 
 // Composition root for one session's run loop (P3-2 wiring).
 //
@@ -218,7 +218,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
     // the rollback gate, and the release handler's "write this run a final".
     // Until this existed only the retired backend loop (POST /api/run) wrote it,
     // so a window reconnecting mid-turn was told "idle" and a session could be
-    // reaped under a live turn (TODO.md P2-3).
+    // reaped under a live turn.
     //
     // It is a LEASE, not a latch. We renew it every HEARTBEAT_MS while a turn is
     // open, and a host that dies — kill -9, an OS reclaiming a phone, a tunnel cut
@@ -371,7 +371,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
     // Does the log still hold an open turn? Open keeps the lease and the
     // heartbeat; closed (a final was written, Stop was flushed, or there was
     // nothing to drive) gives it back. Asking the LOG rather than trusting this
-    // file's own memory is the same rule the loop follows (TODO.md I6).
+    // file's own memory is the same rule the loop follows: no state, only the log.
     async function settle() {
         let phase = null;
         try {

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-state.ts and run `npm run build:host`.
-// source sha256: d804bde7e00def6e864692b9e2afce12effeba9d076f5095c956ba002a7a339c
+// source sha256: 4c8ec4ce021a74cdf5f04382036398dbb9068d75f086dc718e375eba01042096
 
 "use strict";
 // The run's state, READ from the log instead of remembered.
@@ -11,7 +11,7 @@
 // it — a phone frozen under a lock screen, a laptop suspended, a session killed
 // mid-tool. The next entry point re-reads the tail and does what the tail says.
 // There is no "resume" feature and no checkpoint to restore, because there is no
-// state to lose (TODO.md I6).
+// state to lose.
 //
 // This module is the fold and nothing else: no append, no model call, no tool
 // run. It answers, for a list of events, "is a turn open, and what is its next
@@ -52,7 +52,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // tests/durable-types.test.js: it reads this set and Python's `DURABLE_TYPES`
 // (agent/events.py) and fails if they differ by one name. TS is for "the
 // renderer agrees with itself"; the assertion is for "the log agrees with the
-// reader", and a type could never be (TODO.md P7-2).
+// reader", and a type could never be.
 /**
  * @typedef {"user_message" | "assistant_message" | "tool_call" | "tool_result" | "final" | "compaction"} DurableEventType
  */

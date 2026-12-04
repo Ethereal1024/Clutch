@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/compaction.ts and run `npm run build:host`.
-// source sha256: fe089cb5bd089bec03659a495fca4ea594dbae6e590180ed2da6f4c977e834ff
+// source sha256: 5737a7aeac47e176b68837df5958a9fb9033840066ec1c89332df4e7e0b82e8a
 
 "use strict";
 // Context-window compaction: roll the older conversation into a summary.
@@ -34,7 +34,7 @@
 //
 // The first three answer promises: the log is not in this process (desktop: the
 // supervisor's HTTP; phone: the loopback bridge), so neither the size question
-// nor the write can be synchronous (TODO.md P1-4).
+// nor the write can be synchronous.
 //
 // P2 owns the first three (the byte-addressed log); P1-2 owns the fourth. This
 // module owns the decision and the transcript.

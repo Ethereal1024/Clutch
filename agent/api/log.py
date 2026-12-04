@@ -1,6 +1,6 @@
 """The .clc as a byte-addressed log the HOST drives (P2).
 
-The main loop lives in the host half now (TODO.md D1): the model calls, the
+The main loop lives in the host half now: the model calls, the
 context, the compaction, the prompts and the tool orchestration are all client-
 side, and what is left here is the execution layer — including the file. So the
 log has to be reachable from outside this process, and these three endpoints are
@@ -17,7 +17,7 @@ themselves are the host's judgement; this side only refuses what is not a
 DURABLE event at all — a delta, a status frame, a retry notice belongs to the
 page's live feed and must never reach disk (agent/events.py's DURABLE_TYPES).
 Refused, not dropped: a client that appends a delta has a bug, and a silent
-success would leave it in place (TODO.md I3).
+success would leave it in place: the refusal is the answer.
 
 An append is also ANNOUNCED: the loop that writes these lines lives in the other
 process now (ui/run.js), so a durable line nobody pushes is a line the page

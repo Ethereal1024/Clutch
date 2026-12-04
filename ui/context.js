@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/context.ts and run `npm run build:host`.
-// source sha256: c92348d6c788d7ae597e14dbc75cbe1b818451420ed1270bcadf9dc420c209c1
+// source sha256: 62f93748a7e5501c40c06ccaf40bcd14f5f467075d4ec3faaad12cf542541c8e
 
 "use strict";
 // The messages the model is asked with, derived from the event log.
@@ -7,7 +7,7 @@
 // The log is the single source of truth; what the model sees is a projection of
 // it, recomputed every turn. There is no separate transcript to keep in sync and
 // nothing to rebuild on resume: a process that dies and comes back derives the
-// same messages from the same lines (TODO.md I6). This is the port of
+// same messages from the same lines. This is the port of
 // agent/core/context.py, and the strategy is unchanged:
 //
 //   - window: only the events after the newest compaction are projected

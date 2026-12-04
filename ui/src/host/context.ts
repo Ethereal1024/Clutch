@@ -3,7 +3,7 @@
 // The log is the single source of truth; what the model sees is a projection of
 // it, recomputed every turn. There is no separate transcript to keep in sync and
 // nothing to rebuild on resume: a process that dies and comes back derives the
-// same messages from the same lines (TODO.md I6). This is the port of
+// same messages from the same lines. This is the port of
 // agent/core/context.py, and the strategy is unchanged:
 //
 //   - window: only the events after the newest compaction are projected

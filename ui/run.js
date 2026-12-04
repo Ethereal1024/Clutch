@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run.ts and run `npm run build:host`.
-// source sha256: 5ef92a7cf0d4fdc26007d3ee244daf347da4ec1f6eb1ab68386baeefe9231140
+// source sha256: 9970e94ef5974152209f343d9dfbf5ce9b4f30477923ec58bd75ca537c2bf2c1
 
 "use strict";
 // The run: the doing that the fold only describes.
@@ -11,7 +11,7 @@
 // the fold again, which is what makes a turn survive the death of the process
 // running it: a phone frozen under a lock screen, a laptop suspended, a session
 // killed mid-tool all cost at most the one call that was in flight, and the next
-// `drive()` reads the tail and carries on (TODO.md I6, P2-3). There is no resume
+// `drive()` reads the tail and carries on. There is no resume
 // path because there is no state to resume from.
 //
 // The only thing this module remembers is the STOP INTENT — not part of the
@@ -50,7 +50,7 @@
 // `read` and `append` answer promises, and so do `state()` and `start()`. The
 // log does not live in this process: it is the session machine's `.clc`, a
 // round trip away over the supervisor's HTTP on a desktop and the loopback
-// bridge on a phone (TODO.md P1-4). A synchronous port would force this module
+// bridge on a phone. A synchronous port would force this module
 // to keep a copy of the log to read from — a second source of truth whose tail
 // a `kill -9` would lose, which is exactly what I6 forbids. So every step
 // re-reads, even though the read is now awaited; nothing is cached between

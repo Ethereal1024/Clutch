@@ -1,6 +1,6 @@
 // ui/tool-client.js: one tool call, run by the execution layer (P3).
 //
-// The loop is in the host now (TODO.md D1); what stayed behind is the one thing
+// The loop is in the host now; what stayed behind is the one thing
 // only the machine can decide — whether a call may run, and what it did. This
 // runner drives the REAL client against a real local HTTP server, so what is
 // checked is the request it really sends, the answer it really folds, and the
