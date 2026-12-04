@@ -127,6 +127,11 @@ function findChrome() {
 // gone) and asks document.elementFromPoint what a press at each control's centre
 // would hit.
 const PROBE = `\n<script>\n(function () {
+  // What the engine laid the page out at. Reported first because a hit test is
+  // only a hit test at a REAL viewport: a window laid out at 0x0 gives every
+  // control "NO BOX" or a null hit and says nothing about the cascade (see the
+  // note at probeAt).
+  document.body.setAttribute("data-viewport", window.innerWidth + "x" + window.innerHeight);
   function hit(id) {
     var el = document.getElementById(id);
     if (!el) return id + " => MISSING";
@@ -171,8 +176,19 @@ function decode(s) {
     .replace(/&amp;/g, "&");
 }
 
-// One run of the probe at a given window size, returning the engine's answers.
-function probeAt(dir, size, tag) {
+// One run of the probe at a given window size, returning the engine's answers and
+// the viewport it made them at.
+//
+// The private profile is the point of a throwaway run (no cookies, no settings, no
+// lock on the reader's own browser) — but Chrome 151 on this machine lays a
+// private-profile window out at 0x0, where every box is empty and the whole part-2
+// verdict is noise. So the viewport is measured and reported rather than assumed,
+// and `probe` retries without the profile (incognito on the default one: still no
+// state kept, just a window with a size) when it comes back empty.
+function probeAt(dir, size, tag, isolated = true) {
+  const profile = isolated
+    ? ["--user-data-dir=" + path.join(dir, "profile-" + tag)]
+    : ["--incognito"];
   const run = spawnSync(chrome.bin, [
     "--headless=new",
     "--disable-gpu",
@@ -180,15 +196,28 @@ function probeAt(dir, size, tag) {
     "--disable-dev-shm-usage",
     "--no-first-run",
     "--no-default-browser-check",
-    "--user-data-dir=" + path.join(dir, "profile-" + tag),
+    ...profile,
     "--window-size=" + size,
     "--virtual-time-budget=5000",
     "--dump-dom",
     "file://" + path.join(dir, "index.html"),
   ], { encoding: "utf8", timeout: 90000 });
   const dom = String(run.stdout || "");
-  const m = /data-probe="([^"]*)"/.exec(dom);
-  return m ? decode(m[1]).split(" | ") : null;
+  const viewport = /data-viewport="(\d+)x(\d+)"/.exec(dom);
+  const probed = /data-probe="([^"]*)"/.exec(dom);
+  // the WIDTH is the fact the two runs are told apart by (mobile.css is a
+  // max-width sheet); a height is whatever the engine's window chrome left over
+  return {
+    hits: probed ? decode(probed[1]).split(" | ") : null,
+    vw: viewport ? Number(viewport[1]) : 0,
+  };
+}
+
+function probe(dir, size, tag) {
+  const first = probeAt(dir, size, tag, true);
+  if (!first.hits || first.vw) return first;
+  console.log(`note: ${tag}: the engine laid a private-profile window out at 0x0 — retrying on an incognito one`);
+  return probeAt(dir, size, tag, false);
 }
 
 const chrome = findChrome();
@@ -209,10 +238,19 @@ if (!chrome) {
     // the desktop layout AND the phone's: mobile.css reflows #left (the drawer,
     // the stream's order), which is a different set of boxes over the same two
     // cards — and the phone is where a dialog that cannot be pressed has bitten
-    // before (no WebChromeClient: a dialog that draws but answers nothing)
-    for (const [tag, size] of [["desktop", "1280,900"], ["phone", "420,900"]]) {
-      const hits = probeAt(dir, size, tag);
-      check(!!hits, `${tag} (${size}): the probe ran in the engine and reported where presses land`);
+    // before (no WebChromeClient: a dialog that draws but answers nothing).
+    // `want` is the width the run has to be in for its verdict to mean anything:
+    // desktop is the wide sheet, phone is mobile.css's `max-width: 640px` (engines
+    // refuse to make a window narrower than ~500, which is still the phone's).
+    for (const [tag, size, want] of [
+      ["desktop", "1280,900", (vw) => vw >= 1000],
+      ["phone", "420,900", (vw) => vw <= 640],
+    ]) {
+      const { hits, vw } = probe(dir, size, tag);
+      check(!!hits && vw > 0,
+        `${tag} (${size}): the probe ran in the engine at a real viewport (${vw}px wide)`);
+      check(!!hits && want(vw),
+        `${tag}: the window is in the layout this run is about (${vw}px wide)`);
       for (const hit of hits || []) {
         const [id, landed] = hit.split(" => ");
         check(!!id && !!landed && landed === id,
