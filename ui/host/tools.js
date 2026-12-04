@@ -263,7 +263,7 @@ function hostDeclarations(config, render) {
               type: "number",
               description:
                 "required: how many seconds the loop waits for the command, counted from the call. At that deadline " +
-                "the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)",
+                "the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)",
             },
           },
           required: ["command", "timeout"],
@@ -350,7 +350,7 @@ function hostDeclarations(config, render) {
             seconds: {
               type: "number",
               description:
-                "how long to suspend the loop, in seconds (at most 3600; " +
+                "how long to suspend the loop, in seconds (at most 600; " +
                 "0 is refused — use start_tick for a heartbeat)",
             },
           },
@@ -379,7 +379,7 @@ function hostDeclarations(config, render) {
         name: "start_tick",
         description: prose("start_tick"),
         parameters: {
-          properties: { seconds: { type: "number", description: "seconds between ticks (at least 1)" } },
+          properties: { seconds: { type: "number", description: "seconds between ticks (at least 1, at most 600)" } },
           required: ["seconds"],
         },
         access: "",
@@ -1733,9 +1733,11 @@ async function runCommand(workspace, config, args, ctx = {}) {
   );
 }
 
-// `shell.TRIGGER_TIMEOUT_S`: six hours — the ceiling the model reads back when it
-// asks for more than it may have.
-const TRIGGER_TIMEOUT_S = 6 * 60 * 60;
+// `shell.TRIGGER_TIMEOUT_S`: ten minutes — the ceiling the model reads back when
+// it asks for more than it may have. One number for every wait the loop can sit
+// through (`sleep`, a ticker's interval, this deadline), and it is the host's
+// number, not this port's: the pad reflects it instead of choosing one.
+const TRIGGER_TIMEOUT_S = 600;
 
 // Python's `f"{value:g}"`: six significant digits, trailing zeros dropped, so the
 // number the model is told to change is the number it wrote.
@@ -1758,10 +1760,11 @@ function pyG(value) {
 // that says why not. There is no default and nothing is rounded: the argument IS
 // the wait, so a call that does not say it is refused by name rather than
 // answered with a guessed clock, and an ask above the ceiling is refused too —
-// silencing a twelve-hour ask down to six would be the same lie in a friendlier
-// shape.
+// silencing an hour-long ask down to ten minutes would be the same lie in a
+// friendlier shape. The ceiling is spelled out where the model reads the refusal,
+// because that is the number it has to change.
 function triggerSeconds(timeout, render) {
-  const ceiling = `${pyG(TRIGGER_TIMEOUT_S)} s (six hours)`;
+  const ceiling = `${pyG(TRIGGER_TIMEOUT_S)} s (ten minutes)`;
   let detail;
   if (timeout === undefined || timeout === null) {
     detail = "the call did not give one";

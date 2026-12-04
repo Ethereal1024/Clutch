@@ -7,7 +7,7 @@ when a bash exists (Git for Windows / MSYS2) LocalTransport runs commands
 through `bash -c` instead and the POSIX dialect works unchanged. Without any
 bash the transport degrades to cmd.exe and the model adapts to the errors it
 sees; everything that reasons about command TEXT degrades with it, always in
-the safe direction (chat mode's whitelist stops matching -> default deny;
+the safe direction (chat mode's classifier stops proving -> default deny;
 escape verdicts fall back to asking).
 
 The choice is ONE cached decision shared by everyone who must agree with it:

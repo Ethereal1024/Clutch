@@ -78,7 +78,7 @@
         "name": "trigger",
         "declaration": {
           "name": "trigger",
-          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a batch of tests: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits for the deadline you give it. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick, so no single call can sit on the loop for longer than that. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. For work that will take longer than ten minutes, do not try to wait it out in one call: start it detached (`nohup bash task.sh > /tmp/task.log 2>&1 &`) and poll the log file with trigger or sleep, which keeps the loop free to answer the user meanwhile. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll for anything shorter than that. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.\n",
           "parameters": {
             "properties": {
               "command": {
@@ -87,7 +87,7 @@
               },
               "timeout": {
                 "type": "number",
-                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
               }
             },
             "required": [
@@ -185,12 +185,12 @@
         "name": "sleep",
         "declaration": {
           "name": "sleep",
-          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
               }
             },
             "required": [
@@ -213,12 +213,12 @@
         "name": "start_tick",
         "declaration": {
           "name": "start_tick",
-          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "seconds between ticks (at least 1)"
+                "description": "seconds between ticks (at least 1, at most 600)"
               }
             },
             "required": [
@@ -285,7 +285,7 @@
         "name": "trigger",
         "declaration": {
           "name": "trigger",
-          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick; when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name — a program with no writing mode passes, one with a writing mode passes only when the arguments shown pick a reading one, and a program with no proof at all is rejected (see run_command for the rule). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.\n",
           "parameters": {
             "properties": {
               "command": {
@@ -294,7 +294,7 @@
               },
               "timeout": {
                 "type": "number",
-                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
               }
             },
             "required": [
@@ -392,12 +392,12 @@
         "name": "sleep",
         "declaration": {
           "name": "sleep",
-          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
               }
             },
             "required": [
@@ -420,12 +420,12 @@
         "name": "start_tick",
         "declaration": {
           "name": "start_tick",
-          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "seconds between ticks (at least 1)"
+                "description": "seconds between ticks (at least 1, at most 600)"
               }
             },
             "required": [
@@ -498,7 +498,7 @@
           "type": "function",
           "function": {
             "name": "trigger",
-            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a batch of tests: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits for the deadline you give it. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick, so no single call can sit on the loop for longer than that. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. For work that will take longer than ten minutes, do not try to wait it out in one call: start it detached (`nohup bash task.sh > /tmp/task.log 2>&1 &`) and poll the log file with trigger or sleep, which keeps the loop free to answer the user meanwhile. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll for anything shorter than that. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.\n",
             "parameters": {
               "type": "object",
               "properties": {
@@ -508,7 +508,7 @@
                 },
                 "timeout": {
                   "type": "number",
-                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
                 }
               },
               "required": [
@@ -522,13 +522,13 @@
           "type": "function",
           "function": {
             "name": "sleep",
-            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                  "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
                 }
               },
               "required": [
@@ -541,13 +541,13 @@
           "type": "function",
           "function": {
             "name": "start_tick",
-            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "seconds between ticks (at least 1)"
+                  "description": "seconds between ticks (at least 1, at most 600)"
                 }
               },
               "required": [
@@ -709,7 +709,7 @@
         },
         "trigger": {
           "name": "trigger",
-          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a batch of tests: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits for the deadline you give it. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick, so no single call can sit on the loop for longer than that. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. For work that will take longer than ten minutes, do not try to wait it out in one call: start it detached (`nohup bash task.sh > /tmp/task.log 2>&1 &`) and poll the log file with trigger or sleep, which keeps the loop free to answer the user meanwhile. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll for anything shorter than that. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.\n",
           "parameters": {
             "properties": {
               "command": {
@@ -718,7 +718,7 @@
               },
               "timeout": {
                 "type": "number",
-                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
               }
             },
             "required": [
@@ -753,12 +753,12 @@
         },
         "sleep": {
           "name": "sleep",
-          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
               }
             },
             "required": [
@@ -792,12 +792,12 @@
         },
         "start_tick": {
           "name": "start_tick",
-          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "seconds between ticks (at least 1)"
+                "description": "seconds between ticks (at least 1, at most 600)"
               }
             },
             "required": [
@@ -917,7 +917,7 @@
           "type": "function",
           "function": {
             "name": "trigger",
-            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+            "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a batch of tests: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits for the deadline you give it. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick, so no single call can sit on the loop for longer than that. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. For work that will take longer than ten minutes, do not try to wait it out in one call: start it detached (`nohup bash task.sh > /tmp/task.log 2>&1 &`) and poll the log file with trigger or sleep, which keeps the loop free to answer the user meanwhile. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll for anything shorter than that. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.\n",
             "parameters": {
               "type": "object",
               "properties": {
@@ -927,7 +927,7 @@
                 },
                 "timeout": {
                   "type": "number",
-                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
                 }
               },
               "required": [
@@ -989,13 +989,13 @@
           "type": "function",
           "function": {
             "name": "sleep",
-            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                  "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
                 }
               },
               "required": [
@@ -1008,13 +1008,13 @@
           "type": "function",
           "function": {
             "name": "start_tick",
-            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "seconds between ticks (at least 1)"
+                  "description": "seconds between ticks (at least 1, at most 600)"
                 }
               },
               "required": [
@@ -1223,7 +1223,7 @@
         },
         "trigger": {
           "name": "trigger",
-          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a training run, a long download: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits as long as you say. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); give the longest the command may legitimately take. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.",
+          "description": "Run a shell command in the workspace and wait for it to finish before the next step. Use trigger instead of run_command when the command's length is the point — a build, a test suite, a batch of tests: run_command's budget is about 30 seconds and a command that outlives it is killed, while trigger waits for the deadline you give it. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick, so no single call can sit on the loop for longer than that. When the timeout passes the command is killed and the result says the trigger timed out, so call trigger again with more time if the work had further to go. For work that will take longer than ten minutes, do not try to wait it out in one call: start it detached (`nohup bash task.sh > /tmp/task.log 2>&1 &`) and poll the log file with trigger or sleep, which keeps the loop free to answer the user meanwhile. Nothing happens in the loop while it runs, so no tokens are spent waiting and there is no reason to poll for anything shorter than that. The tool result is the command's output, and a non-zero exit is reported with its exit code so you can read what went wrong. Stop still cancels it. cwd is fixed to the workspace root; run Python with `python3 file.py`; interactive commands (bare python, vi, vim, less) are blocked.\n",
           "parameters": {
             "properties": {
               "command": {
@@ -1232,7 +1232,7 @@
               },
               "timeout": {
                 "type": "number",
-                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
               }
             },
             "required": [
@@ -1366,12 +1366,12 @@
         },
         "sleep": {
           "name": "sleep",
-          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
               }
             },
             "required": [
@@ -1405,12 +1405,12 @@
         },
         "start_tick": {
           "name": "start_tick",
-          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "seconds between ticks (at least 1)"
+                "description": "seconds between ticks (at least 1, at most 600)"
               }
             },
             "required": [
@@ -1530,7 +1530,7 @@
           "type": "function",
           "function": {
             "name": "trigger",
-            "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+            "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick; when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name — a program with no writing mode passes, one with a writing mode passes only when the arguments shown pick a reading one, and a program with no proof at all is rejected (see run_command for the rule). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.\n",
             "parameters": {
               "type": "object",
               "properties": {
@@ -1540,7 +1540,7 @@
                 },
                 "timeout": {
                   "type": "number",
-                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                  "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
                 }
               },
               "required": [
@@ -1602,13 +1602,13 @@
           "type": "function",
           "function": {
             "name": "sleep",
-            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+            "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                  "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
                 }
               },
               "required": [
@@ -1621,13 +1621,13 @@
           "type": "function",
           "function": {
             "name": "start_tick",
-            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+            "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
             "parameters": {
               "type": "object",
               "properties": {
                 "seconds": {
                   "type": "number",
-                  "description": "seconds between ticks (at least 1)"
+                  "description": "seconds between ticks (at least 1, at most 600)"
                 }
               },
               "required": [
@@ -1836,7 +1836,7 @@
         },
         "trigger": {
           "name": "trigger",
-          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 21600 (six hours); when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only provably read-only commands are allowed — a static whitelist rejects anything that could write files or change state (see run_command for the list). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.",
+          "description": "Run a shell command and wait for it to finish before the next step. `timeout` is required and is that wait in seconds, counted from the call, at most 600 (ten minutes) — the same ceiling as sleep and start_tick; when it passes the command is killed and the result says the trigger timed out. CHAT MODE: only commands proved read-only are allowed, and the proof comes from the invocation, not from the program's name — a program with no writing mode passes, one with a writing mode passes only when the arguments shown pick a reading one, and a program with no proof at all is rejected (see run_command for the rule). Use trigger rather than run_command when the read-only command takes longer than about 30 seconds, so it is waited for instead of killed. Nothing happens in the loop while it runs: no tokens are spent waiting. The tool result is the command's output, and a non-zero exit is reported with its exit code. Stop cancels it. cwd is fixed to the workspace root; interactive commands are blocked.\n",
           "parameters": {
             "properties": {
               "command": {
@@ -1845,7 +1845,7 @@
               },
               "timeout": {
                 "type": "number",
-                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 21600 — six hours)"
+                "description": "required: how many seconds the loop waits for the command, counted from the call. At that deadline the command is killed and you are woken with a trigger timeout (at most 600 — ten minutes)"
               }
             },
             "required": [
@@ -1979,12 +1979,12 @@
         },
         "sleep": {
           "name": "sleep",
-          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 1 hour (3600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
+          "description": "Suspend the agent loop for a specified number of seconds. The loop makes no model call and runs no tools while it waits, so a long wait costs no tokens — use this to impose a delay between actions, or to throttle rapid retries. Maximum duration is 10 minutes (600 seconds); 0 or a negative value is rejected — use start_tick for a periodic wakeup instead. The wait runs on the client side, and Stop (the user cancelling the run) ends it early: the result then says the sleep was interrupted instead of the full duration.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "how long to suspend the loop, in seconds (at most 3600; 0 is refused — use start_tick for a heartbeat)"
+                "description": "how long to suspend the loop, in seconds (at most 600; 0 is refused — use start_tick for a heartbeat)"
               }
             },
             "required": [
@@ -2018,12 +2018,12 @@
         },
         "start_tick": {
           "name": "start_tick",
-          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 1 hour. The ticker belongs to this run and dies with it; stop it with end_tick.",
+          "description": "Start a periodic ticker: every N seconds it appends a `[tick: every Ns, at <ISO time>]` user message to the log, then asks the loop to continue. The loop is NOT blocked — a step already in flight is never interrupted and reads the new message on its next turn, while with nothing in flight the message begins the next turn. Use this to poll for external state (a build finishing, a file appearing) without burning a blocking sleep. Only one ticker runs at a time: a second start_tick replaces the first interval. The minimum interval is 1 second and the maximum is 10 minutes (600 seconds). The ticker belongs to this run and dies with it; stop it with end_tick.",
           "parameters": {
             "properties": {
               "seconds": {
                 "type": "number",
-                "description": "seconds between ticks (at least 1)"
+                "description": "seconds between ticks (at least 1, at most 600)"
               }
             },
             "required": [
