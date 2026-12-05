@@ -40,6 +40,11 @@ const {
 } = useUI("settings-mirror.js");
 const { createComponentsView } = useUI("components-view.js");
 const { createTunnelLadder } = useUI("tunnel-ladder.js");
+// TEMPORARY (acceptance patch, remove after the phone's off-screen run has been
+// read): the phone's own log files, shipped to the far side over the hop. It
+// reads three files and writes one, and nothing here acts on what it sends —
+// see ui/log-ship.js for why this exists at all and what it refuses to do.
+const { createLogShip } = useUI("log-ship.js");
 // the About pane's update button: the same check/download the desktop runs, over
 // the same release — only the install step differs (the page's WebView shell owns
 // it here; this process cannot start an Intent)
@@ -281,6 +286,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
 
   let lostSlots = []; // the slots the last hop owned
 
+  // TEMPORARY (acceptance patch): one shipper per app life, writing ONE remote
+  // file whose name carries this life's start (ui/log-ship.js). Gated on the same
+  // hop the ladder below watches, so it is created first and the ladder's `onUp`
+  // can ask for a ship the moment the hop is back.
+  const logShip = createLogShip({ tunnel, log });
+
   const ladder = createTunnelLadder({
     connect: (cfg, onProgress) => tunnel.connectTunnel(cfg, onProgress),
     status: () => tunnel.tunnelStatus(),
@@ -301,6 +312,11 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           `[ladder] slot ${slot.slotId || "(default)"} re-bound: ${url || "parked (the far session is not provably there yet)"}`
         );
       }
+      // TEMPORARY (acceptance patch): the hop is the only thing a ship needs, and
+      // this is the moment it is back — the outage's own lines leave now instead
+      // of on the next minute's tick. Fire-and-forget: a ship that fails is a log
+      // line, never a reason to fail the re-bind above.
+      logShip.tick();
     },
     log,
   });
@@ -981,6 +997,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     } catch (e) {
       log(`[bridge] could not write the ready marker: ${(e && e.message) || e}`);
     }
+    // TEMPORARY (acceptance patch): a ship right after the bridge is up (so the
+    // boot trace of THIS life reaches the far side even if nothing connects), then
+    // one a minute while a hop is up (ui/log-ship.js gates itself). `start` only
+    // arms the timer: the ship itself is the same call the ladder's `onUp` makes.
+    logShip.start();
+    logShip.tick();
     return server;
   }
 

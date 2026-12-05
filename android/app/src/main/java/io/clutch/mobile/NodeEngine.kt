@@ -89,7 +89,7 @@ object NodeEngine {
                 )
                 // this call lasts the engine's whole life, so code IS the exit
                 // code; surface it where adb looks
-                android.util.Log.e("clutch", "node engine exited with code $code")
+                Diag.e(ctx, "clutch", "node engine exited with code $code")
             } finally {
                 running = false
                 onExit?.invoke(code)

@@ -1,0 +1,277 @@
+// The temporary acceptance patch, held to the same rule as everything else: it
+// ships BYTES, it never decides anything. What these checks pin is the four ways
+// such a pipe silently lies — a ship with no hop, a delta that re-sends or skips,
+// a half line cut in two, and a failed send that moves the offset anyway (the
+// outage this patch exists to capture would then be the one thing missing).
+//
+// Run: node tests/log-ship.test.js
+"use strict";
+
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { check, summary } = require("./harness.js");
+const { createLogShip, sources } = require("../ui/log-ship.js");
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "clutch-logship-"));
+
+function home(name) {
+  const dir = path.join(root, name);
+  fs.mkdirSync(path.join(dir, ".clutch"), { recursive: true });
+  return dir;
+}
+
+function write(file, text, mode = "a") {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs[mode === "a" ? "appendFileSync" : "writeFileSync"](file, text);
+}
+
+function fakeTunnel() {
+  const calls = [];
+  let up = true;
+  let code = 0;
+  return {
+    calls,
+    setUp: (v) => (up = v),
+    setCode: (v) => (code = v),
+    tunnelStatus: () => ({ active: up }),
+    remoteExec: (cmd, timeoutMs, binary, stdin) => {
+      calls.push({ cmd, timeoutMs, binary, stdin });
+      return Promise.resolve({ code, stdout: "", stderr: code ? "boom" : "" });
+    },
+  };
+}
+
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+async function main() {
+  // ---- 1. no hop, no ship: the offset must not move either ----
+  {
+    const h = home("nohop");
+    write(path.join(h, ".clutch", "tunnel.log"), "line one\n");
+    const t = fakeTunnel();
+    t.setUp(false);
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {} });
+    const r = await ship.ship();
+    check(r.ok === false && r.reason === "no hop", "no hop: the ship answers 'no hop'");
+    check(t.calls.length === 0, "no hop: nothing reaches the far side");
+    t.setUp(true);
+    const r2 = await ship.ship();
+    check(r2.ok === true && r2.bytes > 0, "the hop is back: the lines written while it was down ship now");
+    check(String(t.calls[0].stdin).includes("line one"), "…and they are the ORIGINAL lines, not just the new ones");
+  }
+
+  // ---- 2. where it lands, and what the command is ----
+  {
+    const h = home("where");
+    write(path.join(h, ".clutch", "tunnel.log"), "[t] hop lost\n");
+    write(path.join(h, "boot-trace.log"), "[boot] main entered\n");
+    write(path.join(h, "diag.log"), "[t] I/TunnelService [wake] CPU held: wanted\n");
+    const t = fakeTunnel();
+    const ship = createLogShip({
+      tunnel: t,
+      home: h,
+      log: () => {},
+      now: () => new Date("2026-03-04T05:06:07.000Z"),
+    });
+    await ship.ship();
+    const cmd = t.calls[0].cmd;
+    check(cmd.includes('mkdir -p "$HOME/.clutch/phone-logs"'), "the remote directory is created on the far side");
+    check(cmd.includes("cat >> "), "the ship APPENDS (one file per app life, never a rewrite)");
+    check(ship.remoteFile.endsWith(".log") && ship.remoteFile.includes("2026-03-04T05-06-07"), `the file name carries this life's start (${ship.remoteFile})`);
+    check(!ship.remoteFile.includes(":"), "…with no colons (a name a shell and a laptop both accept)");
+    check(t.calls[0].timeoutMs === 60000 && t.calls[0].binary === false, "the exec is a 60s text call");
+    const payload = String(t.calls[0].stdin);
+    check(payload.includes("=== clutch phone log"), "the payload says what it is");
+    check(payload.includes("=== host ") && payload.includes("=== boot ") && payload.includes("=== android "),
+      "all three files travel together (the hop, the boot, the Kotlin shell's wake lines)");
+    check(payload.includes("[wake] CPU held"), "…including the Kotlin side, which logcat was the only way to read before");
+  }
+
+  // ---- 3. deltas: the second ship carries what the first did not ----
+  {
+    const h = home("delta");
+    const logFile = path.join(h, ".clutch", "tunnel.log");
+    write(logFile, "first\n");
+    const t = fakeTunnel();
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {} });
+    await ship.ship();
+    const quiet = await ship.ship();
+    check(quiet.ok === true && quiet.bytes === 0 && t.calls.length === 1,
+      "a ship with nothing new answers ok and touches the far side not at all (an empty append would make the far timeline lie)");
+    write(logFile, "second\n");
+    await ship.ship();
+    const third = String(t.calls[1].stdin);
+    check(third.includes("second") && !third.includes("first\n"), "only the new line ships the second time");
+    check(third.includes("bytes 6..13 of 13"), `the header names the range it took (${/bytes [0-9.]+ of [0-9]+/.exec(third)})`);
+  }
+
+  // ---- 4. a half line waits: the tail offset is a byte count, not a rejoin ----
+  {
+    const h = home("halfline");
+    const logFile = path.join(h, ".clutch", "tunnel.log");
+    write(logFile, "whole\n");
+    const t = fakeTunnel();
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {} });
+    await ship.ship();
+    write(logFile, "half");
+    await ship.ship();
+    check(t.calls.length === 1, "a line that has not ended yet is not shipped (and nothing else is sent either)");
+    write(logFile, " done\n");
+    await ship.ship();
+    const whole = String(t.calls[1].stdin);
+    check(whole.includes("half done\n"), "…and it ships whole, once the newline arrives");
+    check(!whole.includes("whole\n"), "the completed line does not drag the shipped one with it");
+  }
+
+  // ---- 5. a roll under us restarts at 0 instead of shipping nothing ----
+  {
+    const h = home("roll");
+    const logFile = path.join(h, ".clutch", "tunnel.log");
+    write(logFile, "old line that is long enough\n");
+    const t = fakeTunnel();
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {} });
+    await ship.ship();
+    fs.writeFileSync(logFile, "new\n"); // the roll wrote a shorter file
+    await ship.ship();
+    const second = String(t.calls[1].stdin);
+    check(second.includes("new\n"), "a shorter file than the offset is a roll: the new bytes ship");
+    check(second.includes("bytes 0..4"), "…from the start of the file");
+  }
+
+  // ---- 6. a FAILED send leaves the offset where it was ----
+  {
+    const h = home("fail");
+    const logFile = path.join(h, ".clutch", "tunnel.log");
+    write(logFile, "the outage\n");
+    const t = fakeTunnel();
+    const lines = [];
+    const ship = createLogShip({ tunnel: t, home: h, log: (l) => lines.push(l) });
+    t.setCode(1);
+    const r = await ship.ship();
+    check(r.ok === false && /exited 1/.test(r.reason), "a far side that exits non-zero is a failed ship");
+    check(ship.state().lastError.includes("exited 1"), "the failure is in the state a report reads");
+    check(lines.some((l) => l.startsWith("[log-ship] could not ship")), "…and in the tunnel log, once");
+    t.setCode(0);
+    await ship.ship();
+    check(String(t.calls[1].stdin).includes("the outage"), "the SAME bytes go on the next ship (nothing was lost)");
+  }
+
+  // ---- 7. the tail is a tail, and it starts on a line ----
+  {
+    const h = home("cap");
+    const logFile = path.join(h, ".clutch", "tunnel.log");
+    const line = (i) => `[t${i}] ${"x".repeat(30)}\n`;
+    for (let i = 0; i < 10; i++) write(logFile, line(i));
+    const t = fakeTunnel();
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {}, maxBytes: 100 });
+    await ship.ship();
+    const payload = String(t.calls[0].stdin);
+    check(payload.includes("of " + fs.statSync(logFile).size), "the header says how big the whole file is");
+    check(!payload.includes("[t0]") && !payload.includes("[t1]"), "a first ship of a big file is the TAIL, not the whole file");
+    const block = payload.split("=== host ")[1].split("\n").slice(1);
+    check(/^\[t\d\]/.test(block[0]), `the span starts on a whole line, never mid-line (${JSON.stringify(block[0])})`);
+    check(block[block.length - 1] === "" || /^\[t\d\]/.test(block[block.length - 1]), "…the newest line ends the span");
+    check(payload.includes("\n[t9]"), "the newest line is in it");
+    // the offset is where the take ended: the very next ship has nothing to add
+    await ship.ship();
+    check(t.calls.length === 1, "the capped take leaves the offset at its end (no repeat, no gap)");
+  }
+
+  // ---- 8. the timer is one, and stop() clears it ----
+  {
+    const h = home("timer");
+    const t = fakeTunnel();
+    let armed = null;
+    let cleared = null;
+    const ship = createLogShip({
+      tunnel: t,
+      home: h,
+      log: () => {},
+      intervalMs: 1234,
+      setTimer: (fn, ms) => {
+        armed = { fn, ms };
+        return { id: 1 };
+      },
+      clearTimer: (h2) => (cleared = h2),
+    });
+    ship.start();
+    ship.start();
+    check(armed && armed.ms === 1234, "start() arms one interval at the injected period");
+    check(ship.state().running === true, "state() says the timer is running");
+    ship.stop();
+    check(cleared && cleared.id === 1, "stop() clears the same handle");
+    check(ship.state().running === false, "…and state() agrees");
+    // the timer's own callback is a ship, and a ship with no hop is silent
+    t.setUp(false);
+    armed.fn();
+    await tick();
+    check(t.calls.length === 0, "the tick is a no-op while no hop is up");
+  }
+
+  // ---- 9. the files it reads are the three the engine writes ----
+  {
+    const h = home("sources");
+    const names = sources(h).map((s) => path.relative(h, s.file));
+    check(names.length === 3 && names.join(",") === [".clutch/tunnel.log", "boot-trace.log", "diag.log"].join(","),
+      `the sources are the engine's own three files (${names.join(", ")})`);
+  }
+
+  // ---- 10. a held hop is a wire too: the window's own hop is not the only one ----
+  {
+    const h = home("held");
+    write(path.join(h, ".clutch", "tunnel.log"), "over a tab's dial\n");
+    const viaInstance = [];
+    const own = [];
+    const t = {
+      // the window's own hop is DOWN (a tab's dial is the only live wire)
+      tunnelStatus: () => ({ active: false }),
+      remoteExec: (...a) => {
+        own.push(a);
+        return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+      },
+      listTunnels: () => [
+        { tunnelId: "u@h:22", active: false },
+        { tunnelId: "u@h:2222", active: true },
+      ],
+      tunnelFor: (id) => ({
+        remote: {
+          remoteExec: (...a) => {
+            viaInstance.push({ id, cmd: a[0], stdin: a[3] });
+            return Promise.resolve({ code: 0, stdout: "", stderr: "" });
+          },
+        },
+      }),
+    };
+    const ship = createLogShip({ tunnel: t, home: h, log: () => {} });
+    const r = await ship.ship();
+    check(r.ok === true && r.bytes > 0, "the logs ship over a hop the window does not drive (a tab's dial is still a wire)");
+    check(own.length === 0, "…and not over the window's own hop, which is down");
+    check(viaInstance.length === 1 && viaInstance[0].id === "u@h:2222",
+      `the hop it used is the one that is UP (${viaInstance.map((c) => c.id).join(",") || "none"} — a listed hop that is down is not a wire)`);
+    check(String(viaInstance[0].stdin).includes("hop: u@h:2222"), "the payload names the hop the bytes went over");
+    check(String(viaInstance[0].stdin).includes("over a tab's dial"), "…and it is the same span, header and all");
+    // the window's own hop comes back: it wins, and the held hop is not used
+    t.tunnelStatus = () => ({ active: true });
+    write(path.join(h, ".clutch", "tunnel.log"), "and then the window's own\n");
+    await ship.ship();
+    check(own.length === 1 && viaInstance.length === 1, "when the window's own hop is up it carries the bytes (the ladder's hop is the one a report reads first)");
+  }
+
+  // ---- 11. a host with no remote exec says so instead of throwing ----
+  {
+    const h = home("noexec");
+    write(path.join(h, ".clutch", "tunnel.log"), "x\n");
+    const ship = createLogShip({ tunnel: { tunnelStatus: () => ({ active: true }) }, home: h, log: () => {} });
+    const r = await ship.ship();
+    check(r.ok === false && /no remote exec/.test(r.reason), "no remote exec: a reason, not a crash");
+  }
+
+  fs.rmSync(root, { recursive: true, force: true });
+  summary("log-ship");
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

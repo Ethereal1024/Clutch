@@ -47,7 +47,7 @@
 - [x] **第 2 步 — 客户端从"裁决"改成"查表"**（完成）：`ui/src/host/claim-owner.ts`（纯函数 `claimOwner(record, known)`，只认 `session`，对 pid/start/hostname/port 一律不读）与其 `tests/claim-owner.test.js`（0 处依赖内核/文件/时钟，含"端口相同也不算我"的陷阱用例）；`host-core.settleClaim` 首分支 `ours`（`boundSessions()` 由 `windowBackends` 投影），`tests/host-core.test.js` 新增"自己的会话优先于 pid/hostname 推理"三条断言；`project.ts` 用 `ownClaim()` 记住"ours"这一答案，药丸从"帧的读数"改成"宿主答案的投影"（重连重发帧不会把药丸再点亮），`tests/claim-pill-test.js` 钉住。`scripts/sync-android-host.sh` 的 `UI_NODE` 增 `claim-owner.js`。
 - [x] **第 3 步 — 五作者接线**（完成）：五个作者各在自己的 SITE 文件里说话（表见第 6 节）；`journal:now` 是页面唯一的提问通道，`journal:fold` 是 host 唯一的推送；preload 方法名 `foldOf`；安卓宿主同一条路（`android/host/src/android-host.ts` 与桌面共用 `host-core` 的 journals）。
 - [x] **第 4 步 — 删除二手叙述者**（完成，两处按理由延后，见第 7 节）：conn-lost 整条叙事（模块 629 行 / modal / exit-note / `sseDegrade`）、retry chip、SSE 的两个静默窗结论全部删除；页面现在只画 fold + 跟随 `onBaseChanged`。
-- [ ] **第 5 步 — 真机验收**（本机无设备/ADB；剧本见第 8 节。随后的提交带一份临时日志上传补丁，验收通过后删除）
+- [ ] **第 5 步 — 真机验收**（本机无设备/ADB，改为交付“临时日志上传补丁”并入下一个 release，见第 8 节）
 
 ### 为什么顺序是这个顺序
 
@@ -164,9 +164,40 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
 
 ## 8. 第 5 步：验收
 
-- 单元：`node tests/journal.test.js`、`node tests/journal-authors.test.js`、`node tests/claim-owner.test.js`、`node tests/host-core.test.js`、`node tests/host-built.test.js`，以及 `node tests/*.test.js` 全绿（本机 `bash tmp/runall.sh`：`passed=57 failed=0`）。
+- 单元：`node tests/journal.test.js`、`node tests/journal-authors.test.js`、`node tests/claim-owner.test.js`、`node tests/host-core.test.js`、`node tests/host-built.test.js`，以及 `node tests/*.test.js` 全绿（本机 `bash tmp/runall.sh`：`passed=58 failed=0`，其中 1 条是本节的临时补丁测试）。
 - Python：`python3 -m tests.project_lock_test`、`tests.supervisor_test`、`tests.lock_reconcile_test`、`tests.claim_watch_test`。
 - 真机剧本（需要设备）：息屏 5 分钟 → 回前台，页面**不出现** `fetch failed` 重试条、`Connection lost` 弹窗、"another window is running" 药丸；loop 在息屏期间从 step1 继续到 step16，`.clc` 的 `final` 落盘。**本机没有设备也没有 ADB，这一条不在本机执行。**
+
+### 8.1 临时补丁：把手机端的日志送到远端主机（下一个 release 出厂，验收后删除）
+
+要读的现场全在手机沙箱里，而没有线就没有 logcat。手机在口袋里唯一还通的线是隧道，所以补丁让**手机自己把日志通过隧道追加到远端主机**。
+
+手机侧有三份日志，正好是三段时间线：
+
+| 文件 | 谁写 | 里面有什么 |
+| --- | --- | --- |
+| `~/.clutch/tunnel.log` | 引擎（`ui/tunnel-core.ts` 的 `tunnelLog`） | 每一步 hop、ladder 的每次尝试、run 的失败句 |
+| `filesDir/boot-trace.log` | 引擎启动（`android-host.ts` 的 `trace`） | 这次进程活起来了吗、卡在哪一步 |
+| `filesDir/diag.log` | **新增**，Kotlin 壳（`Diag.kt`） | 原本只有 logcat 能读的行：`[wake] CPU held/released`、`engine exited`、引擎退出码 |
+
+- `android/app/src/main/java/io/clutch/mobile/Diag.kt`：`Log.x` + 一行落盘（512 KB 封顶，超了保留尾部 256 KB，写失败吞掉——诊断永远不能成为 app 死掉的理由）。`TunnelService.kt` 的 5 处与 `NodeEngine.kt` 的 1 处改走它，logcat 输出不变。
+- `ui/src/host/log-ship.ts`：每 60 s，以及**每次 hop 重新起来时立刻**，把三份文件的**新增字节**追加到远端 `~/.clutch/phone-logs/<hostname>-<本次启动时刻>.log`。一个 app 生命周期一个远端文件（重启不覆盖、不接续）。
+  - 只发**整行**：offset 是字节数，半行发过去在远端拼不回来（尾部不满一行就等下一次）。
+  - 失败**不推进 offset**：缺网期间写的行在 hop 回来后的第一次 ship 补齐——这正是崩点所在的那段。
+  - 首船是大文件的**尾部**（≤256 KB），且从行首开始（跳进去的半个行丢掉，不假装完整）。
+  - 唯一前提是**有一条通着的 hop**：先是窗口自己的那条（`tunnelStatus().active`，与 ladder 同一判据），它为假时退到 `listTunnels()` 里仍活着的任何一个（标签页拨的那条也是线，而“窗口的 hop 死了、标签页的还活着”正是报告最需要的那段）。一条都不通就什么都不发，也不写空行。shell 连 exec 能力都没有（既无 `remoteExec` 也无 `listTunnels`）时答 `no remote exec`，与“现在没有 hop”分开——否则读报告的人会去找一条根本不在这个构建里的线。
+  - 它不读页面、不做任何判断、不写任何 host 会读的东西：一条从三个文件到一个文件的管道。
+- 接线：`android/host/src/android-host.ts`（`createLogShip`；`start()` 起定时器并立刻 ship 一次；ladder 的 `onUp` 里立刻 ship）。桌面不接——桌面本来就能直接读自己的日志。
+- 出厂的路径：`scripts/sync-android-host.sh` 的 `UI_NODE` 已登记 `log-ship.js`；`tests/host-built.test.js` 的棘轮 48 → **49**（`android-assets.test.js` 会走 `useUI()` 检查这一行）；`tests/log-ship.test.js`（11 组）钉住 delta / 半行 / 轮转 / 失败不推进 / 尾部起点 / 定时器 / 无 hop / 非主 hop 的退路 / 无 exec 能力。**`.github/workflows/release.yml` 不需要改**：`verify` 关卡的 `node tests/host-built.test.js` + `node tests/android-built.test.js`（L119–120）已经覆盖它，`android-apk` job 用同一个 sync 脚本装配 APK。
+- 远端怎么读：
+  ```
+  ssh <host> 'ls -t ~/.clutch/phone-logs | head -3'
+  ssh <host> 'tail -f ~/.clutch/phone-logs/<那个文件>'
+  ```
+  验收剧本对照：`tunnel.log` 里 `[ladder] hop lost` → `[ladder] attempt N` → `[ladder] hop back`；`diag.log` 里 `[wake] CPU held` / `released` / `engine exited`；`boot-trace.log` 确认这次活起来没重来。
+- **删除条件（写在这里，因为没人会记得）**：真机验收通过后的那一轮，删 `Diag.kt`（连同 `TunnelService.kt` / `NodeEngine.kt` 的 6 处调用恢复成 `Log.x`）、`ui/src/host/log-ship.ts` 与 `android-host.ts` 的接线、`UI_NODE` 的一行、`tests/log-ship.test.js`，棘轮 49 → 48。`MainActivity` 的引擎错误页不改：引擎根本没起来时 shipper 也不存在，那一页写的 `adb logcat` / `filesDir/tunnel.log` 仍是唯一的路。
+- **本机无法验证的**：Kotlin 只由 release 的 `android-apk` job 编译（本机没有 gradle/SDK），所以 `Diag.kt` 的第一次编译检查发生在 CI 的 `assembleDebug`。
+
 
 ## 9. 边界
 

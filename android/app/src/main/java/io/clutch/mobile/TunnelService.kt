@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.util.Log
 import java.io.File
 
 /**
@@ -119,7 +118,7 @@ class TunnelService : Service() {
     } catch (e: Exception) {
         // a platform that refuses the watch: the reconcile above is then the only
         // channel left, which is exactly why it is still here
-        Log.w(TAG, "[wake] cannot watch the markers: ${e.message}")
+        Diag.w(this, TAG, "[wake] cannot watch the markers: ${e.message}")
         null
     }
 
@@ -152,7 +151,7 @@ class TunnelService : Service() {
         // it, and it is posted to the main looper because every other write of
         // engineAlive happens there.
         NodeEngine.onExit = { code ->
-            Log.w(TAG, "[wake] engine exited (code=$code), so no word it left can still want the CPU")
+            Diag.w(this, TAG, "[wake] engine exited (code=$code), so no word it left can still want the CPU")
             handler.post {
                 engineAlive = false
                 // not a delete and not an "idle": the native side writes neither
@@ -268,7 +267,7 @@ class TunnelService : Service() {
                 // idle — the battery-optimization exemption MainActivity asks for is
                 // what lifts that, and it is why the two ship together.
                 wl.acquire()
-                Log.i(TAG, "[wake] CPU held: $why")
+                Diag.i(this, TAG, "[wake] CPU held: $why")
             }
         }
         var lock = wifiLock
@@ -294,7 +293,7 @@ class TunnelService : Service() {
             // a device without the service, or a platform that refuses the mode:
             // the wake lock above already covers the timers, so this is a note,
             // never a reason to fail the whole thing
-            Log.w(TAG, "[wake] wifi lock refused: ${e.message}")
+            Diag.w(this, TAG, "[wake] wifi lock refused: ${e.message}")
         }
     }
 
@@ -307,7 +306,7 @@ class TunnelService : Service() {
         val held = (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true)
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
-        if (held) Log.i(TAG, "[wake] CPU released: neither a tunnel nor a running turn wants it")
+        if (held) Diag.i(this, TAG, "[wake] CPU released: neither a tunnel nor a running turn wants it")
     }
 
     private fun startForegroundCompat() {
