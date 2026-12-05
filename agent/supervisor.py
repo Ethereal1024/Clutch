@@ -236,10 +236,13 @@ class SessionSupervisor(ProcessSupervisor):
         """Spawn one agent.server child on a random port, learning the port from
         its stdout banner. None when the child never prints it.
 
-        The child is spawned with nothing but its port: the model call is made
-        by the claiming client (ui/llm-client, on the window's own machine), so
-        a session has no endpoint or model of its own to be told — that is why
-        nothing here carries --base-url/--model any more.
+        The child is spawned with its port and its own name: the model call is
+        made by the claiming client (ui/llm-client, on the window's own machine),
+        so a session has no endpoint or model of its own to be told — that is why
+        nothing here carries --base-url/--model any more. The id is minted HERE
+        and on no other line (see below), so the name the client is handed back,
+        the name in this supervisor's table and the name on every lock record are
+        the same one.
 
         ``claim_host`` names the machine the claiming window runs on — the
         client's, whenever this session was started for a window behind a
@@ -248,7 +251,13 @@ class SessionSupervisor(ProcessSupervisor):
         there is no such process, while a remote one is forwarded verbatim (the
         child records it so the machine named can attest to it later, and this
         host's reaper never reads its own pid table into it)."""
-        cmd = [*self.agent_cmd, "--port", "0"]
+        # The session's name, minted BEFORE the command line. The child writes it
+        # into every lock record it claims (project_lock.OWNER_FIELDS `session`),
+        # and a client can only look up an id it was told — a pid it would have to
+        # argue about. One id, three places: the argv below, this supervisor's
+        # process table (spawn's key), and the answer /api/session/start gives.
+        session_id = uuid.uuid4().hex[:12]
+        cmd = [*self.agent_cmd, "--port", "0", "--session-id", session_id]
         claim_is_local = not claim_host or claim_host == socket.gethostname()
         pinned_start: str | None = None
         if claim_pid:
@@ -281,7 +290,7 @@ class SessionSupervisor(ProcessSupervisor):
             banner_re=PORT_BANNER_RE,
             start_timeout_s=self.start_timeout_s,
         )
-        record = self.spawn(uuid.uuid4().hex[:12], spec, beat_required=True)
+        record = self.spawn(session_id, spec, beat_required=True)
         if record is None:
             return None
         # A remote claim stays "unknown" to the reaper on purpose: this host has

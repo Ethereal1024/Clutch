@@ -116,7 +116,7 @@
     // the slotId names one tab's session (absent = the window's default slot)
     baseUrl: (slotId) => call("clutchApi", "baseUrl", [slotId]),
     slotStatus: (slotId) => call("clutchApi", "slotStatus", [slotId]),
-    // this window leaving its session (the conn-lost dialog's Cancel). The host
+    // this window leaving one of its sessions (a closed tab, slots.ts). The host
     // knows which window is asking — on the phone there is exactly one — so the
     // bridge route takes no window id and the renderer cannot name another one.
     // The slotId only names WHICH of this page's sessions is leaving.
@@ -131,7 +131,17 @@
     // as the desktop preload (the bridge host decides with its own procstat)
     settleClaim: (slotId, project, owner) =>
       call("clutchApi", "settleClaim", [slotId, project, owner]),
+    // The page's own fact (journal.ts `viewer`): this page is the only thing that
+    // knows whether it can be seen, and the cause is one it can name. host.js on
+    // the bridge turns this into a journal write, exactly as the desktop preload's
+    // `page:fact` does — so the phone has a `viewer` author too.
+    reportViewer: (slotId, value, cause) => call("clutchApi", "reportViewer", [slotId, value, cause]),
+    // the document as it stands now (a push only exists once a fact happens)
+    foldOf: (slotId) => call("clutchApi", "foldOf", [slotId]),
     onBaseChanged: (cb) => subscribe("backend:base-changed", cb),
+    // The host's fold for one slot — { slotId, fold, seq } — the document the page
+    // paints. Pushed through the same multiplexed stream as every other channel.
+    onJournalFold: (cb) => subscribe("journal:fold", cb),
   });
 
   expose("clutchSettings", {

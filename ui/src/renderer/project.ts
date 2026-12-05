@@ -128,7 +128,6 @@ export function clearStream() {
   if (state.textRenderRaf) { cancelAnimationFrame(state.textRenderRaf); state.textRenderRaf = 0; }
   if (state.thinkingRenderRaf) { cancelAnimationFrame(state.thinkingRenderRaf); state.thinkingRenderRaf = 0; }
   state.compactionEl = null;
-  state.retryNoteEl = null;
   state.oldestOffset = null; // fresh project: no loaded events yet
   state.streamHighOffset = null; // and no replayed record to dedupe a reconnect against
   state.runSettled = false; // a fresh pane holds no run's ending (stream-events.ts)
@@ -359,7 +358,12 @@ document.addEventListener("clutch:project-read-only", (ev) => {
 // start), never in a loop: a reclaim answers with a new claim only if somebody
 // really took it again, and that is a different claim.
 let pendingClaim: any = null; // the owner record of the claim the pane is showing
-const settledClaims = new Set<string>();
+// claim identity -> the host's verdict for it ("" while the question is in
+// flight, "ours" / "reclaimed" / "free" / "elsewhere" / "live" / "unknown" /
+// "doubt" once it is answered). Both jobs used to be one membership test; the
+// verdict is needed because ONE answer changes what the pill means — see
+// `ownClaims` below.
+const settledClaims = new Map<string, string>();
 let settlingClaim = false; // one question at a time: the answer changes the pane
 
 function claimIdentity(project: string, owner: any): string {
@@ -370,6 +374,20 @@ function claimIdentity(project: string, owner: any): string {
   return [project, host, pid, start].join("|");
 }
 
+// Is this claim one the host has already answered "ours" — this client's OWN
+// session holding the file? The status frame re-announces `running_elsewhere` on
+// every connect (it re-states the whole pane), so a page that merely painted the
+// answer once would put the pill back on the next reconnect: exactly the field
+// report ("connection lost", reconnect, then "another window is running" about
+// work this app was driving). So the answer is remembered per claim identity and
+// consulted BEFORE the frame's word, for the life of the page.
+function ownClaim(owner: any): boolean {
+  const tab = activeTab();
+  if (!tab || !tab.path || !owner) return false;
+  const key = claimIdentity(projectOf(tab), owner);
+  return !!key && settledClaims.get(key) === "ours";
+}
+
 async function settleAnnouncedClaim(owner: any): Promise<void> {
   const tab = activeTab();
   if (!tab || !tab.path) return;
@@ -378,11 +396,11 @@ async function settleAnnouncedClaim(owner: any): Promise<void> {
   if (!key || settledClaims.has(key) || settlingClaim) return;
   const api = (window as any).clutchApi;
   if (!api || typeof api.settleClaim !== "function") return;
-  settledClaims.add(key);
-  // the set only remembers claims this page asked about; a page that lives for
+  settledClaims.set(key, ""); // asked, not yet answered
+  // the map only remembers claims this page asked about; a page that lives for
   // months keeps a handful of keys, and a cleared one is asked again, not trusted
   if (settledClaims.size > 64) {
-    const oldest = settledClaims.values().next().value;
+    const oldest = settledClaims.keys().next().value;
     if (oldest) settledClaims.delete(oldest);
   }
   settlingClaim = true;
@@ -398,6 +416,18 @@ async function settleAnnouncedClaim(owner: any): Promise<void> {
   } finally {
     settlingClaim = false;
   }
+  const verdict = answer && typeof answer.verdict === "string" ? answer.verdict : "";
+  settledClaims.set(key, verdict || "doubt");
+  // "ours": the record names a session THIS client is bound to (host-core
+  // settleClaim -> claim-owner.ts), so the file is this app's own work — not
+  // another window, and not an orphan. The pill was a bystander's reading of an
+  // OS lock, and the host has just replaced it with a fact: take it down, and do
+  // not re-read the log (nothing ended; the session is ours and still running).
+  if (verdict === "ours") {
+    pendingClaim = null;
+    if (state.activeTabId === tab.id) setClaimed(false);
+    return;
+  }
   // Reclaimed (or the lock was already free): the claim is OVER, and the pane is
   // still standing on the log as the dead window left it. Re-read it now, from
   // disk — this is the half the reader cannot do without a click, and the reason
@@ -409,8 +439,11 @@ async function settleAnnouncedClaim(owner: any): Promise<void> {
 
 document.addEventListener("clutch:project-claim", (ev) => {
   const d = ((ev as any) && (ev as any).detail) || {};
-  setClaimed(!!d.claimed);
-  pendingClaim = d.claimed && d.owner && typeof d.owner === "object" ? d.owner : null;
+  const owner = d.claimed && d.owner && typeof d.owner === "object" ? d.owner : null;
+  // the host's authored answer outranks the frame's reading (see ownClaim)
+  const mine = ownClaim(owner);
+  setClaimed(!!d.claimed && !mine);
+  pendingClaim = mine ? null : owner;
   if (pendingClaim) void settleAnnouncedClaim(pendingClaim);
 });
 

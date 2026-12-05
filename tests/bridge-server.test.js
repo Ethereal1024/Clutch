@@ -99,6 +99,9 @@ function fakeTunnel() {
     },
     onTunnelEnd: (cb) => state.endCbs.push(cb),
     onHopChanged: () => {},
+    // the journal's seam (ui/src/host/ssh-tunnel.ts): a fake that speaks
+    // no facts still has to be announceable without one
+    setJournalSource: () => {},
     tunnelLog: (...a) => state.logs.push(a.join(" ")),
   };
 }
@@ -483,7 +486,7 @@ async function main() {
   await eventually(() => assert.deepStrictEqual(got.ended, [{ lost: true, slots: [{ winId: 1, slotId: "" }] }],
     "tunnel:ended via real SSE, carrying this window's own verdict and the slots it owned"));
 
-  // 5b. one window leaving its session (the conn-lost Cancel's verb, `session:release`
+  // 5b. one window leaving its session (`session:release`
   //     in the shells): over the bridge it is `releaseSession`, it names no window
   //     (the host knows who asked) and it stops the shared tunnel only when nobody is
   //     left on it. The claim has to be released either way: the page reloads after

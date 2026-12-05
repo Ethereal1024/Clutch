@@ -1,0 +1,176 @@
+# 事实作者化：把"谁的会话在跑"从推理改成查表
+
+> 目标：让窗口里每一个真假判断都由**做出那个动作的人**说出，UI 只是它的投影。
+> 基线：HEAD `d8435fb` + `ui/src/host/journal.ts`（第 0 步已落地）。
+> 本文件是这次重构的计划与进度；做完即删，不留没人读的计划。
+
+---
+
+## 0. 为什么不是"更好的聚合表"
+
+上一版方案是 `SlotState`：一张由六路信号合成、带文档的聚合表。它仍然是**推理**——只是把六个猜测搬到一个屋子里开会，仍然要在"页面静默 45s"和"服务端真死了"之间投票。
+
+真正的病在变量语义：`apiBase` / `busy` / `claimed` 每个都同时是**传输状态**和**语义结论**。
+
+| 变量 | 它真的表示的 | UI 用它的断言 |
+| --- | --- | --- |
+| `apiBase` | 一个 base URL 指针 | "我有会话" |
+| `busy` | 最近一帧 `execution_status` | "turn 在跑" |
+| `claimed` | 某个进程持有 `.clc` 的 OS 写锁 | "另一个窗口在跑" |
+
+于是每个观测者都必须自己把信号翻译成结论：SSE 静默、watchdog 的两窗、后台 tab 的第二个 EventSource、hop 结束、`run:state` 的 fetch 失败、模型流重试——六条独立路径，各自下结论，没有仲裁者。用户看到的"断连 → 自动重连 → 又说你没有权限"是这个拓扑的必然后果，不是三个 bug。
+
+## 1. 不变量
+
+| # | 规则 |
+| --- | --- |
+| U1 | **一个事实一个作者**，且只有作者能回答它；`writer()` 只交出该作者的那一条通道，"替别人发言"没有拼写方式 |
+| U2 | **结论不独立存在**：UI 上每个词都是某个事实的纯函数投影，没有 UI 元素拥有自己的检测器 |
+| U3 | **不确定不是结论**：没听见就是 `null`/`unheard`，沉默不得升级成死亡；只有作者执行的转换能说"结束" |
+
+## 2. 五通道事实表（已冻结，见 `ui/src/host/journal.ts`）
+
+| 通道 | 作者 | 动作 | 因果（作者能自己命名） | 身份 |
+| --- | --- | --- | --- | --- |
+| `viewer` | `page` | watching / away | shown / hidden / frozen / resumed / unloaded / restored | — |
+| `hop` | `tunnel` | dialing / up / down | opened / closed-by-us / closed-by-peer / closed-by-wire | where, detail |
+| `turn` | `loop` | opened / stepped / closed | user_message / step / final | status（**引**日志的 final） |
+| `binding` | `session` | bound / unbound | claimed / replaced / released | session, where |
+| `claim` | `lock` | acquired / released | run / released / expired | session, slot, project |
+
+必须身份：`binding:bound` 带 session；`claim:acquired` 带 session + project；`turn:closed` 带 status。词汇里没有 lost / dead / failed / unknown，`TURN_STATUS` 里的 `error` 只能作为日志的引文出现。
+
+## 3. 进度
+
+- [x] **第 0 步 — 定义事实**（完成）：`ui/src/host/journal.ts`（作者表 / 封闭词汇 / epoch 单调 / fold / subscribe / 冻结的表），`ui/journal.js` 就地构建，`tests/journal.test.js`（136 项）+ `tests/journal-authors.test.js`（58 项宪法测试：表逐字固定、结论词不得进入 act/cause、导出面封闭、`writer("x")` 只能出现在 `SITE[x]`、renderer 不得构造 journal）。
+- [x] **第 1 步 — 锁记录命名会话**（完成）：`project_lock.OWNER_FIELDS` 增 `session`；`agent/server.py` 的 `--session-id` 写进 `set_lock_context`；`agent/supervisor.start_session` 先产 id 再拼 cmd。`tests/project_lock_test`（+2 项：`session` 随记录出现 / 无名记录不提 `session`）与 `tests/supervisor_test`（argv 末尾 `--port 0 --session-id <sid>`、`record["session"] == sid`）全绿，`lock_reconcile_test`、`claim_watch_test` 行为不变。
+- [x] **第 2 步 — 客户端从"裁决"改成"查表"**（完成）：`ui/src/host/claim-owner.ts`（纯函数 `claimOwner(record, known)`，只认 `session`，对 pid/start/hostname/port 一律不读）与其 `tests/claim-owner.test.js`（0 处依赖内核/文件/时钟，含"端口相同也不算我"的陷阱用例）；`host-core.settleClaim` 首分支 `ours`（`boundSessions()` 由 `windowBackends` 投影），`tests/host-core.test.js` 新增"自己的会话优先于 pid/hostname 推理"三条断言；`project.ts` 用 `ownClaim()` 记住"ours"这一答案，药丸从"帧的读数"改成"宿主答案的投影"（重连重发帧不会把药丸再点亮），`tests/claim-pill-test.js` 钉住。`scripts/sync-android-host.sh` 的 `UI_NODE` 增 `claim-owner.js`。
+- [x] **第 3 步 — 五作者接线**（完成）：五个作者各在自己的 SITE 文件里说话（表见第 6 节）；`journal:now` 是页面唯一的提问通道，`journal:fold` 是 host 唯一的推送；preload 方法名 `foldOf`；安卓宿主同一条路（`android/host/src/android-host.ts` 与桌面共用 `host-core` 的 journals）。
+- [x] **第 4 步 — 删除二手叙述者**（完成，两处按理由延后，见第 7 节）：conn-lost 整条叙事（模块 629 行 / modal / exit-note / `sseDegrade`）、retry chip、SSE 的两个静默窗结论全部删除；页面现在只画 fold + 跟随 `onBaseChanged`。
+- [ ] **第 5 步 — 真机验收**（本机无设备/ADB；剧本见第 8 节。随后的提交带一份临时日志上传补丁，验收通过后删除）
+
+### 为什么顺序是这个顺序
+
+"另一个窗口在跑"这句话今天删不掉：药丸的判据要换成"这把锁属于哪个会话"的**查表**，而查表要求锁记录先带上会话身份。先删药丸，等于把"另一个窗口在跑"换成"谁都能写"。
+
+而身份离我们已经只差一步：锁记录里本来就有 `port`（`project_lock.set_context` 由会话自己写入），客户端也已经持有每个 slot 的 `sessionId` + `sessionPort`。端口能回答"是不是我这一路的会话"，但端口不是身份——会话死了端口会被别人复用。所以第 1 步把真正的身份 `session_id` 写进记录。
+
+---
+
+## 4. 第 1 步：锁记录命名会话
+
+**改哪里**
+
+| 文件 | 改动 |
+| --- | --- |
+| `agent/core/project_lock.py` | `OWNER_FIELDS` 增 `session`：记录说出"哪个会话"（id），而不只是"哪个进程"（host, pid, start） |
+| `agent/server.py` | 新参数 `--session-id`，进 `set_lock_context(session=…)`，随每次写记录落盘 |
+| `agent/supervisor.py` | `start_session` **先生成** `session_id`，再拼命令行（`--session-id`），`spawn(session_id, spec)`——今天的顺序是先拼 cmd、后 `uuid` |
+
+**为什么是"先生成"**：`spawn(uuid.uuid4().hex[:12], spec)` 在命令行拼好之后才拿到 id，所以子进程无从知道自己是谁。把生成提到拼命令行之前，id 才是会话自己的名字，而不是 supervisor 的记事。
+
+**验收**
+
+- `python3 -m tests.supervisor_test`：子进程 argv 带 `--session-id <sid>`；`/api/session/start` 返回的 `session_id` 与 argv 里的相同；起一次 run 后 `.clc` 的记录 `session == sid`（与既有的 `claim_pid` / `claim_start` / `port` 三条断言并列）。
+- `python3 -m tests.project_lock_test`：`owner_summary` 仍是 `OWNER_FIELDS` 的子集，`session` 随记录出现。
+- `python3 -m tests.lock_reconcile_test`、`python3 -m tests.claim_watch_test`：reclaim/witness 不看 `session`，行为不变。
+
+## 5. 第 2 步：客户端从"裁决"改成"查表"
+
+**新增** `ui/src/host/claim-owner.ts`——纯函数，不读 fs、不读 `/proc`：
+
+```
+claimOwner(record, known) -> { holder, session, slot }
+  holder: "mine" | "unknown"
+  // mine  = 记录里的 session 是我这个客户端手里某个 slot 的会话
+  // unknown = 记录没名字、名字不是我认识的会话、或没有记录
+```
+
+`known` 是 `windowBackends` 的投影（`{session, slot, winId, remote}`）。它回答的是一个**只有客户端能答**的问题："这把锁是不是我自己的会话拿的"——不需要 pid、不需要 `claim_host`、不需要问内核。
+
+**`host-core.settleClaim` 加首分支**：记录里的 session 属于本客户端 → `verdict: "ours"`，带上 slot 与 winId，不 reclaim（自己的会话不是孤儿）。之后那六个 verdict（elsewhere / live / unknown / doubt / reclaimed / kept）只剩"别人的锁"这一种情形，pid 推理的用武之地缩到它真正能回答的范围。
+
+**验收**：新增 `tests/claim-owner.test.js`（纯函数：认识的名字 → mine，不认识/缺字段 → unknown，绝不出现"另一个窗口"这种结论）；`tests/host-core.test.js` 的 settleClaim 段加 ours 分支。
+
+**落地结果（已做）**
+
+| 文件 | 结果 |
+| --- | --- |
+| `ui/src/host/claim-owner.ts` | 导出面只有 `claimOwner`；`known` 是数组（`{session, slot}`），非对象/非数组/垃圾项一律退化成 unknown；记录无 `session` 时连名字都不回声（`session: null`）；`holder` 的字面量集合只有 `mine`/`unknown` |
+| `tests/claim-owner.test.js` | 35 项。除形状/纯函数（无 `require("fs")`、无时钟、无 `procstat`/`os.hostname` 调用、不改输入、冻结输入可跑）外，专门钉住**端口陷阱**：记录的 `port` 与某个绑定相同而 `session` 不同 → 仍然 unknown；只有 pid/start/host/port 没有 `session` 的老记录 → unknown |
+| `ui/src/host/host-core.ts` | `boundSessions()` 把 `windowBackends` 投影成 `{session, slot}`；`settleClaim` 第一句就是 `claimOwner(rec, boundSessions())`，`mine` → `{verdict: "ours", session, slot}`，**在任何 pid / hostname 判断之前**（自己的会话重启后留下死 pid，不会因此被当成孤儿回收）。注释里写明这条优先级的原因 |
+| `tests/host-core.test.js` | "自己的会话"三条：记录 `claim_host` 是别的机器也给 `ours`（在哪跑不属于"是谁"）；记录进程就在本机活着也给 `ours`（查表优先于进程表）；名字不认识 → 落回 `elsewhere`（没有捷径） |
+| `ui/src/renderer/project.ts` | `settledClaims` 从 `Set` 变成 `Map<claim 身份, verdict>`：`ownClaim()` 记住"ours"，`clutch:project-claim` 里 `setClaimed(!!d.claimed && !mine)` —— 药丸从"帧的读数"变成"宿主答案的投影"，并且**扛得住重连**（状态帧每次连接都重发 `running_elsewhere`，没有这份记忆就会把药丸再点亮，正是现场顺序"断连 → 重连 → 另一个窗口在跑"）。`ours` 分支不 reload（什么都没结束） |
+| `tests/claim-pill-test.js` | 新增 4 项：`ownClaim` 用与提问相同的身份键；verdict 与 claim 一起被记住；`ours` → `setClaimed(false)` 后 `return`；该分支排在 reclaim 分支之前 |
+| `scripts/sync-android-host.sh` | `UI_NODE` 增 `claim-owner.js`（`host-core.js` 现在 require 它，`tests/android-assets.test.js` 的"require 到的模块必须随包发出"就是这条棘轮） |
+
+
+## 6. 第 3 步：五作者接线
+
+每个作者只在自己的文件里说话（宪法测试的 `SITE` 表，已按真实归属修正）：
+
+| 作者 | 文件 | 事实 |
+| --- | --- | --- |
+| `page` | `ui/src/host/main.ts` | 页面自报的 visibilitychange / freeze / pagehide，经 IPC 转发 |
+| `tunnel` | `ui/src/host/ssh-tunnel.ts` | 隧道自己拨号、自己关socket |
+| `loop` | `ui/src/host/run.ts` | 日志里那条 durable 线（opened / stepped / closed） |
+| `session` | `ui/src/host/host-core.ts` | `windowBackends` 的绑定，会话 id 由会话自己说 |
+| `lock` | `ui/src/host/run-session.ts` | 自己 POST `/api/run/state` 拿锁、续租、释放 |
+
+每个 slot 一个 journal（`createJournal({ of: slotKey })`），host 把 `fold()` 作为**唯一**推送（`journal:fold`）发给页面；页面不再有第二个 EventSource、不再有自己的 watchdog。
+
+**验收**：`tests/journal-authors.test.js` 的扫描必须仍然绿（`writer("x")` 只在 `SITE[x]`）；新增 `tests/journal-push.test.js` 钉住"一次 emit → 一次推送 → 一次重绘"。
+
+**为什么必须一次做完（下一轮的第一条纪律）**
+
+journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧仍在说，fold 里只有五分之一。这正是 U1 反对的局面——同一事实有两个叙述者，而其中一个还是"部分真相"，比两个完整的猜测更难查。所以第 3 步的原子单位是"**五作者 + 页面只画 fold**"：在页面开始渲染 fold 之前，不要把 `journal:fold` 接到页面上（推送通道可以先建，但别让任何 UI 读它）。
+
+**结构性决定（下一轮的起手式，已确认约束）**
+
+1. **journal 在哪里被创建**：宪法测试只允许 `createJournal(` 出现在五个 SITE 文件里。`ui/src/host/host-core.ts` 是唯一同时满足"两个 shell 共用"（桌面 `ui/src/host/main.ts` + 安卓宿主）与"持有 `windowBackends`（slot 的出生与死亡）"的 SITE 文件，所以每个 slot 的 journal 在那里创建（`createJournal({ of: slotKey })`），`session` 作者也在那里说话。**不要在 `main.ts` 里创建**：安卓宿主有自己的 `main`，那样手机端根本没有 journal。
+2. **其余四个作者怎么拿到 journal**：不能 `require("./host-core")`——它是工厂、没有单例，且 `run-session.ts` 本来就是由 `main` 注入依赖的。走注入：`deps.journalFor(slotKey) -> journal`（`main` 把 `hostCore.journalFor` 传下去），每个作者在自己的文件里写 `journal.writer("tunnel")` —— 字面量仍落在 `SITE[x]`，扫描才守得住。
+3. **`ssh-tunnel.ts` 目前是模块级单例**（不是工厂）：它需要一个最小的注入点（现有代码里有 `keepPrimaryHop/adoptPrimary` 这类"宿主告诉隧道一件事"的写口，照那个样子加一个 `setJournalSource(fn)` 即可）。**不要让它 require host-core**：`host-core → executors → ssh-tunnel` 已经是一个方向，反向依赖会成环。
+4. **`turn` 作者的边界**：`run.ts` 只从 durable 行说话（opened / stepped / closed），`turn:closed` 的 `status` 必须是日志里那条 `final` 的**引文**，不是 loop 自己的判断——这是 `TURN_STATUS` 只有三个值（completed / cancelled / error）的原因。
+
+
+## 7. 第 4 步：删除二手叙述者
+
+删掉的东西（每删一处跑一次相关测试）：
+
+| 位置 | 今天在猜什么 | 处置 |
+| --- | --- | --- |
+| `ui/src/renderer/conn-lost.ts`（整文件，629 行） | 六个调用点共用一个漏斗，先把 base 扔掉再修 | **已删**；连同 modal、exit-note、`ui/index.html` 的出口与 `tests/conn-lost-modal-test.js` |
+| `ui/src/renderer/sse-stream.ts` 的两窗 | 流静默两窗 → `connectionLost` / `sseDegrade` | **已删**（`sseDegrade`/`sseSilentWindows`/`sseErrorsSince`/`SSE_ERROR_WINDOW_MS`）；watchdog 只剩 heal + `reconnectSSE()` |
+| retry chip（`setRetryNote` 那条通道） | `fetch failed — retrying (n/…)` | **已删**（整条通道，含 DOM 与测试） |
+| `ui/src/renderer/backend-lifecycle.ts` 的 `onEnd` | hop 结束 = 会话没了 | **已删**该结论；现在只做三件事：`refreshHopMirror()`（`info.lost === false` 提前返回）→ `unwatchAll()` → `fsIsOpen() && refreshPicker()` |
+| `ui/src/renderer/render-events.ts` 的失败分支 | fetch 失败 → `connectionLost` | **已删**该结论；改写成 inline `addEvent` / `notice`（`run failed: ` 前缀保留在 L412） |
+| `ui/src/renderer/stream-view.ts:209-284` 的 `claimed` / `readOnly` | 从帧里推断“谁在跑” | **保留，但已不是猜测**：`claimed` 是 host 对 `clutch:project-claim` 的回答（`ownClaim`），`readOnly` 是 open 自身的动作 → 该行以“已是投影”收口 |
+| `ui/src/renderer/slots.ts` 后台 tab 的第二个 EventSource（`watchTab`） | 同一会话的第二个叙述者 | **暂不删**（理由见下） |
+| `ui/src/renderer/titlebar.ts` 的 `runBlocked` | 两处“能不能跑”的猜测 | **保留**：它等的是用户动作的结果，不是状态推断 |
+| `ui/src/renderer/project.ts` 药丸点击 | 点击 = reload + 自动 `drive()` | **保留**：用户动作；药丸的**状态**已在第 2 步改成宿主答案 |
+| `ui/src/host/host-core.ts` 的 `boundSessions` + `settleClaim` | 六 verdict 表 | 第 2 步已收到只剩“别人的锁”一情形 |
+
+**为什么 `slots.ts` 的 `watchTab` 还不能删**
+
+`turn` 通道今天只覆盖 running / ended 两种状态，而**权限等待（needsInput）没有作者**：`run.ts` 只从 durable 的 `.clc` 行说话，权限询问不是 durable 行。删掉第二个 EventSource 会让后台 tab 上“等你回答”的那个点静默消失——那不是删掉一个猜测，而是删掉一条事实的唯一来源。正确顺序是先扩 `turn` 词汇（或新增一个 `ask` 作者），再删这一路。
+
+**为什么 `stream-view` 的 `claimed` / `readOnly` 不删**
+
+它们已经是查表的投影（host 的 `ownClaim` 回答 + open 自己的动作），不是“帧的读数 + 按钮置灰”那套推断。第 4 步要删的是**第二条推断路径**，不是删掉所有读这两个词的地方。
+
+替代它们的是 fold 的投影：`hop` 为 `down` 且 `cause` 是作者自己命名的原因时说那一句；`binding` 为 `null` 时说"还没听见"，不说"丢了"；`turn` 的开合来自日志；`claim` 等于自己 → 根本没有"另一个窗口"这个词。
+
+**删除顺序**：先让 fold 覆盖某一路（第 3 步投好、页面已经在画它），再从这张表里删对应那一行；反过来删会留下一段时间里"没人说"的空白，空白又会被剩下的观测者拿去猜。第 2 步改药丸的**判据**（不是删药丸）就是这条纪律的第一次应用：判据换成查表之后，"另一个窗口在跑"这句话只剩它唯一站得住的情形。
+
+## 8. 第 5 步：验收
+
+- 单元：`node tests/journal.test.js`、`node tests/journal-authors.test.js`、`node tests/claim-owner.test.js`、`node tests/host-core.test.js`、`node tests/host-built.test.js`，以及 `node tests/*.test.js` 全绿（本机 `bash tmp/runall.sh`：`passed=57 failed=0`）。
+- Python：`python3 -m tests.project_lock_test`、`tests.supervisor_test`、`tests.lock_reconcile_test`、`tests.claim_watch_test`。
+- 真机剧本（需要设备）：息屏 5 分钟 → 回前台，页面**不出现** `fetch failed` 重试条、`Connection lost` 弹窗、"another window is running" 药丸；loop 在息屏期间从 step1 继续到 step16，`.clc` 的 `final` 落盘。**本机没有设备也没有 ADB，这一条不在本机执行。**
+
+## 9. 边界
+
+- 不引入新依赖、不新增构建步骤（journal 走既有的 `npm run build:host`）。
+- 页面（`ui/src/renderer/`）永远不构造 journal：它渲染 host 给的 fold。
+- 产物 `ui/journal.js` 是 GENERATED，改源不改编译物；`tests/host-built.test.js` 管新鲜度。
+- Python 侧只加字段，不动锁的语义（flock/LockFileEx 谁持有、谁能撤销仍归 `lock_reconcile.py`）。

@@ -1,7 +1,7 @@
 "use strict";
 
 // Scope regression test (⑤): ONE window's dropped connection must not raise the
-// reconnect dialog — and must not re-dial a host it was never on — in any other
+// "the session is gone" verdict — and must not re-dial a host it was never on — in any other
 // window of the same app.
 //
 // The cause was a scope mismatch, not a detection bug. A hop is ONE resource for
@@ -14,9 +14,11 @@
 // "the tunnel ended" with nothing saying whether THAT window had anything on the
 // hop, and each window then decided from a GLOBAL localStorage key
 // (clutch_ssh_connected — one profile for every window). So one window's outage
-// became every window's outage: the reconnect dialog went up in windows that were
-// working, connLostRemoteIntent read the global host/user/port and re-dialled
-// another device, and the exit's teardown released every window's claim.
+// became every window's outage: a reconnect dialog went up in windows that were
+// working, its recovery read the global host/user/port and re-dialled another
+// device, and the exit's teardown released every window's claim. The dialog is
+// gone now — the page announces no verdict about a session — but the scope
+// question it exposed is the host's to answer, and these pins still hold.
 //
 // The fix, in four pieces — each has a section below:
 //   1. the host answers PER WINDOW: releaseTunnelBackends() returns the window ids
@@ -146,16 +148,17 @@ check(/if \(info && info\.lost === false\) return;/.test(onEndSrc),
   "a window the hop never owned returns immediately: no dialog, nothing re-dialled — the innocent-window bug's own line");
 check(!/clutch_degrade/.test(onEndSrc),
   "the hop's end has no degrade mode to drop: that mode died with the exec bridge, so nothing here reads or clears it");
-check(onEndSrc.indexOf("info.lost === false") < onEndSrc.indexOf('getItem("clutch_ssh_connected")'),
-  "and the verdict is read BEFORE the standing intent: that intent is a global key, which is exactly why it cannot decide this alone");
-check(onEndSrc.indexOf('getItem("clutch_ssh_connected")') < onEndSrc.indexOf('connectionLost("lost the remote connection"'),
-  "the intent is still the second word, unchanged: a disconnect the user asked for is not a loss");
+check(!/clutch_ssh_connected/.test(onEndSrc),
+  "and it does not read the standing intent: a global key is exactly what cannot decide whose session died");
+check(!/connectionLost\s*\(|connLost|conn-lost/.test(onEndSrc),
+  "nothing is announced from here: the window's own dialog is gone, and a hop's end is not a verdict about a session");
+check(!/handleSshConnect|switchBackendResolved|reconnectRemote|redial/i.test(onEndSrc),
+  "and nothing here dials: the redial ladder is the host's, and the session it re-establishes arrives as onBaseChanged");
 // the hop list is re-read FIRST, before either early return: a window whose session
 // was not on that hop still has tabs that name that machine, and their cached
 // views must stop being offered (slots.ts hopUpFor reads the mirror this refreshes)
 check(/refreshHopMirror\(\)/.test(onEndSrc) &&
-  onEndSrc.indexOf("refreshHopMirror()") < onEndSrc.indexOf("info.lost === false") &&
-  onEndSrc.indexOf("refreshHopMirror()") < onEndSrc.indexOf('getItem("clutch_ssh_connected")'),
+  onEndSrc.indexOf("refreshHopMirror()") < onEndSrc.indexOf("info.lost === false"),
   "and the hop list is re-read before the handler decides anything about this window: a hop ended, whichever window owned it");
 
 // ---- 3b. the picker's own Disconnect: caller-managed, but the MIRROR is not ----
@@ -271,9 +274,16 @@ global.localStorage = {
   setItem: (k, v) => store.set(k, String(v)),
   removeItem: (k) => store.delete(k),
 };
+// the funnels a page-side verdict would go through: they exist so that one that
+// crept back in fails a check instead of throwing
 let losts = 0;
 global.connectionLost = () => {
   losts++;
+};
+// the badge watchers on a dead forward (backend-lifecycle.ts unwatchAll)
+let unwatches = 0;
+global.unwatchAll = () => {
+  unwatches++;
 };
 let pickerPaints = 0;
 global.refreshPicker = () => {
@@ -307,48 +317,57 @@ async function main() {
   // this is ui/main.js's own loop, driven
   const affected = new Set((await core.releaseTunnelBackends()).map((s) => s.winId));
   for (const w of [mine, theirs]) w.send("tunnel:ended", { lost: affected.has(w.id) });
-  check(mine.sent.length === 1 && mine.sent[0][1].lost === false,
+  // a window's channel also carries the host's journal fold (the fact author's
+  // pushes), so the verdict is read off the tunnel:ended frame by name
+  const ended = (w) => w.sent.filter(([ch]) => ch === "tunnel:ended");
+  check(ended(mine).length === 1 && ended(mine)[0][1].lost === false,
     "the window that was never on the hop is told so");
-  check(theirs.sent.length === 1 && theirs.sent[0][1].lost === true,
+  check(ended(theirs).length === 1 && ended(theirs)[0][1].lost === true,
     "and the window that was on it is told the truth about itself");
   check(core.backendExecutor(mine.id) === LOCAL_ID && core.backendExecutor(theirs.id) === FAR_ID,
     "the hop's end dropped the claims of nobody: a session outlives the hop that carried it");
 
   // ...and now each window's own handler, with its own verdict
-  await onEnd(mine.sent[0][1]);
+  await onEnd(ended(mine)[0][1]);
   check(losts === 0 && pickerPaints === 0,
-    "the innocent window raises no dialog and repaints no picker: it still has its session, its stream and its work");
+    "the innocent window says nothing and repaints nothing: it still has its session, its stream and its work");
+  check(unwatches === 0,
+    "and its badge watchers survive: they point at a session that is still running");
   check(store.get("clutch_ssh_connected") === "1",
-    "and it does not touch what the hop implied: degrade mode died with the exec bridge, and the standing intent is the user's");
+    "and it does not touch what the hop implied: the standing intent is the user's, not this handler's");
   check(hopRefreshes === 1,
     "but it DOES re-read the shell's hop list before returning: its own tabs may name the machine that just went away");
 
-  await onEnd(theirs.sent[0][1]);
-  check(losts === 1,
-    "the window the hop owned announces the loss to its own dialog, once");
+  await onEnd(ended(theirs)[0][1]);
+  check(losts === 0,
+    "the window the hop owned announces no loss: 'no session for this window' is the host's to state, and it does");
+  check(unwatches === 1,
+    "what it does instead is its own: drop the watchers that pointed at the dead forward");
+  check(pickerPaints === 1,
+    "and re-list the picker, which must stop claiming a connection that no longer exists");
 
-  // the same window, a second time (a detector that fires twice): still one word
-  // from the host, still that window's own — nothing about this is per-process
-  await onEnd(theirs.sent[0][1]);
-  check(losts === 2 && mine.sent.length === 1,
+  // the same window, a second time: the same three moves, still nothing announced
+  await onEnd(ended(theirs)[0][1]);
+  check(losts === 0 && unwatches === 2 && pickerPaints === 2 && ended(mine).length === 1,
     "and the innocent window is never told again: the hop's end is broadcast once, and it is not this window's news");
 
   // no verdict at all (an older host, or a channel that arrives without one): the
-  // old behavior is the honest fallback — a window with the intent assumes a loss
-  // rather than sitting on a dead session
+  // handler does its own three moves, because they are cheap and idempotent...
+  const unwatchesBefore = unwatches;
   await onEnd(undefined);
   await onEnd({});
-  check(losts === 4, "a message with no verdict is read as a loss, never as a silent pass");
+  check(losts === 0 && unwatches === unwatchesBefore + 2,
+    "a message with no verdict still drops the watchers, and still invents no loss");
 
-  // ...and the standing intent keeps its own veto, unchanged: the user's own
-  // disconnect (the picker) is not an outage, verdict or not
+  // ...and the standing intent changes nothing here, because nothing here reads it:
+  // the user's own disconnect (the picker) and an outage are the same shape to a
+  // window that only re-reads what the host says
   store.delete("clutch_ssh_connected");
-  const lostsBefore = losts;
   const paintsBefore = pickerPaints;
   await onEnd({ lost: true });
   await onEnd({ lost: false });
-  check(losts === lostsBefore && pickerPaints === paintsBefore,
-    "no intent = the user left on purpose: neither verdict raises the dialog (that check is older than this one, and it still stands)");
+  check(losts === 0 && pickerPaints === paintsBefore + 1 && unwatches === unwatchesBefore + 3,
+    "no intent = the user left on purpose: the handler's moves are the same either way, and no dialog exists to raise");
 
   // ---- 6. driven: the picker's MOVE ends one session and parks the rest ----
   //

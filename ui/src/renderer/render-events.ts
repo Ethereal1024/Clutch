@@ -11,7 +11,6 @@
 import { agentMode, setMode } from "./env";
 import { els } from "./els";
 import { switchBackendActiveSlot, switchBackendResolved } from "./backend-lifecycle";
-import { connectionLost } from "./conn-lost";
 import { NOTE_PROSE, loopNoteKind } from "./loop-notes";
 import { paneLoading } from "./pane";
 import { openPerm } from "./permissions";
@@ -405,15 +404,12 @@ export async function run() {
     }
     // No code: the call never reached a host at all (a dead IPC channel, an
     // unreachable bridge). no_session: the host answered that this window has
-    // no session. Both are the lost session the dialog owns, not a one-line
-    // transcript error nobody can act on. A project_mismatch is the opposite —
-    // the session answered and refused, and its message says why — so it stays
-    // inline with the attempt's record below.
-    if (!e || !e.code || e.code === "no_session") {
-      connectionLost("could not reach the session to run the task (" + msg + ")");
-    } else {
-      addEvent({ type: "final", status: "error", summary: "run failed: " + msg });
-    }
+    // no session. A project_mismatch is the opposite — the session answered and
+    // refused, and its message says why — but the sentence is the same either
+    // way, and it belongs HERE, on the attempt's own row: "the session is gone"
+    // is the host's fact to state (the journal fold), and one failed call is not
+    // this page's evidence for it.
+    addEvent({ type: "final", status: "error", summary: "run failed: " + msg });
     setStatus("idle");
     if (typeof setTabRunning === "function") setTabRunning(slotId, false);
   } finally {
@@ -442,14 +438,11 @@ export async function stop() {
     if (typeof setTabRunning === "function") setTabRunning(slotId, false);
   } catch (e) {
     const msg = (e && e.message) || e;
-    if (!e || !e.code || e.code === "no_session") {
-      // the request never landed: this is the reported "Failed to fetch", and
-      // the dialog (not an 8-second toast) is what owns "this window has no
-      // session". The task may still be running on a host we cannot reach.
-      connectionLost("could not reach the session to stop the task (" + msg + ")");
-    } else {
-      notice("the backend refused to stop the task (" + msg + ") — it may still be running");
-    }
+    // the request never landed (a dead channel, an unreachable bridge), or the
+    // host answered it has no session: either way the page knows only that the
+    // stop was not delivered, and says exactly that. The task may still be
+    // running on a host we cannot reach.
+    notice("could not stop the task (" + msg + ") — it may still be running");
     setStatus("idle"); // the button belongs to the user again: retry Stop, or Run
     // the link itself may be recoverable: re-resolve the session behind the
     // visible tab (the host re-binds it after a hop), or the window's own when
@@ -547,11 +540,9 @@ export async function resumeTurn() {
       if (typeof setTabRunning === "function") setTabRunning(slotId, false);
       return;
     }
-    if (!e || !e.code || e.code === "no_session") {
-      connectionLost("could not reach the session to resume the turn (" + msg + ")");
-    } else {
-      notice("could not resume the turn (" + msg + ")");
-    }
+    // the same sentence as every other undelivered call: what the page knows is
+    // that the resume did not reach a host, and that is all it says
+    notice("could not resume the turn (" + msg + ")");
     setStatus("idle");
     if (typeof setTabRunning === "function") setTabRunning(slotId, false);
   }

@@ -21,11 +21,43 @@ import { activeSlotId, machineLabel, slotMachine } from "./slots";
 import { llmProfiles } from "./settings";
 import { hostSettings, hostSettingsFailure, onHostSettings } from "./settings-source";
 import { state } from "./state";
+import { armJournal, askFold, factsLine, foldOf, onFold, watchViewer } from "./journal-view";
 
 const sbStatus  = $("#sb-status")  as HTMLElement;
 const sbBackend = $("#sb-backend") as HTMLElement;
 const sbModel   = $("#sb-model")   as HTMLElement;
+const sbFacts   = $("#sb-facts")   as HTMLElement;
 const sbProject = $("#sb-project") as HTMLElement;
+
+// ---- the window's facts ----
+// journal-view.ts holds them (the host's fold, pushed per accepted fact) and this
+// is their one painter. There is nothing to decide here: the line is the authors'
+// own words, "not heard" included, so a channel nobody spoke about cannot be
+// painted as a death or a loss. `watchViewer` is the page reporting its OWN fact
+// (visible / hidden / frozen / unloaded) — the one thing only this side knows.
+function paintFacts() {
+  const slot = activeSlotId();
+  const fold = foldOf(slot);
+  if (!fold) {
+    sbFacts.textContent = "—";
+    sbFacts.title = "no facts yet: the host has not spoken about this tab";
+    // and ASK: a push only exists once a fact happens, so a page that just
+    // attached (or a tab that was just opened) has to ask for the document as it
+    // stands. The answer paints here like any other fold.
+    askFold(slot);
+    return;
+  }
+  sbFacts.textContent = factsLine(fold);
+  sbFacts.title = "window facts (" + (fold.of || slot) + ")\nseq " + (fold.seq || 0);
+}
+
+document.addEventListener("clutch:tab-state", paintFacts);
+
+armJournal();
+watchViewer(() => activeSlotId());
+onFold((slotId) => {
+  if (slotId === activeSlotId()) paintFacts();
+});
 
 // ---- status ----
 function paintStatus(s: string) {
@@ -136,3 +168,6 @@ document.addEventListener("clutch:project-info", (ev: Event) => {
 paintStatus("idle");
 paintModel();
 paintProject("", "");
+// …and the facts row: the host is asked for the document as it stands, because a
+// push only exists once a fact happens (the answer paints through onFold)
+paintFacts();

@@ -34,6 +34,24 @@ contextBridge.exposeInMainWorld("clutchApi", {
   // proven-dead witness from the machine named in the record.
   settleClaim: (slotId, project, owner) =>
     ipcRenderer.invoke("claim:settle", slotId, project, owner),
+  // The page's own fact (journal.ts `viewer`): `watching` while the page can be
+  // seen and is not frozen, `away` when it is not — with the cause it can name
+  // (shown / hidden / frozen / resumed / unloaded / restored). Only the page
+  // knows this; the host does not infer it from a stream that went quiet.
+  reportViewer: (slotId, value, cause) => ipcRenderer.send("page:fact", slotId, value, cause),
+  // The document as it stands NOW — the question a page that has just attached
+  // has to ask, because a push only exists once a fact happens. Answering with
+  // the host's own fold (rather than a page-side reconstruction) keeps the page
+  // a projection even across a reload.
+  foldOf: (slotId) => ipcRenderer.invoke("journal:now", slotId),
+  // The host's fold for one slot — { slotId, fold, seq } — pushed once per
+  // accepted fact. The page PAINTS this document; it never keeps one of its own
+  // (a page-side copy is a second narrator with a different clock).
+  onJournalFold: (cb) => {
+    const wrap = (_e, push) => cb(push);
+    ipcRenderer.on("journal:fold", wrap);
+    return () => ipcRenderer.removeListener("journal:fold", wrap);
+  },
 });
 
 contextBridge.exposeInMainWorld("clutchSettings", {

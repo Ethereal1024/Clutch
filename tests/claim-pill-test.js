@@ -137,12 +137,12 @@ check(dispatched.at(-1).type === "clutch:project-read-only" && dispatched.at(-1)
 // ---- 5) the page hands them to the view, and the pill reloads the project ----
 check(/addEventListener\("clutch:project-read-only"[\s\S]{0,160}setReadOnly\(!!d\.readOnly\)/.test(project),
   "project.ts wires the viewer announcement to the flag");
-check(/addEventListener\("clutch:project-claim"[\s\S]{0,160}setClaimed\(!!d\.claimed\)/.test(project),
-  "and the claim announcement to its own");
+check(/addEventListener\("clutch:project-claim"[\s\S]{0,420}const mine = ownClaim\(owner\)[\s\S]{0,120}setClaimed\(!!d\.claimed && !mine\)/.test(project),
+  "and the claim announcement to its own — except for a claim the host already answered \"ours\" (this app's own session)");
 check(/claimPill\.addEventListener\("click", \(\) => \{ void reloadActiveProject\(\); \}\)/.test(project),
   "the pill's click is the reload the pill promises");
 check(
-  /addEventListener\("clutch:project-claim"[\s\S]{0,300}setClaimed\(!!d\.claimed\)[\s\S]{0,300}void settleAnnouncedClaim\(pendingClaim\)/.test(project),
+  /addEventListener\("clutch:project-claim"[\s\S]{0,400}setClaimed\(!!d\.claimed && !mine\)[\s\S]{0,300}void settleAnnouncedClaim\(pendingClaim\)/.test(project),
   "a claim that names a window is settled unasked, from the frame (this is what frees a dead window's claim)"
 );
 
@@ -156,6 +156,26 @@ check(/if \(answer && \(answer\.verdict === "reclaimed" \|\| answer\.verdict ===
   "a reclaimed (or already free) claim re-reads the pane: the transcript is not left at the dead window's last line");
 check(/catch \(e\) \{[\s\S]{0,300}settledClaims\.delete\(key\);/.test(settle),
   "a settle that never reached the host is forgotten, not remembered as answered: a transient failure must not park the pill for the life of the page");
+
+// ---- the host's answer on OWNERSHIP outranks the frame's reading ----
+//
+// `running_elsewhere` is a bystander's reading of an OS write lock; the host
+// answers from the session's own name on the record ("ours", host-core
+// settleClaim). One answer, one projection — and the answer has to SURVIVE the
+// next status frame, because a reconnect re-states the whole pane and would put
+// the pill back on work this very app is driving.
+const own = fnBodyOf("ownClaim");
+check(/claimIdentity\(projectOf\(tab\), owner\)/.test(own) && /settledClaims\.get\(key\) === "ours"/.test(own),
+  "the page asks whether THIS claim was already answered \"ours\", by the same identity the question used");
+check(/settledClaims\.set\(key, verdict \|\| "doubt"\)/.test(settle),
+  "the verdict is kept with the claim, not just the fact that it was asked");
+check(/if \(verdict === "ours"\)[\s\S]{0,220}setClaimed\(false\)[\s\S]{0,40}return;/.test(settle),
+  "an \"ours\" answer takes the pill down and ends there: nothing ended, so nothing is re-read");
+check(
+  settle.indexOf('verdict === "ours"') >= 0 &&
+    settle.indexOf('verdict === "ours"') < settle.indexOf('answer.verdict === "reclaimed"'),
+  "…and before the reclaim branch: a lock of my own session is never the orphan branch's business"
+);
 
 const reload = fnBodyOf("reloadActiveProject");
 check(/saveMemento\(here\.id, \{ older: olderRemaining, workdir: els\.workspace\.textContent \|\| "" \}\);/.test(reload) &&

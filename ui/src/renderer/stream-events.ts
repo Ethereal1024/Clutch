@@ -78,18 +78,17 @@ export function clearStreamPreviews() {
 
 // Take the page down to the part of itself that is a PICTURE: the rows a live
 // attempt draws beside its text are not. A half-streamed call has no record that
-// will ever complete it (deltas are never stored), the reconnect chip belongs to
-// a connection that is over, and a compaction still running has no `compaction`
-// record yet — so a replay of the log would not show any of them either.
+// will ever complete it (deltas are never stored), and a compaction still running
+// has no `compaction` record yet — so a replay of the log would not show any of
+// them either.
 //
-// The restore already does this: dropOrphanLive → dropScaffold/clearRetryNote is
-// the first thing paintCachedView runs on the way back. What this export adds is
-// the same teardown on the way OUT, so that a switch which happens to land while
-// one of them is up costs a cache write instead of a replay — slots.ts hands this
-// to saveDomCache as its `settle` (project.ts activateTab).
+// The restore already does this: dropOrphanLive → dropScaffold is the first thing
+// paintCachedView runs on the way back. What this export adds is the same
+// teardown on the way OUT, so that a switch which happens to land while one of
+// them is up costs a cache write instead of a replay — slots.ts hands this to
+// saveDomCache as its `settle` (project.ts activateTab).
 export function pruneTransient() {
   clearStreamPreviews(); // the half-streamed call rows, and their in-memory handles
-  clearRetryNote(); // "connection lost — retrying"
   if (state.compactionEl) {
     state.compactionEl.remove();
     state.compactionEl = null;
@@ -168,7 +167,6 @@ export function dropOrphanLive() {
     discardLivePartial(); // an empty block: nothing on the page worth keeping
   }
   state.toolGroupEl = null;
-  clearRetryNote(); // a reconnect may have skipped the event that would clear it
 }
 
 // ---- the blocks the log still owes text to ----
@@ -235,29 +233,13 @@ function rememberRecord(el, text) {
   state.lastRecordText = text;
 }
 
-// transient "connection lost — retrying…" chip. Shown when an LLM stream
-// attempt fails (network drop / read timeout) and the client reconnects with
-// backoff; removed as soon as new tokens arrive, the compaction clears, or the
-// run ends — so the UI never looks frozen.
-export function setRetryNote(ev) {
-  if (state.retryNoteEl) state.retryNoteEl.remove();
-  state.retryNoteEl = document.createElement("div");
-  state.retryNoteEl.className = "event llm-note live";
-  const p = document.createElement("p");
-  p.className = "body";
-  const fallback = `connection lost — retrying (${ev.attempt}/${ev.max_retries || "…"})`;
-  p.textContent = "⚠ " + (ev.message || fallback);
-  state.retryNoteEl.appendChild(p);
-  (pageSink || eventsEl).appendChild(state.retryNoteEl);
-  autoScroll();
-}
-
-export function clearRetryNote() {
-  if (state.retryNoteEl) {
-    state.retryNoteEl.remove();
-    state.retryNoteEl = null;
-  }
-}
+// The "retry chip" lived here: a red "connection lost — retrying" row the page
+// painted over the transcript whenever an attempt died. It was the page turning a
+// dead ATTEMPT into a verdict about the connection, and it is what the field
+// report showed twice ("fetch failed" under a run that was still going). What a
+// retry still asks for is `discard` below — the dead attempt's partial output must
+// go — but whether the session is reachable is the `hop`/`loop` channels' word,
+// and the page only paints it.
 
 // ---- the run-settled ledger, and the one announcement that reads it ----
 //
@@ -483,10 +465,11 @@ export function addEvent(ev) {
 }
 
 // the live event layer: every event type whose handling depends on streaming
-// state — coalesced text/thinking buffers, the live compaction block, retry
-// chips, tool-call grouping, plus the durable renders that coordinate that
-// state (compaction, assistant_message, final). Returns true when the event is
-// fully handled; false means "plain durable render" and addEvent falls through
+// state — coalesced text/thinking buffers, the live compaction block, the
+// retry notice's discard, tool-call grouping, plus the durable renders that
+// coordinate that state (compaction, assistant_message, final). Returns true
+// when the event is fully handled; false means "plain durable render" and
+// addEvent falls through
 // to renderEvent() (user_message, tool_result, state_update, permission_request,
 // step_start — which only resets the stream blocks above — and unknown types).
 export function applyStreamEvent(ev) {
@@ -500,7 +483,6 @@ export function applyStreamEvent(ev) {
     // live progress of an in-flight compaction (transient, not stored)
     if (ev.done) {
       if (state.compactionEl) { state.compactionEl.remove(); state.compactionEl = null; }
-      clearRetryNote();
       return true;
     }
     if (!state.compactionEl) {
@@ -522,13 +504,14 @@ export function applyStreamEvent(ev) {
     return true;
   }
   if (ev.type === "llm_retry") {
-    // transient: an LLM stream attempt failed; the client is reconnecting with
-    // backoff (never stored; the next delta removes the chip). discard=true
-    // means the dead attempt had already streamed part of this turn: everything
-    // it drew goes before the retried answer starts drawing (discardLivePartial,
-    // which is the only thing in this file that takes a block off the page).
+    // transient: an LLM stream attempt failed and the client is retrying it
+    // (never stored). This notice draws NOTHING — the chip it used to draw said
+    // "connection lost", which is the connection's word and not this attempt's.
+    // What it still carries is `discard`: the dead attempt had already streamed
+    // part of this turn, and everything it drew goes before the retried answer
+    // starts drawing (discardLivePartial is the only thing in this file that
+    // takes a block off the page).
     if (ev.discard) discardLivePartial();
-    setRetryNote(ev);
     return true;
   }
   if (ev.type === "compaction") {
@@ -640,7 +623,6 @@ export function applyStreamEvent(ev) {
     // page claims nothing about the pane's calls.
     if (!pageSink) markAbortedCalls();
     clearStreamPreviews(); // an aborted turn may have left half-streamed calls
-    clearRetryNote(); // a lost stream that never recovered leaves no chip behind
     // The divider below says "completed" and nothing else (render-events.ts
     // appendCompletion), so the answer it closes has to be on the page already.
     // It is — unless the pane never had it, and the log's replay starts at this
@@ -742,7 +724,6 @@ export function applyStreamEvent(ev) {
     return true;
   }
   if (ev.type === "tool_call_delta" && ev.tool_call_id) {
-    clearRetryNote(); // args are flowing again: the reconnect landed
     handleToolCallDelta(ev);
     return true;
   }
@@ -770,7 +751,6 @@ export function applyStreamEvent(ev) {
 
   // accumulate text and render once per frame (a full re-parse per token is O(n²))
   if (ev.type === "text_delta" && ev.content) {
-    clearRetryNote(); // text is flowing again: the reconnect landed
     // A closed block takes no more deltas: either they are text the block already
     // says (its record wrote it whole) or they are the text after a gap no delta
     // can fill (a cut closed the block). Appending either would repeat or misplace
@@ -788,7 +768,6 @@ export function applyStreamEvent(ev) {
 
   // streaming reasoning: compact row while streaming, expandable on click
   if (ev.type === "reasoning_delta" && ev.content) {
-    clearRetryNote(); // thinking is flowing again: the reconnect landed
     state.thinkingContent += ev.content;
     if (!state.thinkingEl) {
       const block = buildThinkingBlock("", "");
@@ -805,15 +784,14 @@ export function applyStreamEvent(ev) {
   }
 
   if (ev.type === "step_start") {
-    // a new LLM turn begins: reset the streaming blocks (and any stale chip);
-    // nothing to draw itself — step_start falls through to renderEvent (no case,
-    // so no node) after the reset
+    // a new LLM turn begins: reset the streaming blocks; nothing to draw itself —
+    // step_start falls through to renderEvent (no case, so no node) after the
+    // reset
     state.lastTextEl = null;
     state.lastTextContent = "";
     state.textSealed = false; // a new step's deltas are its own text, not the last one's
     state.thinkingEl = null;
     state.thinkingContent = "";
-    clearRetryNote();
   }
 
   return false;

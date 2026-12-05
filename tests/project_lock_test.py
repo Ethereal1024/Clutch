@@ -101,6 +101,19 @@ def test_owner_record_is_written_annotated_and_erased(tmp: str) -> None:
         and summary.get("claim_start") == me["starttime"],
         f"and it carries the claim's full identity ({summary})",
     )
+    # the session's own name rides along too: a pid names a PROCESS, and a client
+    # holding a pid can only ask its kernel whether it exists — never whose it is.
+    # The id is what makes "is this claim mine?" a lookup (ui/src/host/claim-owner.js).
+    pl.ProjectLock.annotate(h, session="s-abc123")
+    check(
+        pl.owner_summary(pl.ProjectLock.owner(key)).get("session") == "s-abc123",
+        "and the session that holds it, by the name the session itself was given",
+    )
+    # a record from an older build names no session: that is doubt, never a guess
+    check(
+        "session" not in pl.owner_summary({"pid": 1, "host": "h"}),
+        "a record that names no session says nothing about one",
+    )
     pl.ProjectLock.release(h)
     check(pl.ProjectLock.owner(key) is None, "the record leaves with the lock")
     check(not pl.ProjectLock.inspect(key)["held"], "and the kernel agrees it is free")

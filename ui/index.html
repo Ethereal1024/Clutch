@@ -275,39 +275,11 @@
     </div>
   </div>
 
-  <!-- The two doors out of a lost session, and both are deliberate: a session
-       that answers again (the dialog's own job), and this Cancel — an explicit,
-       labelled act, unlike the ×, the Escape key and the backdrop press the
-       dialog still refuses. There is no silent way out. Modeled on #perm-modal
-       (which is non-dismissable for the same reason: it is the only way to answer
-       a question the agent is blocked on). -->
-  <!-- tabindex: the dialog holds the keys even while the Reconnect button is off
-       screen (an attempt in flight has the progress bar and no second door) -->
-  <div id="conn-lost-modal" class="modal hidden" tabindex="-1">
-    <div class="modal-box">
-      <h3>Connection lost</h3>
-      <p id="conn-lost-reason" class="muted"></p>
-      <p id="conn-lost-target" class="muted"></p>
-      <p id="conn-lost-status" class="muted"></p>
-      <!-- the connect flow's own verdict (the stage it reached, or why it
-           failed): its line, kept apart from the dialog's progress above -->
-      <p id="conn-lost-why" class="muted"></p>
-      <!-- the same bar the picker's attempts animate (and the same markup):
-           js/conn-flow.js paints its fill from the tunnel's stages -->
-      <div id="conn-lost-progress" class="conn-progress hidden">
-        <div class="conn-progress-track"><div id="conn-lost-progress-fill" class="conn-progress-fill"></div></div>
-      </div>
-      <!-- the user's own doors. Cancel is on screen for the whole outage, attempt
-           in flight or not: the redial has no end of its own, so the labelled way
-           out cannot be something the user has to wait for a gap to press. Only
-           Reconnect is held back while an attempt runs (a second reconnect is not
-           a thing) — both drawn from that one fact by connLostChrome, js/conn-lost.js -->
-      <div id="conn-lost-actions" class="modal-actions hidden">
-        <button id="conn-lost-cancel" title="quit this outage: the window restarts on the welcome page, as quitting and reopening would. A task left on the host stays there — this window can no longer see or stop it; the host ends it within minutes.">Cancel</button>
-        <button id="conn-lost-retry" class="primary">Reconnect now</button>
-      </div>
-    </div>
-  </div>
+  <!-- There is no "connection lost" dialog any more, and that is the point: the
+       window does not decide that a session is gone. `hop` and `binding` are the
+       host's facts (journal fold), the redial ladder is the host's (ssh-tunnel.ts),
+       and what this page does with news of a hop's end is re-read the list and the
+       picker — never raise a box over an outage a reconnect is already fixing. -->
 
   <div id="fs-modal" class="modal hidden">
     <div class="modal-box">
@@ -605,6 +577,10 @@
     <span id="sb-backend" class="sb-item muted" title="backend session URL">—</span>
     <span class="sb-sep">|</span>
     <span id="sb-model" class="sb-item muted" title="active LLM model">—</span>
+    <span class="sb-sep">|</span>
+    <!-- what the host's AUTHORS have said about this window (journal-view.ts):
+         one word per fact, "not heard" for the ones nobody has spoken about -->
+    <span id="sb-facts" class="sb-item muted sb-facts" title="window facts">—</span>
     <span class="spacer"></span>
     <span id="sb-workdir" class="sb-item muted sb-workdir" title="active working directory"></span>
     <span class="sb-sep">|</span>

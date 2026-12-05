@@ -92,6 +92,8 @@ global.activeSlotId = () => "slot-1";
 global.agentMode = "work";
 global.driving = new Set();
 let lost = [];
+// the funnel a page-side "the session is lost" verdict would go through: it
+// exists so that one that crept back in fails a check instead of throwing
 global.connectionLost = (m) => lost.push(m);
 let appended = [];
 global.addEvent = (ev) => appended.push(ev);
@@ -243,16 +245,21 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   check(appended[0].summary.indexOf("run failed") === 0, "the prefix stays the one the transcript greps for");
   check(tabRunning[tabRunning.length - 1] === "slot-1:false", "and the tab stops showing a run");
 
-  // a channel that never reached a host at all is the lost-session dialog
+  // a channel that never reached a host at all is still THIS attempt's failure:
+  // one failed call is not the page's evidence that a session is gone, so it lands
+  // on the row and nothing else is announced
   els.task.value = "no host to reach";
-  appended = []; lost = [];
+  appended = []; lost = []; notices = [];
   setStatus("idle");
   const dead = run();
   await tick();
   releaseHost.rej(new Error("ipc closed"));
   await dead;
-  check(lost.length === 1 && appended.length === 0,
-    "a call with no answer from a host is the lost session, not a one-line transcript error");
+  check(appended.length === 1 && appended[0].status === "error" &&
+    /run failed: ipc closed/.test(appended[0].summary),
+    "a call that never reached a host fails the attempt, in the transcript, naming what the call got");
+  check(lost.length === 0 && notices.length === 0,
+    "and it concludes nothing about the session: that fact is the host's, and it is not inferred from one failed call");
   check(els.task.value === "no host to reach" && badge.textContent === "idle",
     "and it keeps the message, like every other way a send can fail");
 

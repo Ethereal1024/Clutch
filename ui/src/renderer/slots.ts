@@ -623,7 +623,6 @@ type DomCache = {
     thinkingContent: string;
     toolGroupEl: any;
     compactionEl: any;
-    retryNoteEl: any;
   };
 };
 
@@ -812,7 +811,6 @@ export function saveDomCache(slotId: string, settle?: () => void) {
       thinkingContent: state.thinkingContent,
       toolGroupEl: state.toolGroupEl,
       compactionEl: state.compactionEl,
-      retryNoteEl: state.retryNoteEl,
     },
   });
 }
@@ -877,7 +875,6 @@ export function restoreDomCache(slotId: string): boolean {
   state.thinkingContent = s.thinkingContent || "";
   state.toolGroupEl = s.toolGroupEl || null;
   state.compactionEl = s.compactionEl || null;
-  state.retryNoteEl = s.retryNoteEl || null;
   // Cancel any pending coalesced-render frame from the previous tab: its
   // closure captures elements that belong to that tab's DOM, not this one.
   if (state.textRenderRaf) { cancelAnimationFrame(state.textRenderRaf); state.textRenderRaf = 0; }

@@ -247,10 +247,6 @@ async function main() {
     done.push("dropStaleBackend");
     global.state.apiBase = null;
   };
-  // the door also spends the exit's note (js/conn-lost.js connLostExitClear) before
-  // it validates: that note belongs to its own runner, and this one only needs the
-  // call to exist and to stay out of the sequence it is counting
-  global.connLostExitClear = () => {};
   // the picker's own teardown (conn-flow.ts dropTunnel): the shell's Disconnect is
   // caller-managed and announces nothing, so the flow re-reads the hop mirror right
   // after it. Its body comes with the two doors that call it, and the reader it waits
@@ -741,51 +737,28 @@ async function main() {
   check(fnBody("handleSshConnect").includes("setConnBusy(false);\n    syncConnConnect();"),
     "with the attempt's end, either door, settling the bar's door again");
 
-  // ---- 8d) the disconnect dialog's door: a reconnect reports to the dialog ----
-  // The dialog (ui/src/renderer/conn-lost.ts) is the whole UI while it is up, and an attempt it
-  // starts reports to its own line (#conn-lost-why) and owns its own chrome: the bar
-  // and the Reconnect under it, both rendered from the attempt itself. The picker
-  // underneath is neither its actor nor its chrome — Retry/Cancel there would be a
-  // second door onto a second attempt behind a dialog that is still up, and the bar's
-  // Retry re-uses the last attempt made FROM THE BAR (lastConn), which a reconnect is
-  // not.
-  const lostStatus = { textContent: "" };
-  const foldedBefore = fsBody.classList.contains("collapsed");
-  const doorBefore = doorOn();
-  connActions.classList.add("hidden");
-  connProgress.classList.add("hidden");
-  setConnBusy(true);
-  setFsConnecting("box.example", lostStatus, "lost");
-  check(fsBody.classList.contains("collapsed") === foldedBefore && !doorOn(),
-    "a reconnect folds nothing and stands the picker's own door down while it runs, like any attempt in flight");
-  check(lostStatus.textContent === "",
-    "and adds no second 'connecting to <host>' line: the dialog's own line says it, with the host on the line above");
-  check(connProgress.classList.contains("hidden") && connNewProgress.classList.contains("hidden") &&
-    connActions.classList.contains("hidden"),
-    "the picker's chrome is left exactly as it was: no bar, no Retry/Cancel behind a dialog that is still up");
-  setFsConnectError("connection failed: nope", lostStatus, "lost");
-  setConnBusy(false);
-  syncConnConnect();
-  check(lostStatus.textContent === "connection failed: nope" &&
-    connActions.classList.contains("hidden") && fsBody.classList.contains("collapsed") === foldedBefore &&
-    doorOn() === doorBefore,
-    "its failure lands in the dialog's own line, with the picker untouched and its door back where it was");
-
-  const lostConnBody = fnBody("setFsConnecting");
-  check(lostConnBody.includes('if (door === "lost") {') &&
-    lostConnBody.indexOf("connBarWaiting(") > lostConnBody.indexOf('if (door === "lost") {'),
-    "the source says it too: the dialog's door returns before it reaches any of the picker's chrome");
-  const lostErrBody = fnBody("setFsConnectError");
-  check(lostErrBody.includes('if (door === "lost") {') &&
-    lostErrBody.indexOf("return;") < lostErrBody.indexOf("showBarVerdict(true)"),
-    "and a verdict the dialog owns returns before it can offer the picker's Retry/Cancel");
-  check(APP.includes('handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl, "lost")'),
-    "the dialog is a door of its own, and says so at the line where it dials");
-  check(fnBody("updateConnProgress").includes('$("#conn-lost-progress")'),
-    "the stage the tunnel reports is painted into the dialog's bar like any other");
-  check(APP.includes('connBarWaiting(door === "popup" ? $("#conn-new-progress")') &&
-    APP.includes("connBarWaiting(connLostProgressEl)"),
-    "and every door arms its bar through the one helper: a bar that never moves is nobody's to create");
+  // ---- 8d) the doors are the picker's own: no dialog stands in front of it ----
+  // An attempt used to be startable from behind a "connection lost" dialog, which
+  // owned a status line (#conn-lost-why), a bar and a Retry, and therefore needed a
+  // fourth door name ("lost") that returned before the picker's chrome. That dialog
+  // is gone: the page announces no verdict about a session, so the attempt a reader
+  // starts is one of three — the folded bar's, the popup's, or a tab's load.
+  check(!/connLost|conn-lost|conn_lost/i.test(APP),
+    "no door, line or bar of the disconnect dialog is left in the renderer");
+  const connBody = fnBody("setFsConnecting");
+  check(!/door === "lost"/.test(connBody) && !/connLostProgressEl/.test(connBody),
+    "setFsConnecting acts for the doors that exist, and arms nothing the dialog owned");
+  check(connBody.indexOf("connBarWaiting(") > connBody.indexOf('door === "load"'),
+    "the load's own door still reports to the pane and returns before the picker's chrome");
+  const errBody = fnBody("setFsConnectError");
+  check(!/door === "lost"/.test(errBody) && /door === "popup"/.test(errBody) && /door === "load"/.test(errBody),
+    "and a failure is answered by the door that started the attempt: the popup's, the load's, or the bar's");
+  check(/for \(const bar of \[\$\("#conn-progress"\), \$\("#conn-new-progress"\)\]\)/.test(fnBody("updateConnProgress")),
+    "the progress painter knows exactly two bars: the picker's and the popup's");
+  check(APP.includes('connectionLost\s*\(') === false,
+    "and nothing in the renderer opens a dialog about a lost connection");
+  check(APP.includes('connBarWaiting(door === "popup" ? $("#conn-new-progress") : $("#conn-progress"));'),
+    "every door arms its bar through the one helper: a bar that never moves is nobody's to create");
 
   // The button is drawn in ONE place — the invariant that keeps the four reported bugs
   // from returning as a fifth: every write to its on/off class or to its disabled flag

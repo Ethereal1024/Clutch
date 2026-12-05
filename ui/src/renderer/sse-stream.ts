@@ -9,7 +9,6 @@
 // whose imports are the old page order) into ui/renderer.js, because Electron
 // loads the page over file://, where Chromium refuses module scripts.
 
-import { connectionLost, resolveConnectionLost } from "./conn-lost";
 import { pushTrustArmed } from "./permissions";
 import { state } from "./state";
 import { addEvent, dropOrphanLive, settleCatchUp } from "./stream-events";
@@ -22,18 +21,19 @@ export let es = null;
 // waiting state of the run), so however it dies, the window must not keep
 // rendering a cached "running" as if it were live: that is the window stuck on
 // thinking with a Stop button that does nothing. The run is fine on the host,
-// the pipe to it is not. Three causes, three local answers:
+// the pipe to it is not. Two causes, ONE local answer:
 //   * a half-open TCP connection: writes vanish and EventSource NEVER fires
 //     onerror. The keepalive of the server is a real named event (see
-//     agent/server.py SSE_PING_FRAME), so silence past three of them is proof
-//     of death, not a slow run;
+//     agent/server.py SSE_PING_FRAME), so silence past three of them is what
+//     the watchdog below acts on;
 //   * a base that is gone (tunnel torn down, session reaped): EventSource
-//     retries forever in silence, so the failures are timed instead — a count
-//     would be a budget in seconds, and seconds are what a redial is spending;
-//   * a Stop click that could not be delivered (see stop()).
-// Every recovery is announced: a silent one is indistinguishable from a freeze.
-// The one exception is a recovery the USER caused by leaving: coming back from a
-// background announces nothing, because there the window knows it was away.
+//     retries forever in silence, which looks exactly like a slow run.
+// The answer is the same in both cases and it is not a verdict: close the socket
+// and ask the log for everything after the watermark (a re-read is idempotent).
+// Whether the SESSION is still there is the host's fact to state (the journal
+// fold's `hop` and `binding` channels), and this window hears it from there —
+// deciding it here, from a quiet socket, is what raised a dialog over an outage
+// the redial was already fixing.
 //
 // What this window knows when it (re)connects is exactly ONE thing: the highest
 // .clc byte offset it has painted (state.streamHighOffset, beside the rest of the
@@ -53,21 +53,7 @@ export let es = null;
 // looking at moves at a different moment than the pane does.
 export const SSE_KEEPALIVE_MS = 15000; // must match agent/server.py SSE_KEEPALIVE_SEC
 export const SSE_STALE_MS = SSE_KEEPALIVE_MS * 3; // one missed keepalive is not death
-// How long a base may keep failing to answer before the window stops believing
-// it has a session. A COUNT of failures was a budget in seconds — EventSource
-// retries ~3s apart, so four of them was ~12s — and the seconds it spent were
-// exactly the seconds a phone's tunnel takes to redial after a blip: the window
-// declared the base dead while the reconnect that would have restored it was
-// still running, and the dialog it raised outlived the outage. Time is the
-// honest question, and a burst of quick refusals is not an answer to it.
-export const SSE_ERROR_WINDOW_MS = 30000; // failing for this long, uninterruptedly = dead base
 export let sseLastFrameAt = 0; // last byte the stream actually delivered
-export let sseErrorsSince = 0; // when the current run of failed connects began (0 = none)
-// How many stale windows in a row the stream has spent in silence. One is not a
-// fact about the server — see the watchdog below — and the count is what tells the
-// two apart: it is reset by any frame, and by a resume (a gap no JS observed says
-// nothing either way).
-export let sseSilentWindows = 0;
 export let sseWatchdog = null;
 // the PAGE is gone (phone backgrounded): see sseSuspend/sseResume
 export let sseSuspended = false;
@@ -96,33 +82,6 @@ export const SSE_RUN_LOST = "the session running this task went away while it wa
 // any frame (event or keepalive) proves the pipe still carries bytes
 export function sseFrame() {
   sseLastFrameAt = Date.now();
-  sseSilentWindows = 0; // the stream is not silent: the count starts over
-}
-
-// The stream can no longer be trusted: this window has no backend, and it says
-// so through the one dialog that owns the way back.
-//
-// This used to slip the badge to idle and raise a notice that dismissed itself
-// after 8 seconds — the reported "the task went idle by itself, silently, while
-// the picker still said Connected". A toast is not an announcement. The badge is
-// left alone here on purpose: once a session answers, the host's own status frame
-// says whether the run is still in flight (it is the same frame a reconnecting
-// window gets — agent/api/events.py _sse), which is the only honest answer
-// available.
-//
-// What may call this is the watchdog's SECOND consecutive silent window (see
-// sseWatchdogTick): one quiet window is healed and forgiven, because a keepalive
-// can be held up by a backlog or by a forward re-armed under this window's feet,
-// and the dialog raised over that outlived the outage it was reporting.
-//
-// Nothing here decides whether the user has already been told. connectionLost()
-// IS that decision — one idempotent funnel, one dialog per outage, the first cause
-// keeping the naming (tests/conn-lost-modal-test.js) — and a private "already
-// announced" flag beside it was a second copy of a fact this file does not own:
-// one that a heal could leave set while the dialog was already down, i.e. a later
-// outage painted over in silence.
-export function sseDegrade(reason) {
-  connectionLost("lost the live stream (" + reason + ")");
 }
 
 export function sseWatchdogTick() {
@@ -148,30 +107,20 @@ export function sseWatchdogTick() {
     return;
   }
   if (Date.now() - sseLastFrameAt < SSE_STALE_MS) return;
-  // re-arm first: one heal — and at most one report — per stale window, not per
-  // tick
+  // re-arm first: one heal per stale window, not per tick
   sseLastFrameAt = Date.now();
-  sseSilentWindows++;
-  if (sseSilentWindows === 1) {
-    // ONE silent window is not a verdict about the server. A keepalive can be held
-    // up by a backlog, by a radio that is redialling, by a forward that was
-    // re-armed under this window's feet — and the heal below is the move this app
-    // already makes when it comes back from the background: close the socket, ask
-    // the log for everything after the watermark. It costs nothing when the pipe
-    // was fine, and it is the answer when it was not. Raising the dialog here
-    // ("lost the live stream") was the phone's dialog over an outage the reconnect
-    // was already fixing, and it outlived the outage.
-    reconnectSSE();
-    return;
-  }
-  // A second window spent in silence, WITH a fresh socket and a re-read in
-  // between, is a fact about the server: it is not sending its keepalives. That is
-  // what the dialog is for, and it says how long the stream has been quiet — which
-  // is now more than one window.
-  sseDegrade(
-    "no keepalive for " + Math.round((SSE_STALE_MS * sseSilentWindows) / 1000) + "s"
-  );
-  reconnectSSE(); // a wedged base may have been re-claimed under us
+  // Silence is a fact about the PIPE, not about the session. A keepalive can be
+  // held up by a backlog, by a radio that is redialling, by a forward that was
+  // re-armed under this window's feet — so the answer is the move this app
+  // already makes when it comes back from the background: close the socket and
+  // ask the log for everything after the watermark. It costs nothing when the
+  // pipe was fine (the re-read is idempotent) and it is the answer when it was
+  // not. What this can NOT do is conclude anything about the session: a dialog
+  // raised from here ("lost the live stream") reported an outage the reconnect
+  // was already fixing, and outlived it. "The session is gone" is the host's to
+  // state (journal: `hop` down with its cause, `binding` unbound), and it says it
+  // in the fold this page draws.
+  reconnectSSE();
 }
 
 // ---- the page is not the stream: a suspended window is silence by design ----
@@ -200,7 +149,6 @@ export function sseResume() {
   if (!sseSuspended) return;
   sseSuspended = false;
   sseLastFrameAt = Date.now(); // the gap is forgiven, never judged
-  sseSilentWindows = 0; // …and it counts toward nothing: no JS was there to watch
   if (!state.apiBase || !es) return; // no stream yet: connectSSE will use the offset
   reconnectSSE();
 }
@@ -330,21 +278,10 @@ function openStream() {
   es.addEventListener("ping", sseFrame);
   // on (re)connect the server replays stored history: reset the streaming state
   es.onopen = () => {
-    sseErrorsSince = 0;
     // A socket was ACCEPTED — and that is not a frame: no byte has arrived on it
-    // yet, so nothing about the stream is proved. In particular the silence count
-    // SURVIVES this (calling sseFrame() here reset it on every heal, which made
-    // the watchdog's second window unreachable and the report dead code): a base
-    // that answers the handshake and then sends no keepalives is exactly the case
-    // that second window is for. What acceptance does say is that this socket is
-    // not stale before its first byte.
+    // yet, so nothing about the stream is proved. What acceptance does say is that
+    // this socket is not stale before its first byte.
     sseLastFrameAt = Date.now();
-    // A session really answered: this is the ONLY thing that closes the
-    // disconnect dialog (ui/src/renderer/conn-lost.ts). Nothing else may — an adopted URL
-    // is not a session (the forwarded port can be dead), and with no dialog left
-    // the window would sit on a port nobody serves. An open stream has the
-    // host's own status frame behind it, so a run still in flight stays running.
-    resolveConnectionLost();
     // The session that just answered may be a REPLACEMENT (host self-heal, a
     // re-claim after a tunnel end) and a fresh one starts with trust disarmed —
     // the countdown it runs for an armed prompt (agent/api/events.py
@@ -377,13 +314,11 @@ function openStream() {
     // watermark, the view is not left chasing rows it already holds, and the
     // retry opens a block of its own that closes whatever is still missing.
     settleCatchUp();
-    // the browser reconnects on its own, but a base that is GONE retries
-    // forever without a word: a cached "running" past that window is a claim
-    // we can no longer support, so it goes and the button reacts
-    if (!sseErrorsSince) sseErrorsSince = Date.now();
-    if (Date.now() - sseErrorsSince >= SSE_ERROR_WINDOW_MS) {
-      sseDegrade("the backend did not answer for " + Math.round(SSE_ERROR_WINDOW_MS / 1000) + "s");
-    }
+    // ...and that is all this event says. The browser retries on its own, and a
+    // base that is gone stays gone until the HOST says something (its ladder, and
+    // the base it announces): timing the failures out into "the base is dead" was
+    // this page inventing a verdict about a session, and the reconnect it
+    // duplicated was already on its way.
   };
   startSseWatchdog();
 }

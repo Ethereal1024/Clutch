@@ -102,6 +102,9 @@ function fakeTunnel(proof, primary) {
     openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
     onTunnelEnd: () => {},
     onHopChanged: () => {},
+    // the journal's seam (ui/src/host/ssh-tunnel.ts): a fake that speaks
+    // no facts still has to be announceable without one
+    setJournalSource: () => {},
     tunnelLog: () => {},
   };
   return fake;

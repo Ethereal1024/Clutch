@@ -26,7 +26,6 @@ import "./conn-store";
 import "./components-panel";
 import "./backend-lifecycle";
 import "./conn-flow";
-import "./conn-lost";
 import "./permissions";
 import "./workspace-panel";
 import "./dock";
@@ -44,7 +43,6 @@ import { reconciledBackendUrl, switchBackend } from "./backend-lifecycle";
 import { state } from "./state";
 import { resumeTurn } from "./render-events";
 import { connectSSE } from "./sse-stream";
-import { connLostExitPending } from "./conn-lost";
 import { adoptBase, claimTab, onTabAutoConnect } from "./slots";
 import { beginPaneLoad, showWelcome } from "./project";
 import { connectTabMachine } from "./conn-flow";
@@ -171,12 +169,11 @@ export async function loadHostDefaults() {
   // would spawn a session nobody is looking at: the remembered tab claims its
   // OWN slot (project.ts activateTab) and every other restored tab stays lazy
   // until it is clicked.
-  const restoredTabs = state.tabs.length > 0 && !connLostExitPending();
+  const restoredTabs = state.tabs.length > 0;
   if (!restoredTabs) {
-    // No tab opens on this boot (an empty strip, or the conn-lost Cancel that
-    // asked for the welcome page), so no tab may LOOK open either: the strip is
-    // painted from the store, and the remembered id would highlight a tab
-    // nothing is showing.
+    // No tab opens on this boot (an empty strip), so no tab may LOOK open either:
+    // the strip is painted from the store, and the remembered id would highlight a
+    // tab nothing is showing.
     if (state.activeTabId) {
       state.activeTabId = null;
       document.dispatchEvent(new CustomEvent("clutch:tab-state"));

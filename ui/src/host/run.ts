@@ -74,6 +74,11 @@
 // its own config) is held to them.
 
 const { foldRun } = require("./run-state");
+// The turn's endings are the LOG's words, not this loop's: quoting the closed
+// set (journal.ts TURN_STATUS) instead of keeping a copy is what makes
+// "this turn failed" unsayable here — the loop may only report the final it
+// just wrote.
+const { TURN_STATUS } = require("./journal");
 
 // The one error a caller may see whose cause is not a failure: `stop()` closed
 // the call that was in flight. It never escapes a step (the stop path turns it
@@ -175,6 +180,15 @@ function createRun(ports) {
   const observe = typeof ports.observe === "function" ? ports.observe : null;
   // The other optional port: when this turn must end, as the session chose it.
   const limits = readLimits(ports);
+  // The `turn` author's document (journal.ts): one journal per slot, injected by
+  // the host that holds it (host-core). Optional so the loop stays a pure port
+  // machine a test can drive without a window.
+  const journalFor = typeof ports.journalFor === "function" ? ports.journalFor : null;
+  // What the DURABLE lines have said about the turn being open. Not a guess
+  // about the session: every value here came from a line this loop wrote (or
+  // read back out of the log), which is the only thing the `turn` channel may
+  // speak about.
+  let turnOpen = false;
 
   // The stop intent, and the call it is currently aimed at. Neither describes
   // the turn: the log does that.
@@ -213,14 +227,56 @@ function createRun(ports) {
     if (!written || typeof written !== "object") {
       throw new TypeError("run: append must answer the event as persisted");
     }
+    sayTurn(written);
     return written;
+  }
+
+  // ---- the `turn` author (journal.ts) ----------------------------------------
+  //
+  // A turn opens and closes on the LOG: the user_message line opens it, the
+  // final line (with the status it was written with) closes it. So this is the
+  // only place that may say so — not a page watching a status frame, not a
+  // silencer that decides the stream went quiet, and not this loop's own opinion
+  // about how the run went. `closed` quotes the final's status verbatim; a
+  // status outside the log's own three is not reportable and is not invented.
+  //
+  // A journal here is a courtesy to the window, never the turn's business: a
+  // document that cannot be written must not fail a run (same rule as announce).
+  function sayTurn(written) {
+    if (!journalFor) return;
+    const type = written && written.type;
+    if (type === "user_message") turnOpen = true;
+    if (type === "final") turnOpen = false;
+    let journal;
+    try {
+      journal = journalFor();
+    } catch (e) {
+      return;
+    }
+    if (!journal) return;
+    try {
+      const writer = journal.writer("loop");
+      if (type === "user_message") writer.emit("opened", { cause: "user_message" });
+      else if (type === "final") {
+        const status = String(written.status || "");
+        if (TURN_STATUS.indexOf(status) < 0) return; // nothing the log would end a turn with
+        writer.emit("closed", { cause: "final", ident: { status } });
+      } else if (turnOpen) writer.emit("stepped", { cause: "step" });
+    } catch (e) {
+      /* display only: the line is on the log either way */
+    }
   }
 
   // The fold's answer for the log as it is right now. This is also what the host
   // broadcasts as "running / waiting" (P1-4): the page is a view of this, never
   // its owner.
   async function state() {
-    return foldRun(await read());
+    const st = foldRun(await read());
+    // a turn this instance did not open (a replayed log, a resumed session) is
+    // still a turn the LOG holds open: the fold is the authority on that, and it
+    // is where step reports come from
+    turnOpen = st.phase !== "idle";
+    return st;
   }
 
   // Write the final that ends the open turn, and say so. `vars` are the
@@ -483,6 +539,7 @@ function createRun(ports) {
   async function work() {
     const events = await read();
     const answer = foldRun(events);
+    turnOpen = answer.phase !== "idle"; // the log's own answer about the open turn
     if (answer.phase === "idle") return { did: "idle", next: "start" };
     if (stopped) return await finish("aborted", "cancelled");
     if (answer.next === "tool") return await runCalls(answer);

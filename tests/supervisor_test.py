@@ -288,9 +288,14 @@ def main() -> int:
         "--reasoning-effort" not in argv5 and "--api-protocol" not in argv5,
         "no LLM knob reaches the session child either (a claim cannot move them)",
     )
+    # ...and its own NAME: the two facts the child cannot discover for itself.
+    # Its port is assigned by the OS (so it cannot be passed in a URL) and its
+    # name is minted by the supervisor before the command line (so a lock record
+    # it writes can say WHICH session holds the file, not just which process).
     check(
-        argv5[-2:] == ["--port", "0"],
-        "the session child is spawned with nothing but its port",
+        argv5[-4:]
+        == ["--port", "0", "--session-id", str(d5["session_id"])],
+        "the session child is spawned with nothing but its port and its own name",
     )
     sup5.shutdown_all()
 
@@ -895,6 +900,10 @@ def main() -> int:
             args18[args18.index("--claim-start") + 1] == claim_start,
             "and that window's start tick, so a recycled pid cannot pass for it",
         )
+        check(
+            "--session-id" in args18 and args18[args18.index("--session-id") + 1] == sid18,
+            "the child is told its OWN name, and it is the id the client was handed back",
+        )
         child18 = f"http://127.0.0.1:{port_child18}"
         with tempfile.TemporaryDirectory() as wdir18:
             st, body = http_post(f"{child18}/api/project/new", {"dir": wdir18, "name": "claimed"})
@@ -909,6 +918,10 @@ def main() -> int:
             check(record.get("claim_pid") == claimant.pid, "the record names the claiming window")
             check(record.get("claim_start") == claim_start, "and pins it to a start tick")
             check(record.get("port") == port_child18, "the record names the port a run can be asked about")
+            check(
+                record.get("session") == sid18,
+                "and the SESSION that holds it, so a client can look the id up instead of arguing about a pid",
+            )
 
             # A silent window is not a dead one. A frozen/throttled window sends
             # no beat, but its process is still there, and the reaper must ask

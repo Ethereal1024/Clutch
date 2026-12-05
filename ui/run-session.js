@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-session.ts and run `npm run build:host`.
-// source sha256: 2bb7b575184599fec37791357cd3edf6ffea7f108dac38e62754a39f9fd7226d
+// source sha256: 421bff6698bb38af6139146d6b834a9860201ae138c3ee99d5dd8681de2a95bc
 
 // Composition root for one session's run loop (P3-2 wiring).
 //
@@ -100,7 +100,7 @@ function sessionBase(base) {
 /**
  * @param {{ base?: string, mode?: string, project?: string, onEvent?: (ev: any) => void, warn?: (msg: string) => void, onBusy?: (busy: boolean) => void }} [opts]
  */
-async function createSessionRun({ base, mode: modeOverride, project, onEvent, warn, onBusy, } = {}) {
+async function createSessionRun({ base, mode: modeOverride, project, onEvent, warn, onBusy, journalFor, session, slot, } = {}) {
     const root = sessionBase(base);
     // Fetch the two session endpoints in parallel — both are cheap GETs that
     // answer in milliseconds on loopback; nothing in the loop can proceed until
@@ -207,6 +207,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
         wake: () => {
             void wakeSoon();
         },
+        journalFor: typeof journalFor === "function" ? journalFor : undefined,
         warn: typeof warn === "function" ? warn : undefined,
     });
     // ---- the lease on the run slot (P2-3) --------------------------------------
@@ -243,6 +244,45 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
     let leaseTimer = null;
     let leaseUnsupported = false; // the session has no /api/run/state (older build)
     let leaseWarned = false; // one warning per loss, not one per heartbeat
+    // ---- the `lock` author (journal.ts) ---------------------------------------
+    //
+    // A claim on the run slot is something this file DOES: it posts busy=true, it
+    // renews it, it gives it back. So it is the one that says so — not the page,
+    // which can only watch a status frame, and not a watchdog, which can only
+    // decide that not hearing anything means something. Those two are what used to
+    // turn "my own window is driving" into "another window is running this".
+    //
+    // The entry names the SESSION and the PROJECT, because a claim nobody can
+    // attribute is exactly what had to be guessed at before. Nothing is said when
+    // there is no session to name: a claim about a lock with no subject is not a
+    // fact (journal.ts's `claim:acquired` requires both), and inventing one here is
+    // how a bystander's guess becomes a document.
+    function sayClaim(value, cause) {
+        if (typeof journalFor !== "function")
+            return;
+        let journal;
+        try {
+            journal = journalFor();
+        }
+        catch (e) {
+            return;
+        }
+        if (!journal)
+            return;
+        const named = typeof session === "function" ? String(session() || "") : "";
+        if (!named)
+            return;
+        try {
+            journal.writer("lock").emit(value, {
+                cause,
+                ident: { session: named, slot: String(slot || ""), project: String(leaseProject || "") },
+            });
+        }
+        catch (e) {
+            // the claim itself stands; only the report failed
+            say(`the run claim could not be reported (${(e && e.message) || e})`);
+        }
+    }
     async function leasePost(busy) {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), LEASE_TIMEOUT_MS);
@@ -346,6 +386,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
         }
         leaseHeld = true;
         leaseWarned = false;
+        sayClaim("acquired", "run");
         heartbeat();
     }
     // Give the slot back. Always safe to call: Stop can arrive twice, a step can
@@ -365,6 +406,10 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
                 // our claim was gone before we released it: it expired, or another
                 // driver took the slot while this turn was still writing to the log
                 say("the run slot was no longer ours when the turn ended (the lease expired or another driver took it)");
+                sayClaim("released", "expired");
+            }
+            else if (held) {
+                sayClaim("released", "released");
             }
         }, (e) => leaseTrouble(e));
     }

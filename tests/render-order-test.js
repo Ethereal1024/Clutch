@@ -128,12 +128,10 @@ global.markAbortedCalls = () => {};
 global.noteCallRow = () => {};
 global.settleCallRow = () => {};
 global.clearStreamPreviews = () => {};
-global.clearRetryNote = () => {};
 global.refreshTree = () => {};
 global.autoFoldTurn = () => {};
 global.refreshRollbackAnchors = () => {};
 global.discardLivePartial = () => {};
-global.setRetryNote = () => {};
 global.noteToolStarted = () => {};
 global.createAgentTextBlock = () => {
   const wrap = makeEl("div");

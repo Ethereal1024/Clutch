@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/ssh-tunnel.ts and run `npm run build:host`.
-// source sha256: 85af3b737f8977fbf8e399e265c38759abdcbd5d9c6e50123fa71ce80e08adb2
+// source sha256: 239e21134383f0b298e53cce4a4fbdff9dfb333e0af126fe321bd6c676acda65
 
 "use strict";
 // SSH tunnel (ssh2) to a remote clutch-server, embedded in the Electron main
@@ -86,6 +86,73 @@ function onTunnelEnd(cb) {
 // hopLandedFor, the boot's resolveApiBase) — a deadline that turns "slow" into
 // "failed". One set of callbacks for every bound state, attached once per state
 // for the same reason as watchEnd: one transition is one notification.
+// ---- the `hop` author (journal.ts) -------------------------------------------
+//
+// The tunnel dials, opens and closes its own socket, so the tunnel is the one
+// that says whether the way to the session's machine is up — and why it stopped
+// being up, in the only three words a socket's owner has: we closed it, the far
+// end did, or the wire went. A page that watched the stream go quiet instead
+// could only conclude "lost", which is not a fact about the hop at all.
+//
+// The journals are INJECTED (setJournalSource) rather than required: this module
+// is a process-wide singleton and host-core → executors → ssh-tunnel is already a
+// dependency direction, so requiring host-core here would close a cycle. The
+// shell wires hostCore.journalsOnHop once, and this file stays the author.
+let journalSource = null;
+// A teardown the SHELL asked for is not the wire's doing: set around our own two
+// stop verbs, read (and cleared) by the one announcement that follows it.
+let closingByUs = false;
+const hopEpochs = new Map();
+function setJournalSource(fn) {
+    journalSource = typeof fn === "function" ? fn : null;
+}
+function hopWhere(hop) {
+    const t = hop && hop.target;
+    if (t && t.host)
+        return `${t.user ? t.user + "@" : ""}${t.host}:${Number(t.port) || 22}`;
+    return hop && hop.id ? String(hop.id) : "the window's own tunnel";
+}
+function sayHop(hop) {
+    if (!journalSource || !hop)
+        return;
+    const shape = String(hop.state || "");
+    const value = shape === "up" ? "up" : shape === "dialling" ? "dialing" : shape === "down" ? "down" : "";
+    if (!value)
+        return;
+    const key = hop.id == null ? "" : hop.id;
+    if (value === "dialing")
+        hopEpochs.set(key, (hopEpochs.get(key) || 0) + 1);
+    const epoch = hopEpochs.get(key) || 0;
+    let journals = [];
+    try {
+        journals = journalSource(hop) || [];
+    }
+    catch (e) {
+        return; // a document that cannot be found is not the hop's problem
+    }
+    // the closer's own answer to "who closed it" — never a guess about health
+    let cause = null;
+    if (value === "up")
+        cause = "opened";
+    if (value === "down") {
+        cause = closingByUs ? "closed-by-us" : "closed-by-wire";
+        closingByUs = false;
+    }
+    const ident = { where: hopWhere(hop), detail: hop.url ? String(hop.url) : "" };
+    for (const journal of journals) {
+        if (!journal || typeof journal.writer !== "function")
+            continue;
+        try {
+            const opts = { ident, epoch };
+            if (cause)
+                opts.cause = cause;
+            journal.writer("tunnel").emit(value, opts);
+        }
+        catch (e) {
+            /* display only: the hop is what it is, whether or not a page hears it */
+        }
+    }
+}
 const hopWatchers = new Set();
 const watchingHop = new WeakSet();
 function watchHop(st) {
@@ -93,6 +160,9 @@ function watchHop(st) {
         return;
     watchingHop.add(st);
     st.hopListeners.add((hop) => {
+        // the fact first, then the announcement: whoever reacts to the moment (a
+        // waiter, a picker) is reacting to something already written down
+        sayHop(hop);
         for (const cb of hopWatchers) {
             try {
                 cb(hop);
@@ -185,7 +255,15 @@ function statusOf(id) {
     return tunnelFor(id).lifecycle.tunnelStatus();
 }
 function stopTunnelOn(id, notify = false) {
-    return tunnelFor(id).lifecycle.stopTunnel(notify);
+    // this teardown is OURS: the hop fact that follows says `closed-by-us`, which
+    // is the difference between a Disconnect and an outage
+    closingByUs = true;
+    try {
+        return tunnelFor(id).lifecycle.stopTunnel(notify);
+    }
+    finally {
+        closingByUs = false;
+    }
 }
 module.exports = {
     bind,
@@ -208,7 +286,16 @@ module.exports = {
     // read the primary at CALL time, so an instance bound later (or a rebind) is
     // not a load-order question.
     connectTunnel: (...a) => primaryTunnel().connect.connectTunnel(...a),
-    stopTunnel: (...a) => primaryTunnel().lifecycle.stopTunnel(...a),
+    // the picker's own disconnect: `closed-by-us` in the hop fact it produces
+    stopTunnel: (...a) => {
+        closingByUs = true;
+        try {
+            return primaryTunnel().lifecycle.stopTunnel(...a);
+        }
+        finally {
+            closingByUs = false;
+        }
+    },
     remoteExec: (...a) => primaryTunnel().remote.remoteExec(...a),
     // the AGGREGATE (see above), not the primary's own listener: every bound
     // tunnel's end reaches this one callback with its id and URL
@@ -216,6 +303,10 @@ module.exports = {
     // the AGGREGATE hop announcement (see above): every bound hop's shape change
     // reaches this one callback, with its id, state, url and target
     onHopChanged,
+    // the `hop` author's seam (journal.ts): the shell hands the tunnel a way to
+    // find the documents a hop belongs in (hostCore.journalsOnHop). Injected, not
+    // required: see the note above sayHop.
+    setJournalSource,
     tunnelStatus: (...a) => primaryTunnel().lifecycle.tunnelStatus(...a),
     uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
     openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),

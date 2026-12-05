@@ -447,9 +447,9 @@ async function reopenForward(ask?) {
 // far host ("the forward is the dead thing", or the exec channel faltering under
 // a radio that just went away) is asked once more before anything is announced:
 // a blip that is over a second later must not cost the user a teardown, a dialog
-// and a whole reconnect. The wait is the FIRST step of the ladder the rest of the
-// client redials on (js/conn-lost.js CONN_LOST_BACKOFF_MS[0] = 1s, the LLM client,
-// the ssh hop), so the ends agree on what a first retry means. The second round
+// and a whole reconnect. The wait is the FIRST step of the hop's own ladder
+// (tunnel-ladder.ts DEFAULT_DELAYS_MS[0] = 1s), so the ends agree on what a first
+// retry means. The second round
 // is the last: whatever it says, the renderer is told.
 const HEAL_RETRY_MS = 1000;
 

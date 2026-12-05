@@ -446,24 +446,23 @@ function main() {
   // rename here without them is exactly what the reload would come back as.
   {
     // (a) pruneTransient: everything no durable record can finish, in one cast
-    const chip = el({ classes: ["event", "llm-note", "live"] });
-    const eventsEl = paneWith([el({ classes: ["event", "user"] }), chip]);
+    const liveBlock = el({ classes: ["event", "compaction", "live"] });
+    const eventsEl = paneWith([el({ classes: ["event", "user"] }), liveBlock]);
     const calls = [];
     const ctx = vm.createContext({
       console, Array,
       eventsEl,
       state: stateStub(),
       clearStreamPreviews: () => calls.push("calls"),
-      clearRetryNote: () => calls.push("note"),
       landFoldsIn: (root) => calls.push(root === eventsEl ? "folds" : "folds-elsewhere"),
     });
-    ctx.state.compactionEl = chip;
+    ctx.state.compactionEl = liveBlock;
     vm.runInContext(runnableSnippet(slicer(streamEvents).fnBody("pruneTransient")), ctx);
     vm.runInContext("pruneTransient();", ctx);
-    check(calls.join(",") === "calls,note,folds",
-      "6a) the prune drops the half-streamed calls, the retry chip and the folds — in that order, over the live pane");
-    check(chip.removed === true && chip.parentNode === null && ctx.state.compactionEl === null,
-      "6b) a compaction still running comes off the page AND loses its handle (a restored chip has no record that would ever retire it)");
+    check(calls.join(",") === "calls,folds",
+      "6a) the prune drops the half-streamed calls and lands the folds — in that order, over the live pane");
+    check(liveBlock.removed === true && liveBlock.parentNode === null && ctx.state.compactionEl === null,
+      "6b) a compaction still running comes off the page AND loses its handle (a restored block has no record that would ever retire it)");
 
     // (b) landFold: a cancelled move never fires `onfinish`, which is the one
     // place wrapFold clears the inline size the fold travels on

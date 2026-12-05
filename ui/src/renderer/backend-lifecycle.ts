@@ -3,9 +3,9 @@
 // `switchBackend` is the one door API_BASE moves through, and it refuses the
 // supervisor's lifecycle port: that port answers no API, so adopting it (the
 // old "fallback") was a guaranteed "Failed to fetch". A remote that goes away is
-// re-attempted (reconciled, re-connected, retried) instead of being replaced by
-// a local backend the phone does not have — and the announcement of that loss,
-// with the one way back from it, belongs to ui/src/renderer/conn-lost.ts (connectionLost).
+// re-attempted (reconciled, re-connected, retried) by the HOST's own ladder
+// (ui/src/host/ssh-tunnel.ts), and this window hears the outcome as a fact: the
+// base the host announces (onBaseChanged), or `hop`/`binding` in the journal fold.
 //
 // This file is a MODULE: what it uses, it imports above; what the others use,
 // it exports. ui/build-renderer.js bundles the whole renderer (entry boot.ts,
@@ -15,7 +15,6 @@
 import { SUPERVISOR_BASE, hostSessionUrl } from "./app";
 import { IS_ANDROID } from "./env";
 import { refreshPicker } from "./conn-flow";
-import { connLostExitPending, connectionLost } from "./conn-lost";
 import { renderConnSelector, noteBrowsedOn } from "./conn-store";
 import { fsIsOpen, fsPath, loadDir } from "./fs-browser";
 import { reconnectSSE } from "./sse-stream";
@@ -61,11 +60,10 @@ export function switchBackend(url) {
 
 // Ask the host (main process / Android bridge) for THIS window's session URL
 // and adopt it. The ask is app.ts hostSessionUrl() and not baseUrl() directly:
-// that is where the exit's note is read before the ask (a boot after the conn-lost
-// Cancel claims nothing) and where the supervisor sentinel is refused. null means
-// "no session": there is no second route to guess at, so the window stays on
-// "not running" instead of being pointed at a local port that cannot serve it —
-// the host announces a real URL when it has one (backend:base-changed).
+// that is where the supervisor sentinel is refused. null means "no session":
+// there is no second route to guess at, so the window stays on "not running"
+// instead of being pointed at a local port that cannot serve it — the host
+// announces a real URL when it has one (backend:base-changed).
 export async function switchBackendResolved() {
   if (!switchBackend(await hostSessionUrl())) return false;
   return true;
@@ -184,12 +182,6 @@ function heldBase(slot = "") {
 // browses this machine while its tab, and the picker, still say the host.
 export async function reconciledBackendUrl(slot = "") {
   if (!window.clutchTunnel) return null;
-  // The second claim entry, and the one that fires when the tunnel still answers
-  // (s.active below asks the host for THIS window's session). Same note, same read-
-  // before-ask as app.ts: a boot that follows the exit claims nothing. No teardown is
-  // started here — resolveApiBase runs first in boot.ts and owns that wait; this
-  // guard only refuses the claim (fs-browser.ts reaches here without a boot too).
-  if (connLostExitPending()) return null;
   const s = await window.clutchTunnel.status();
   const held = heldBase(slot);
   const flag = localStorage.getItem("clutch_ssh_connected");
@@ -270,47 +262,38 @@ export function dropStaleBackend() {
 // point the window at a local port (on the phone there is no local backend to
 // point at — N4 — so that "fallback" could only produce "Failed to fetch" while
 // the picker claimed 127.0.0.1:8890, a port that answers no API) nor a toast that
-// dismisses itself: a window that lost its session has no session, and the ONLY
-// door back is the dialog ui/src/renderer/conn-lost.ts raises — it re-attempts this very
-// host, by name, so the user never has to introduce an old host as a new one.
+// dismisses itself. What is left here is only what is still HIS to do: re-read the
+// hop list, stop the badge watchers that pointed at the dead forward, and re-list
+// the picker so it stops claiming a connection that does not exist. It does NOT
+// conclude that a session was lost, and it does not dial: the hop is the host's
+// resource, its redial ladder is the host's (ui/src/host/ssh-tunnel.ts), and the
+// fact "this window has no session" arrives as the host's own announcement
+// (onBaseChanged with null, below) — never as this window's reading of a socket's
+// end.
 //
 // But the hop is ONE resource for the whole process while a session belongs to the
-// window that claimed it, and the end of the hop is announced to every window (they
-// all have to drop what it implied). Only the windows the hop actually owned lost a
-// session with it, and the shells say so per window (`{ lost }`, ui/main.js): a
-// window that was on its own local session hears the news and keeps its session,
-// its stream and its work. Raising the reconnect dialog in THAT window — and
-// re-dialling the host another window was on — was the innocent-window bug.
+// window that claimed it, and the end of the hop is announced to every window. Only
+// the windows the hop actually owned lost anything with it, and the shells say so
+// per window (`{ lost }`, ui/main.js): a window that was on its own local session
+// hears the news and keeps its session, its stream and its work.
 if (window.clutchTunnel) {
   window.clutchTunnel.onEnd((info) => {
     // The hop list just changed, and the change is the shell's word, not a question
-    // this window asked: re-read it BEFORE the early returns below, because a window
+    // this window asked: re-read it BEFORE the early return below, because a window
     // whose session was not on that hop still has tabs that point at it — and those
     // tabs must stop taking the cached path (slots.ts hopUpFor).
     void refreshHopMirror();
     // the host's verdict for THIS window: false = its session was never on the
-    // hop, so there is no lost session here to announce
+    // hop, so nothing this window was watching died with it
     if (info && info.lost === false) return;
     // every slot forward died with the hop (main releases them before this
     // broadcast); a badge watcher on one would retry a dead port in silence —
     // activation re-claims the slot and re-opens its stream
     if (typeof unwatchAll === "function") unwatchAll();
-    // no flag = the user's own disconnect (the picker's Cancel/Disconnect):
-    // they left the remote on purpose, so there is no lost session to announce
-    if (!localStorage.getItem("clutch_ssh_connected")) return;
-    const pickerOpen = fsIsOpen();
-    // ...and WHY it was given up, when the host knew. The end carries the healer's
-    // own last round ({ code, detail }, main.js `tunnel:ended`), so the dialog says
-    // which of the three this is — the far side is fine and this end's forward is
-    // not, the far server never came back from its restart, or the wire itself — the
-    // same sentence the tunnel log recorded. A wire that died on its own carries no
-    // reason, and "lost the remote connection" is then the whole truth.
-    const why = info && info.reason && info.reason.detail ? " — " + info.reason.detail : "";
-    connectionLost("lost the remote connection" + why);
     // the picker must not keep claiming a connection that does not exist: with the
-    // base gone it folds to the conn bar, and the session the host announces when
-    // the dialog gets it back re-lists it (see the base-changed handler below)
-    if (pickerOpen) refreshPicker();
+    // base gone it folds to the conn bar, and the session the host announces once
+    // the hop is back re-lists it (see the base-changed handler below)
+    if (fsIsOpen()) refreshPicker();
   });
 }
 
@@ -333,7 +316,7 @@ if (window.clutchApi && window.clutchApi.onBaseChanged) {
     // the host's answer: a URL is this session, and null is an answer too — the
     // honest one, meaning the host looked and there is no session. Staying on the
     // dead URL was the reported "Connected: http://127.0.0.1:4xxxx" that answered
-    // nothing, so the dialog the announcement raises is what replaces it.
+    // nothing, so the stale base is dropped here, on the host's word.
     if (url) {
       switchBackend(url);
       // A picker that is already open lists the backend it is pointed at: this
@@ -349,6 +332,6 @@ if (window.clutchApi && window.clutchApi.onBaseChanged) {
           loadDir(fsPath, false);
         });
       }
-    } else connectionLost("the host has no session for this window");
+    } else dropStaleBackend(); // the host's answer: no session for this window
   });
 }

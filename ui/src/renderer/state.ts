@@ -131,8 +131,6 @@ export const state = {
   thinkingContent: "",
   // live "compressing context" block (compaction_delta)
   compactionEl: null,
-  // live "reconnecting…" chip (llm_retry), removed once the stream resumes
-  retryNoteEl: null,
   // the block currently collecting consecutive tool_calls (for merging)
   toolGroupEl: null,
 };

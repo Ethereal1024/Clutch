@@ -96,7 +96,7 @@ async function main() {
   assert.strictEqual(fakes.fetches.at(-1).url, BRIDGE + "api/clutchApi/baseUrl", "call hits the bridge API route");
   assert.strictEqual(fakes.fetches.at(-1).opts.body, "[]", "no args -> empty JSON array");
 
-  // 2b. releaseSession: the conn-lost Cancel's verb, and it takes NO window id —
+  // 2b. releaseSession: a window leaving its session, and it takes NO window id —
   //     the host reads the caller (one window on the phone, e.sender on the
   //     desktop), so a renderer cannot name another window's session
   fakes.next = { json: async () => ({ ok: true, result: { ok: true } }) };

@@ -15,7 +15,6 @@
 // whose imports are the old page order) into ui/renderer.js, because Electron
 // loads the page over file://, where Chromium refuses module scripts.
 
-import { connLostExitBootTeardown, connLostExitPending } from "./conn-lost";
 import { state } from "./state";
 
 // Session API base. 8890 is the supervisor's lifecycle port: it answers
@@ -34,18 +33,12 @@ export let DEFAULT_BASE = SUPERVISOR_BASE; // this machine's session base, once 
 // reconciledBackendUrl), so the rules that belong to asking
 // exist once instead of once per caller:
 //
-//   * the exit's note is read BEFORE the ask. A window that left an outage
-//     (conn-lost.ts connLostQuit) claims nothing on the boot its reload opens:
-//     the ask is answered from what the host still holds FOR THIS WINDOW
-//     (claimWindowBackend), so a teardown that has not finished is still holding
-//     the very session the user just left — this is what refuses to be handed it;
 //   * the supervisor's lifecycle port is refused here as everywhere: it is a
 //     SENTINEL for "no session yet", never a URL to talk to;
 //   * null is an ANSWER, not a failure — the host looked and this window has no
 //     session (no tunnel on it, and no local one either). Callers stay where they
 //     are; the real URL, if one is coming, arrives via backend:base-changed.
 export async function hostSessionUrl(slot = "") {
-  if (connLostExitPending()) return null;
   if (!(window.clutchApi && window.clutchApi.baseUrl)) return null;
   try {
     // WHICH of this window's sessions is asked about. "" is the window's own
@@ -69,18 +62,6 @@ export async function hostSessionUrl(slot = "") {
 export const API_BASE_WAIT_MS = 2400;
 
 export async function resolveApiBase() {
-  // The window before this one left (conn-lost Cancel, conn-lost.ts): it tore its
-  // tunnel down and reloaded, and this is the ask that reload could still win by a
-  // nose — baseUrl() is answered from what the host still holds FOR THIS WINDOW, so a
-  // claim that landed before the teardown finished hands back the very session the
-  // user just left. The note that exit left is read HERE, before anything is asked:
-  // finish its teardown (bounded, idempotent) and claim nothing. The note is spent by
-  // the user's own Connect (conn-flow.ts) — a boot nobody asked for is the only
-  // one it can ever hold back, which is exactly the boot this is.
-  if (connLostExitPending()) {
-    await connLostExitBootTeardown();
-    return null; // no session claimed: boot.ts sees null and dials nothing
-  }
   // no preload at all (plain-browser debugging): there is nothing to ask, so there
   // is nothing to wait for
   if (!(window.clutchApi && window.clutchApi.baseUrl)) return state.apiBase; // null

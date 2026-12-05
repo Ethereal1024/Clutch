@@ -16,10 +16,12 @@
 // end, and the phone re-attempts the REMOTE it lost instead of pretending a
 // local one exists.
 //
-// That re-attempt is now the disconnect dialog's job (ui/src/renderer/conn-lost.ts), not a
-// private retry loop in the tunnel-end handler: every detected loss funnels into
-// connectionLost(), which re-dials the same host BY NAME from the standing
-// intent — the user re-enters nothing, and the one door back is the dialog.
+// The re-attempt is neither a page-side retry loop nor a page-side dialog: the
+// hop is the host's resource and its redial ladder is the host's
+// (ui/src/host/ssh-tunnel.ts). The page's tunnel-end handler does only what is
+// still its own — re-read the hop list, stop the watchers that pointed at the
+// dead forward, re-list the picker — and the fact "this window has no session"
+// arrives as the host's own announcement (onBaseChanged with null).
 //
 // Like android-resume-test.js, the renderer part pulls the REAL functions out of
 // the renderer and drives them against stubs; the host part drives the REAL
@@ -69,9 +71,8 @@ global.window = {};
 // without a DOM, so the one event call it makes is stubbed here.
 global.document = { dispatchEvent() {} };
 
-// the one ask (app.js hostSessionUrl) and the two stubs it reaches: switchBackendResolved
+// the one ask (app.js hostSessionUrl) and the stub it reaches: switchBackendResolved
 // is driven below, and it must go through that door — not around it
-global.connLostExitPending = () => false;
 let asked = 0;
 global.window.clutchApi = {
   baseUrl: async () => {
@@ -189,6 +190,9 @@ function fakeTunnel(status) {
     stopTunnel: async () => {},
     onTunnelEnd: () => {},
     onHopChanged: () => {},
+    // the journal's seam (ui/src/host/ssh-tunnel.ts): a fake that speaks
+    // no facts still has to be announceable without one
+    setJournalSource: () => {},
     tunnelLog: () => {},
   };
 }
@@ -210,11 +214,8 @@ async function main() {
   asked = 0;
   check(await global.switchBackendResolved() === true && asked === 1 && global.state.apiBase === "http://127.0.0.1:31003",
     "the host's answer is adopted through the one ask");
-  global.connLostExitPending = () => true; // the conn-lost exit's note is up
-  asked = 0;
-  check(await global.switchBackendResolved() === false && asked === 0 && global.state.apiBase === "http://127.0.0.1:31003",
-    "and a boot behind that exit claims nothing: the note is read BEFORE the host is asked");
-  global.connLostExitPending = () => false;
+  check(!/connLostExitPending|connLostExitClear|connLostExitBootTeardown/.test(APP),
+    "and no page-side veto stands in front of the ask: whether a session exists is the host's answer, not a note the page keeps");
   global.window.clutchApi.baseUrl = async () => {
     asked++;
     return "http://127.0.0.1:8890"; // the lifecycle port: an answer that is not a session
@@ -253,67 +254,38 @@ async function main() {
   // registers an `onEnd` of its own about a different fact (the plugin pane), so
   // anchoring on the first `onEnd` in the concatenation sliced the wrong handler.
   // Anchor on the call THIS handler owns instead.
-  const owns = APP.indexOf('connectionLost("lost the remote connection"');
-  const at = APP.lastIndexOf("window.clutchTunnel.onEnd", owns);
-  const afterEnd = APP.indexOf("// the main process re-established", at);
-  check(at > 0, "the tunnel-end handler exists");
-  const onEnd = APP.slice(at, afterEnd > at ? afterEnd : at + 1200);
+  const endAt = APP.indexOf("window.clutchTunnel.onEnd((info) =>");
+  check(endAt > 0, "the tunnel-end handler exists");
+  const onEnd = endAt > 0
+    ? APP.slice(endAt, slicer(APP).bodyEnd(APP.indexOf("{", endAt)))
+    : "";
   check(!/clutch_degrade/.test(onEnd),
     "a tunnel end carries no degrade mode to drop: that mode died with the exec bridge");
   check(!/if \(IS_ANDROID\)/.test(onEnd),
     "the handler is ONE path for phone and desktop: no local fallback to split off");
-  check(/if \(!localStorage\.getItem\("clutch_ssh_connected"\)\) return;/.test(onEnd),
-    "a disconnect the user asked for is not a loss: no dialog for it");
-  check(!/removeItem\("clutch_ssh_connected"\)/.test(onEnd),
-    "and the standing SSH intent survives the loss (dropping it killed every retry)");
-  check(/connectionLost\("lost the remote connection" \+ why\)/.test(onEnd) &&
-    /const why = info && info\.reason && info\.reason\.detail/.test(onEnd),
-    "the loss goes to the one dialog that owns the way back, naming the verdict the host forwarded");
-  check(!/notice\(|reconnectRemote|switchBackendResolved/.test(onEnd),
-    "nothing else answers it behind the dialog's back");
+  check(/void refreshHopMirror\(\);/.test(onEnd) &&
+    onEnd.indexOf("refreshHopMirror") < onEnd.indexOf("info.lost === false"),
+    "the hop list is re-read before the host's per-window verdict, because a window that lost nothing still has tabs pointing at that hop");
+  check(!/clutch_ssh_connected/.test(onEnd),
+    "the page does not ask whether the user wanted the connection: the host knows which windows the hop owned");
+  check(!/connectionLost\s*\(|notice\(|connLost|conn-lost/.test(onEnd),
+    "nothing is announced and no dialog opens: a hop end is a fact the host states, not a page verdict");
+  check(!/handleSshConnect|switchBackendResolved|reconnectRemote|redial/i.test(onEnd),
+    "and the page does not dial: the redial ladder is the host's, and the session it re-establishes arrives as onBaseChanged");
+  check(/unwatchAll\(\)/.test(onEnd) && /refreshPicker\(\)/.test(onEnd),
+    "what is left is still the window's own: drop the watchers on the dead forward, re-list the picker");
 
   // the deleted route stays deleted: the retry loop with its own counters, and
   // the local reset that pointed the phone at a port nobody serves
   check(!/reconnectRemote/.test(APP), "the deleted local-fallback retry is not back");
   check(!/REMOTE_RETRY_TRIES|REMOTE_RETRY_GAP_MS/.test(APP),
-    "nor its counters: the dialog's own bounded backoff replaced them");
-
-  // the door the dialog opens is the SAME host, BY NAME (the user re-enters nothing)
-  // — and WHICH host is now ASKED FOR: the page owns the yes/no (its own standing
-  // request), while the machine comes from the endpoint that served it. The
-  // localStorage mirror is the last resort, not the answer: it only ever held the
-  // last dial, which with a tab per machine is how a window that lost A redialled B.
-  const intentFn = fnBody("connLostRemoteIntent");
-  check(/if \(!localStorage\.getItem\("clutch_ssh_connected"\)\) return null;/.test(intentFn),
-    "the standing intent is asked first, and it is the PAGE's own yes/no — nothing dials a host the user did not ask for");
-  const atClaim = intentFn.indexOf('slotStatus("")');
-  const atPin = intentFn.indexOf('getSlotTarget("")');
-  const atMirror = intentFn.indexOf('localStorage.getItem("clutch_ssh_host")');
-  check(atClaim > 0 && atClaim < atPin && atPin < atMirror,
-    "and which machine is asked of the host: the claim's own target, then the pin that outlives the claim, and the mirror only when both are silent");
-  check(/await handleSshConnect\(intent\.host, intent\.user, intent\.port/.test(fnBody("connLostRedial")),
-    "through the picker's own connect path (keys first, password prompt only if asked)");
-  check(/if \(remote && !\(await connLostTunnelUp\(\)\)\)/.test(fnBody("connLostRecover")),
-    "and the remote goes FIRST while its hop is down, before the host is asked");
-
-  // the host is the ONLY other door, and it is not a try-counted fallback: a
-  // window that was on a remote stays on it, and nothing clears the user's own
-  // standing intent behind their back
-  const recover = fnBody("connLostRecover");
-  check(!/CONN_LOST_HOST_FALLBACK_AFTER/.test(APP) && !/CONN_LOST_PROOF_MS/.test(APP),
-    "the try-counted second host is gone for good");
-  check(!/removeItem\("clutch_ssh_connected"\)/.test(recover),
-    "recovering never clears the user's own standing intent");
-  check(!/IS_ANDROID/.test(recover),
-    "and there is no phone/desktop split in the door: one window, one door");
-  check(/return connLostRedial\(remote\);/.test(recover),
-    "the remembered remote is the door, whenever its hop is down");
-  check(
-    /const reconnected = \(await switchBackendActiveSlot\(\)\) \|\| \(await switchBackendResolved\(\)\);/.test(
-      fnBody("connLostAskHost")
-    ) && /if \(!reconnected\) return false;/.test(fnBody("connLostAskHost")),
-    "a host that has nothing to offer is not a recovery (it said so); with tabs the visible one is asked first"
-  );
+    "nor its counters: nothing on the page counts attempts at a hop");
+  check(!/CONN_LOST_BACKOFF_MS|CONN_LOST_HOST_FALLBACK_AFTER|CONN_LOST_PROOF_MS/.test(APP),
+    "and no page-side backoff or try-counted second host came back with the dialog");
+  check(!/connLostRemoteIntent|connLostRedial|connLostRecover|connLostAskHost/.test(APP),
+    "the dialog's whole recovery path is gone with the dialog: no page module owns a lost session");
+  check(!fs.existsSync(path.join(ROOT, "ui", "src", "renderer", "conn-lost.ts")),
+    "the file itself is deleted, not emptied");
 
   // the phone's picker never claims a backend it does not have
   check(/"Not connected — no backend"/.test(APP),

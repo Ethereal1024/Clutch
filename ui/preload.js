@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/preload.ts and run `npm run build:host`.
-// source sha256: 08356c90ae8d51319160c3054b8dd0ed245805b2ed4554cb67f58da158d1b85c
+// source sha256: e5a9130ab4c510eff05b25a8398ebc94c7b268742396a096ea16397b18a65ac7
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -37,6 +37,24 @@ contextBridge.exposeInMainWorld("clutchApi", {
     // status frame; `claim:settle` answers { verdict, why } and only reclaims on a
     // proven-dead witness from the machine named in the record.
     settleClaim: (slotId, project, owner) => ipcRenderer.invoke("claim:settle", slotId, project, owner),
+    // The page's own fact (journal.ts `viewer`): `watching` while the page can be
+    // seen and is not frozen, `away` when it is not — with the cause it can name
+    // (shown / hidden / frozen / resumed / unloaded / restored). Only the page
+    // knows this; the host does not infer it from a stream that went quiet.
+    reportViewer: (slotId, value, cause) => ipcRenderer.send("page:fact", slotId, value, cause),
+    // The document as it stands NOW — the question a page that has just attached
+    // has to ask, because a push only exists once a fact happens. Answering with
+    // the host's own fold (rather than a page-side reconstruction) keeps the page
+    // a projection even across a reload.
+    foldOf: (slotId) => ipcRenderer.invoke("journal:now", slotId),
+    // The host's fold for one slot — { slotId, fold, seq } — pushed once per
+    // accepted fact. The page PAINTS this document; it never keeps one of its own
+    // (a page-side copy is a second narrator with a different clock).
+    onJournalFold: (cb) => {
+        const wrap = (_e, push) => cb(push);
+        ipcRenderer.on("journal:fold", wrap);
+        return () => ipcRenderer.removeListener("journal:fold", wrap);
+    },
 });
 contextBridge.exposeInMainWorld("clutchSettings", {
     save: (data) => ipcRenderer.invoke("settings:save", data),

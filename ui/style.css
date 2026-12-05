@@ -1164,24 +1164,6 @@ main { display: flex; flex: 1; min-height: 0; }
 .event.compaction .hdr::before { content: none; }
 .event.compaction .body { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--muted); }
 
-/* transient "reconnecting…" chip (llm_retry): a stream attempt failed before
-   its first token and the client is retrying with backoff. Same live-block
-   treatment as the compaction notice; the accent border marks a degraded
-   stream. Removed by the UI as soon as tokens flow again or the run ends. */
-.event.llm-note {
-  counter-increment: none;
-  opacity: 0.92;
-  background: var(--code-bg);
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  padding: 10px 12px 10px 26px;
-  margin-top: 4px;
-  animation: none;
-}
-.event.llm-note::before { display: none; }
-.event.llm-note .hdr::before { content: none; }
-.event.llm-note .body { margin: 2px 0 0; font-size: var(--fs-sm); color: var(--muted); white-space: normal; }
-
 /* rendered markdown inside event bodies */
 .event .body h1, .event .body h2, .event .body h3, .event .body h4 {
   margin: 8px 0 6px; line-height: 1.3; font-weight: 700;
@@ -3107,3 +3089,7 @@ label.hidden-toggle input[type="checkbox"]:focus-visible {
 .sb-status.error   { color: var(--accent); }
 .sb-workdir { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-project { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the five facts, in one line: shrinks first, never wraps (the strip is one row) */
+.sb-facts { max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* a channel nobody has spoken about is not a verdict: it reads quieter than one
+   that was heard (journal-view.ts writes "not heard" into the title too) */

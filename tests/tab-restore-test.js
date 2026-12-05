@@ -217,8 +217,8 @@ function twoTabs(ctx) {
     ? boot.slice(restoredAt, nonRestoredAt)
     : "";
 
-  check(/const restoredTabs = state\.tabs\.length > 0 && !connLostExitPending\(\);/.test(boot),
-    "the conn-lost exit note still refuses a restore: that boot belongs to the welcome page");
+  check(/const restoredTabs = state\.tabs\.length > 0;/.test(boot),
+    "the strip is the only thing that decides a restore: a remembered tab is reopened, nothing vetoes it");
   check(/import \{[^}]*\bclaimTab\b[^}]*\} from "\.\/slots";/.test(boot) &&
         /import \{[^}]*\bshowWelcome\b[^}]*\} from "\.\/project";/.test(boot) &&
         /import \{ tabActivate \} from "\.\/tab-bar";/.test(boot),
@@ -251,7 +251,7 @@ function twoTabs(ctx) {
         /connectSSE\(""\);/.test(boot),
     "the boot that has no tabs is untouched: resolve the window's session, read the session's own resident window, resume");
   check(/if \(!restoredTabs\) \{[\s\S]{0,300}state\.activeTabId = null;/.test(boot),
-    "and it drops the remembered highlight there: the conn-lost Cancel boot opens no tab, " +
+    "and it drops the remembered highlight there: a boot that opens no tab, " +
     "so no tab may look open");
 
   // The welcome page is a VIEW of the pane, and the tab's transcript is another:

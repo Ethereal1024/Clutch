@@ -119,12 +119,22 @@ RECORD_MAX = 4096
 _CONTEXT: dict = {}
 
 
-# The part of an owner record a CLIENT can use: who holds the lock, on which
-# host, since when, and which window process claimed it — including the machine
-# that window runs on (`claim_host`), because a far side can only check a claim
-# that lives on its own machine, and must say whose machine a claim is on rather
-# than guess. Everything else in the record (boot id, start tick) is for the
-# reconciler, not for the UI.
+# The part of an owner record a CLIENT can use: which SESSION holds the lock, on
+# which host, since when, and which window process claimed it — including the
+# machine that window runs on (`claim_host`), because a far side can only check a
+# claim that lives on its own machine, and must say whose machine a claim is on
+# rather than guess. Everything else in the record (boot id, start tick) is for
+# the reconciler, not for the UI.
+#
+# ``session`` is the identity a client can LOOK UP: its own sessions are a table
+# it already holds (ui/src/host/host-core.ts windowBackends), so "is this claim
+# mine?" becomes a lookup instead of a verdict about a pid on some machine. A pid
+# and a start tick name a PROCESS — the same process can run two sessions, and a
+# client that is handed a pid can only ask its kernel whether that process still
+# exists, never WHOSE it is. The id is the holder's own name for itself: the
+# supervisor generates it, the session is told it at spawn, and every lock record
+# it writes carries it (server.py --session-id → set_context). A record without
+# one (an older build) is doubt, exactly like a record without a claim pid.
 #
 # ``claim_start`` is in the list because a WITNESS has to name the claim exactly:
 # the client's machine answers "pid P started at tick S on host H is gone", and
@@ -133,7 +143,7 @@ _CONTEXT: dict = {}
 # of the summary would force the client to witness by (host, pid) alone — the
 # bare-pid check this module exists to avoid, one recycled pid away from proving
 # the wrong window gone.
-OWNER_FIELDS = ("pid", "host", "since", "claim", "claim_host", "claim_pid", "claim_start", "port")
+OWNER_FIELDS = ("pid", "host", "since", "claim", "session", "claim_host", "claim_pid", "claim_start", "port")
 
 
 def owner_summary(record: dict | None) -> dict | None:

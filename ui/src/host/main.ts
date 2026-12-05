@@ -88,6 +88,11 @@ const hostCore = createHostCore({
   log: tunnelLog,
 });
 
+// The tunnel is ONE socket and several tabs may be riding it, so the shell wires
+// the hop author's seam once: the tunnel finds the documents a hop belongs in,
+// and stays the only writer of `hop` (ui/src/host/ssh-tunnel.ts).
+tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+
 // ---- what a failed run:* answer says ----------------------------------------
 //
 // A run that could not REACH its session is not a run that failed. Node's fetch
@@ -570,6 +575,39 @@ if (!app.requestSingleInstanceLock()) {
     });
     ipcMain.on("win:close", (e) => BrowserWindow.fromWebContents(e.sender)?.close());
 
+    // ---- the page's own report (journal.ts's `viewer` fact) ----
+    //
+    // Whether a page is watching is something ONLY the page knows: a phone's
+    // screen going dark, a frozen tab, a window being unloaded. The host used to
+    // infer it from a silent stream and a paused timer, and the inference is what
+    // turned "the user put the phone down" into "connection lost". So the report
+    // is a fact handed up, and the fold it produces comes back down on
+    // `journal:fold` like every other author's.
+    //
+    // `send`, not `invoke`: a pagehide must not wait for an answer it will never
+    // read, and a lost report is a lost sentence — not a broken page.
+    ipcMain.on("page:fact", (e, slotId, value, cause) => {
+      const slot = typeof slotId === "string" ? slotId : "";
+      try {
+        const journal = hostCore.journalFor(e.sender, slot);
+        if (!journal) return;
+        journal.writer("page").emit(String(value || ""), {
+          cause: cause == null || cause === "" ? null : String(cause),
+        });
+      } catch (err) {
+        tunnelLog(`[journal] page fact refused for slot ${slotKey(e.sender.id, slot)}: ${(err && err.message) || err}`);
+      }
+    });
+
+    // The document as it stands, for a page that has just attached: a push only
+    // exists once a fact happens, and a reloaded tab must not paint "not heard"
+    // over facts the host already knows. Read-only: the page asks, the host
+    // answers with its own fold (never a page-side reconstruction).
+    ipcMain.handle("journal:now", (e, slotId) => {
+      const journal = hostCore.journalFor(e.sender, typeof slotId === "string" ? slotId : "");
+      return journal ? journal.fold() : null;
+    });
+
     ipcMain.handle("api:base", async (e, slotId) => {
       const slot = typeof slotId === "string" ? slotId : "";
       try {
@@ -956,7 +994,8 @@ if (!app.requestSingleInstanceLock()) {
       return { ok: true, url: proof.url, from: hereId, kept: left.keptId };
     });
 
-    // ONE window leaving its session (the conn-lost dialog's Cancel): release
+    // ONE window leaving its session (a window closing, or a tab being closed):
+    // release
     // what THIS renderer holds — the main process knows which window asked, so a
     // renderer cannot name another one — and stop the tunnel only when nobody is
     // left on it. Stopping it unconditionally is what made one window's Cancel
@@ -1062,6 +1101,13 @@ if (!app.requestSingleInstanceLock()) {
           onEvent: (ev) => {
             if (!wc.isDestroyed()) wc.send("run:event", { slotId, event: ev });
           },
+          // the `lock` author's document and the two identities it must name
+          // (journal.ts: a claim without a session and a project is not a fact).
+          // Asked at EMIT time: the claim a window holds is the one that is
+          // bound NOW, not the one it had when this loop was built.
+          journalFor: () => hostCore.journalFor(wc, slotId),
+          session: () => hostCore.sessionIdFor(winId, slotId),
+          slot: slotId,
           warn: (msg) => tunnelLog(`[run] slot ${key}: ${msg}`),
         });
       try {
@@ -1284,9 +1330,9 @@ if (!app.requestSingleInstanceLock()) {
       const key = endedId == null ? "" : String(endedId);
       lostSlots.set(key, affected);
       // and the ENGINE acts on it: a window that is minimized/backgrounded is
-      // throttled by the platform, so its own renderer-side redial ladder is
-      // parked (ui/js/conn-lost.js connLostArm) — this notification alone used to
-      // leave the hop dead until somebody looked at the window
+      // throttled by the platform, and the ladder that used to live in the page
+      // (since deleted) was parked with it — this notification alone used to leave
+      // the hop dead until somebody looked at the window
       ladderFor(endedId).hopLost();
       const lost = new Set(affected.map((s) => s.winId));
       for (const w of BrowserWindow.getAllWindows()) {

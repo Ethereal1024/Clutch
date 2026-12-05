@@ -1,13 +1,13 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 1fa5868259832c65dad7e9a0aea58e4aa897a6bbf284bbacaeae5ebfbf15769f
+// sources sha256: 673cef62a922776ebc1823e53be86dd6a5fa46a9df7673e5234e0a5ae4242187
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
   (function() {
     "use strict";
     const root = typeof window !== "undefined" ? window : globalThis;
-    function expose(name, api) {
-      if (!root[name]) root[name] = api;
+    function expose(name, api2) {
+      if (!root[name]) root[name] = api2;
     }
     function resolveBase() {
       if (root.CLUTCH_BRIDGE_BASE) return String(root.CLUTCH_BRIDGE_BASE).replace(/\/+$/, "") + "/";
@@ -80,7 +80,7 @@
       // the slotId names one tab's session (absent = the window's default slot)
       baseUrl: (slotId) => call("clutchApi", "baseUrl", [slotId]),
       slotStatus: (slotId) => call("clutchApi", "slotStatus", [slotId]),
-      // this window leaving its session (the conn-lost dialog's Cancel). The host
+      // this window leaving one of its sessions (a closed tab, slots.ts). The host
       // knows which window is asking — on the phone there is exactly one — so the
       // bridge route takes no window id and the renderer cannot name another one.
       // The slotId only names WHICH of this page's sessions is leaving.
@@ -94,7 +94,17 @@
       // settle a claim whose window may be gone: same verb, same three arguments,
       // as the desktop preload (the bridge host decides with its own procstat)
       settleClaim: (slotId, project, owner) => call("clutchApi", "settleClaim", [slotId, project, owner]),
-      onBaseChanged: (cb) => subscribe("backend:base-changed", cb)
+      // The page's own fact (journal.ts `viewer`): this page is the only thing that
+      // knows whether it can be seen, and the cause is one it can name. host.js on
+      // the bridge turns this into a journal write, exactly as the desktop preload's
+      // `page:fact` does — so the phone has a `viewer` author too.
+      reportViewer: (slotId, value, cause) => call("clutchApi", "reportViewer", [slotId, value, cause]),
+      // the document as it stands now (a push only exists once a fact happens)
+      foldOf: (slotId) => call("clutchApi", "foldOf", [slotId]),
+      onBaseChanged: (cb) => subscribe("backend:base-changed", cb),
+      // The host's fold for one slot — { slotId, fold, seq } — the document the page
+      // paints. Pushed through the same multiplexed stream as every other channel.
+      onJournalFold: (cb) => subscribe("journal:fold", cb)
     });
     expose("clutchSettings", {
       save: (data) => call("clutchSettings", "save", [data]),
@@ -164,105 +174,6 @@
       onProgress: (cb) => subscribe("tunnel:progress", cb)
     });
   })();
-
-  // src/renderer/dom.ts
-  var $ = (s) => document.querySelector(s);
-
-  // src/renderer/els.ts
-  var els = {
-    task: $("#task-input"),
-    run: $("#run-btn"),
-    mode: $("#mode-btn"),
-    trust: $("#trust-btn"),
-    claim: $("#claim-pill"),
-    status: $("#status"),
-    tree: $("#tree"),
-    workspace: $("#sb-workdir")
-  };
-  var stream = $("#stream");
-  var eventsEl = document.getElementById("events");
-
-  // src/renderer/env.ts
-  var agentMode = localStorage.getItem("clutch_mode") || "work";
-  var phoneShell = (() => {
-    const s = globalThis.clutchShell;
-    return s && typeof s.installApk === "function" ? s : null;
-  })();
-  var IS_ANDROID = !!phoneShell;
-  function setMode(mode) {
-    agentMode = mode === "chat" ? "chat" : "work";
-    localStorage.setItem("clutch_mode", agentMode);
-    els.mode.textContent = agentMode;
-    els.mode.classList.toggle("chat-mode", agentMode === "chat");
-    els.mode.title = agentMode === "chat" ? "chat: read-only analysis \xB7 click for work mode (full access). Applies to the next run." : "work: full access \xB7 click for chat mode (read-only analysis). Applies to the next run.";
-  }
-
-  // src/renderer/settings-source.ts
-  var answer = null;
-  var failure = "";
-  var asked = null;
-  var listeners = [];
-  function hostSettings() {
-    return answer;
-  }
-  function hostSettingsFailure() {
-    return failure;
-  }
-  function notify() {
-    for (const cb of listeners.slice()) {
-      try {
-        cb(answer);
-      } catch (e) {
-      }
-    }
-  }
-  function onHostSettings(cb) {
-    listeners.push(cb);
-    return () => {
-      const i = listeners.indexOf(cb);
-      if (i >= 0) listeners.splice(i, 1);
-    };
-  }
-  function readHostSettings(opts) {
-    const force = !!(opts && opts.force);
-    if (!force) {
-      if (answer || failure) return Promise.resolve(answer);
-      if (asked) return asked;
-    }
-    const door = window.clutchSettings;
-    if (!door || typeof door.read !== "function") {
-      failure = "this shell cannot be asked what its settings file holds";
-      notify();
-      return Promise.resolve(null);
-    }
-    asked = Promise.resolve().then(() => door.read()).then(
-      (reply) => {
-        asked = null;
-        if (!reply || reply.ok === false) {
-          failure = reply && reply.error || "the host did not answer";
-          answer = null;
-        } else {
-          answer = reply.settings || null;
-          failure = "";
-        }
-        notify();
-        return answer;
-      },
-      (e) => {
-        asked = null;
-        failure = e && e.message || String(e);
-        answer = null;
-        notify();
-        return null;
-      }
-    );
-    return asked;
-  }
-  function noteHostSettings(settings) {
-    answer = Object.assign({}, answer || {}, settings || {});
-    failure = "";
-    notify();
-  }
 
   // src/renderer/state.ts
   var state = {
@@ -351,11 +262,123 @@
     thinkingContent: "",
     // live "compressing context" block (compaction_delta)
     compactionEl: null,
-    // live "reconnecting…" chip (llm_retry), removed once the stream resumes
-    retryNoteEl: null,
     // the block currently collecting consecutive tool_calls (for merging)
     toolGroupEl: null
   };
+
+  // src/renderer/app.ts
+  var SUPERVISOR_BASE = "http://127.0.0.1:8890";
+  var DEFAULT_BASE = SUPERVISOR_BASE;
+  async function hostSessionUrl(slot = "") {
+    if (!(window.clutchApi && window.clutchApi.baseUrl)) return null;
+    try {
+      const b = await window.clutchApi.baseUrl(slot);
+      const clean = b ? String(b).replace(/\/+$/, "") : "";
+      if (clean && clean !== SUPERVISOR_BASE) return clean;
+    } catch {
+    }
+    return null;
+  }
+  var API_BASE_WAIT_MS = 2400;
+  async function resolveApiBase() {
+    if (!(window.clutchApi && window.clutchApi.baseUrl)) return state.apiBase;
+    const adopt = (url) => {
+      state.apiBase = url;
+      DEFAULT_BASE = url;
+      return url;
+    };
+    const first = await hostSessionUrl();
+    if (first) return adopt(first);
+    const onBase = window.clutchApi.onBaseChanged;
+    if (typeof onBase !== "function") return state.apiBase;
+    return await new Promise((resolve) => {
+      let settled = false;
+      let off = () => {
+      };
+      let timer2 = null;
+      const finish = (url) => {
+        if (settled) return;
+        settled = true;
+        if (timer2) clearTimeout(timer2);
+        try {
+          off();
+        } catch (e) {
+        }
+        resolve(url ? adopt(url) : state.apiBase);
+      };
+      timer2 = setTimeout(() => {
+        hostSessionUrl().then((url) => finish(url));
+      }, API_BASE_WAIT_MS);
+      off = onBase((change) => {
+        const slotId = change && typeof change === "object" ? change.slotId || "" : "";
+        const url = change && typeof change === "object" ? change.url : change;
+        if (slotId) return;
+        if (url) finish(String(url));
+      });
+      hostSessionUrl().then((url) => {
+        if (url) finish(url);
+      });
+    });
+  }
+  function noBackend() {
+    const e = new Error("no backend URL yet \u2014 the session is still starting");
+    e.code = "no_backend";
+    return e;
+  }
+  async function apiFetch(path, { method = "GET", body, base = state.apiBase, timeout = 3e4, signal } = {}) {
+    if (!base) throw noBackend();
+    const ctl = new AbortController();
+    const timer2 = setTimeout(() => ctl.abort(), timeout);
+    const onAbort = () => {
+      try {
+        ctl.abort();
+      } catch (e) {
+      }
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort);
+    }
+    let r;
+    try {
+      r = await fetch(base + path, body === void 0 ? { method, signal: ctl.signal } : {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctl.signal
+      });
+    } finally {
+      clearTimeout(timer2);
+      if (signal) signal.removeEventListener("abort", onAbort);
+    }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || data.error) {
+      const e = new Error(data.error || r.status);
+      e.code = data.code || null;
+      e.status = r.status;
+      if (data.owner) e.owner = data.owner;
+      if (data.project) e.project = data.project;
+      throw e;
+    }
+    return data;
+  }
+
+  // src/renderer/dom.ts
+  var $ = (s) => document.querySelector(s);
+
+  // src/renderer/els.ts
+  var els = {
+    task: $("#task-input"),
+    run: $("#run-btn"),
+    mode: $("#mode-btn"),
+    trust: $("#trust-btn"),
+    claim: $("#claim-pill"),
+    status: $("#status"),
+    tree: $("#tree"),
+    workspace: $("#sb-workdir")
+  };
+  var stream = $("#stream");
+  var eventsEl = document.getElementById("events");
 
   // src/renderer/pane.ts
   var HOP_SHARE = 0.4;
@@ -383,7 +406,7 @@
     };
   }
   var pane = paneWelcome();
-  var listeners2 = [];
+  var listeners = [];
   function currentPane() {
     return pane;
   }
@@ -400,13 +423,13 @@
     return pane.view === "load";
   }
   function onPaneChange(fn) {
-    listeners2.push(fn);
+    listeners.push(fn);
   }
   function setPane(next) {
     const was = pane;
     pane = next;
     render();
-    for (const fn of listeners2) fn(pane);
+    for (const fn of listeners) fn(pane);
     if (was.view === "load" && next.view !== "load") {
       const events = byId("events");
       if (events) events.dispatchEvent(new CustomEvent("clutch:pane-settled"));
@@ -554,21 +577,1061 @@
     setProgress({ pct: end, note: pane.progress ? pane.progress.note : "" });
   }
 
-  // src/renderer/loop-notes.ts
-  var NOTE_PROSE = {
-    empty_response: "the model returned no visible text \u2014 asking again",
-    max_tokens: "the response hit max_tokens \u2014 asking again, more concisely"
-  };
-  var LEGACY_NOTE_PROSE = [
-    [/^Your previous reply contained no visible text/, "empty_response"],
-    [/^ERROR: The previous response hit the max_tokens limit/, "max_tokens"]
-  ];
-  function loopNoteKind(ev, said = "") {
-    if (ev && ev.note) return String(ev.note);
-    const text = String(said == null ? "" : said);
-    for (const [re, kind] of LEGACY_NOTE_PROSE) if (re.test(text)) return kind;
-    return "";
+  // src/renderer/markdown.ts
+  var MATH_RE = /\$\$[\s\S]*?\$\$|\$[^$\n]*\$/;
+  function typesetMath(el) {
+    if (typeof MathJax === "undefined" || typeof MathJax.typesetPromise !== "function") return;
+    if (!el || !MATH_RE.test(el.textContent)) return;
+    MathJax.typesetPromise([el]).then(() => autoScroll()).catch(() => {
+    });
   }
+  function hasMathText(el) {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll("pre, code").forEach((n) => n.remove());
+    return MATH_RE.test(clone.textContent);
+  }
+  async function typesetProgressively(root, onPct) {
+    if (typeof MathJax === "undefined" || typeof MathJax.typesetPromise !== "function") return;
+    const blocks = Array.from(root.querySelectorAll(".event.text .body, .event.user .body")).filter(hasMathText);
+    if (!blocks.length) return;
+    for (let i = 0; i < blocks.length; i++) {
+      try {
+        await MathJax.typesetPromise([blocks[i]]);
+      } catch (e) {
+      }
+      onPct((i + 1) / blocks.length);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  var hlCache = /* @__PURE__ */ new Map();
+  var HL_CACHE_MAX = 64;
+  var HL_STREAM_MAX = 16384;
+  var HL_CACHE_MAX_SRC = 131072;
+  function highlightCode(root, streaming = false) {
+    if (typeof hljs === "undefined" || !root) return;
+    root.querySelectorAll("pre code").forEach((el) => {
+      const src = el.textContent;
+      const cached = hlCache.get(src);
+      if (cached !== void 0) {
+        if (el.innerHTML !== cached) el.innerHTML = cached;
+        return;
+      }
+      if (streaming && src.length > HL_STREAM_MAX) return;
+      try {
+        hljs.highlightElement(el);
+        if (src.length <= HL_CACHE_MAX_SRC) {
+          if (hlCache.size >= HL_CACHE_MAX) hlCache.delete(hlCache.keys().next().value);
+          hlCache.set(src, el.innerHTML);
+        }
+      } catch (e) {
+      }
+    });
+    renderMermaid(root, streaming).catch((e) => console.warn("[mermaid]", e));
+  }
+  var mermaidInitialized = false;
+  var mermaidCache = /* @__PURE__ */ new Map();
+  function isLastElement(pre) {
+    let n = pre.nextSibling;
+    while (n) {
+      if (n.nodeType === 1) return false;
+      if (n.nodeType === 3 && n.textContent.trim()) return false;
+      n = n.nextSibling;
+    }
+    return true;
+  }
+  function initMermaidTheme() {
+    try {
+      const cssValue = (name) => (getComputedStyle(document.documentElement).getPropertyValue(name) || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\s+/g, " ").trim();
+      const accent = cssValue("--accent") || "#EF4444";
+      const diagramFont = cssValue("--font-display") || "sans-serif";
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "dark",
+        securityLevel: "strict",
+        themeVariables: {
+          fontFamily: diagramFont,
+          // strokes & lines: accent red
+          lineColor: accent,
+          primaryBorderColor: accent,
+          secondaryBorderColor: accent,
+          tertiaryBorderColor: accent,
+          // sequence diagram
+          actorBorder: accent,
+          actorLineColor: accent,
+          signalColor: accent,
+          labelBoxBorderColor: accent,
+          noteBorderColor: accent,
+          activationBorderColor: accent,
+          // gantt: active = red fill, planned = grey, done = darker grey
+          taskBorderColor: accent,
+          taskBkgColor: "#2d2d33",
+          taskBkg: "#2d2d33",
+          // harmless alias for any theme that reads it
+          taskTextColor: "#d4d4d8",
+          taskTextLightColor: "#d4d4d8",
+          activeTaskBorderColor: accent,
+          activeTaskBkgColor: accent,
+          activeTaskBkg: accent,
+          activeTaskTextColor: "#0F0F10",
+          doneTaskBorderColor: "#52525b",
+          doneTaskBkgColor: "#1c1c1f",
+          doneTaskBkg: "#1c1c1f",
+          doneTaskTextColor: "#a1a1aa",
+          todayLineColor: accent,
+          // clusters / subgraphs
+          clusterBorder: accent,
+          // state diagrams: also override the outer container's legacy border1
+          stateBorder: accent,
+          border1: accent,
+          // fills & labels: neutral dark greys
+          noteBkgColor: "#1c1c1f",
+          noteTextColor: "#d4d4d8",
+          edgeLabelBackground: "#1c1c1f",
+          clusterBkg: "#1c1c1f",
+          taskTextOutsideColor: "#a1a1aa",
+          activationBkgColor: "#27272a",
+          // pie: first slice red, rest grayscale (pie0 unused)
+          pie1: accent,
+          pie2: "#27272a",
+          pie3: "#3f3f46",
+          pie4: "#52525b",
+          pie5: "#71717a",
+          pie6: "#8b8b94",
+          pie7: "#a1a1aa",
+          pie8: "#b8b8c0",
+          pie9: "#c9c9d0",
+          pie10: "#d4d4d8",
+          pie11: "#e0e0e4",
+          pie12: "#ededf0",
+          // git graphs: grayscale + red (git0-git7)
+          git0: accent,
+          git1: "#71717a",
+          git2: "#d4d4d8",
+          git3: "#3f3f46",
+          git4: "#a1a1aa",
+          git5: "#27272a",
+          git6: "#b8b8c0",
+          git7: "#52525b"
+        }
+      });
+      mermaid.parseError = (err) => console.warn("[mermaid]", err);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  async function renderMermaid(root, streaming = false) {
+    if (typeof mermaid === "undefined" || !root) return;
+    if (!mermaidInitialized) {
+      mermaidInitialized = true;
+      if (!initMermaidTheme()) return;
+    }
+    const pending = [];
+    for (const code of root.querySelectorAll("pre code.language-mermaid")) {
+      const pre = code.parentElement;
+      if (!pre) continue;
+      const src = code.textContent;
+      if (pre.dataset.mermaidSrc === src) continue;
+      const cached = mermaidCache.get(src);
+      if (cached) {
+        pre.classList.add("mermaid-rendered");
+        pre.textContent = "";
+        pre.insertAdjacentHTML("beforeend", cached);
+        pre.dataset.mermaidSrc = src;
+        continue;
+      }
+      if (streaming && isLastElement(pre)) continue;
+      let parsed = true;
+      let parseErr = null;
+      try {
+        parsed = await mermaid.parse(src);
+      } catch (e) {
+        parsed = false;
+        parseErr = e;
+      }
+      if (!parsed) {
+        showMermaidError(pre, parseErr);
+        pre.dataset.mermaidSrc = src;
+        continue;
+      }
+      pre.dataset.mermaidSrc = src;
+      pending.push({ pre, src });
+    }
+    for (const { pre, src } of pending) {
+      mermaid.render("mmd-" + Math.random().toString(36).slice(2), src).then(({ svg }) => {
+        let target = null;
+        for (const el of root.querySelectorAll("pre code.language-mermaid")) {
+          if (el.textContent === src) {
+            target = el.parentElement;
+            break;
+          }
+        }
+        if (!target) return;
+        if (/Parse error on line|Lexical error on line|Syntax error in text|Parse error[:\s]/.test(svg)) {
+          showMermaidError(target, null);
+          delete target.dataset.mermaidSrc;
+          return;
+        }
+        if (mermaidCache.size > 100) mermaidCache.clear();
+        mermaidCache.set(src, svg);
+        target.classList.add("mermaid-rendered");
+        target.textContent = "";
+        target.insertAdjacentHTML("beforeend", svg);
+        target.dataset.mermaidSrc = src;
+        if (state.followTail) autoScroll();
+      }).catch((e) => {
+        if (pre.isConnected) {
+          showMermaidError(pre, e);
+          delete pre.dataset.mermaidSrc;
+        }
+      });
+    }
+  }
+  function showMermaidError(pre, detail) {
+    if (!pre || !pre.classList) return;
+    pre.classList.add("mermaid-failed");
+    if (!pre.querySelector(".mermaid-error")) {
+      const tip = document.createElement("div");
+      tip.className = "mermaid-error";
+      tip.textContent = "Invalid diagram syntax; the original code was kept.";
+      const msg = detail && (detail.message || String(detail));
+      if (msg) tip.title = "mermaid: " + msg;
+      pre.appendChild(tip);
+    }
+  }
+
+  // src/renderer/env.ts
+  var agentMode = localStorage.getItem("clutch_mode") || "work";
+  var phoneShell = (() => {
+    const s = globalThis.clutchShell;
+    return s && typeof s.installApk === "function" ? s : null;
+  })();
+  var IS_ANDROID = !!phoneShell;
+  function setMode(mode) {
+    agentMode = mode === "chat" ? "chat" : "work";
+    localStorage.setItem("clutch_mode", agentMode);
+    els.mode.textContent = agentMode;
+    els.mode.classList.toggle("chat-mode", agentMode === "chat");
+    els.mode.title = agentMode === "chat" ? "chat: read-only analysis \xB7 click for work mode (full access). Applies to the next run." : "work: full access \xB7 click for chat mode (read-only analysis). Applies to the next run.";
+  }
+
+  // src/renderer/settings-source.ts
+  var answer = null;
+  var failure = "";
+  var asked = null;
+  var listeners2 = [];
+  function hostSettings() {
+    return answer;
+  }
+  function hostSettingsFailure() {
+    return failure;
+  }
+  function notify() {
+    for (const cb of listeners2.slice()) {
+      try {
+        cb(answer);
+      } catch (e) {
+      }
+    }
+  }
+  function onHostSettings(cb) {
+    listeners2.push(cb);
+    return () => {
+      const i = listeners2.indexOf(cb);
+      if (i >= 0) listeners2.splice(i, 1);
+    };
+  }
+  function readHostSettings(opts) {
+    const force = !!(opts && opts.force);
+    if (!force) {
+      if (answer || failure) return Promise.resolve(answer);
+      if (asked) return asked;
+    }
+    const door = window.clutchSettings;
+    if (!door || typeof door.read !== "function") {
+      failure = "this shell cannot be asked what its settings file holds";
+      notify();
+      return Promise.resolve(null);
+    }
+    asked = Promise.resolve().then(() => door.read()).then(
+      (reply) => {
+        asked = null;
+        if (!reply || reply.ok === false) {
+          failure = reply && reply.error || "the host did not answer";
+          answer = null;
+        } else {
+          answer = reply.settings || null;
+          failure = "";
+        }
+        notify();
+        return answer;
+      },
+      (e) => {
+        asked = null;
+        failure = e && e.message || String(e);
+        answer = null;
+        notify();
+        return null;
+      }
+    );
+    return asked;
+  }
+  function noteHostSettings(settings) {
+    answer = Object.assign({}, answer || {}, settings || {});
+    failure = "";
+    notify();
+  }
+
+  // src/renderer/stream-text.ts
+  function createAgentTextBlock() {
+    const wrap = document.createElement("div");
+    wrap.className = "event text";
+    wrap.innerHTML = '<div class="hdr">agent</div><div class="body"></div>';
+    return wrap;
+  }
+  var textRenderLast = 0;
+  var TEXT_RENDER_MIN_MS = 120;
+  function renderTextBlock(force = false) {
+    state.textRenderRaf = 0;
+    const now = performance.now();
+    if (!force && now - textRenderLast < TEXT_RENDER_MIN_MS) {
+      state.textRenderRaf = requestAnimationFrame(() => renderTextBlock(false));
+      return;
+    }
+    textRenderLast = now;
+    if (!state.lastTextEl) return;
+    paintTextBlock(state.lastTextEl, state.lastTextContent, force);
+    autoScroll();
+  }
+  function paintTextBlock(el, text, settled = false) {
+    const bodyEl = el.querySelector(".body");
+    if (!bodyEl) return;
+    bodyEl.innerHTML = renderMarkdown(text);
+    el._mathDone = false;
+    highlightCode(el, true);
+    if (settled && !paneLoading()) {
+      typesetMath(el);
+      el._mathDone = true;
+    }
+  }
+  function scheduleTextRender() {
+    if (state.textRenderRaf) return;
+    state.textRenderRaf = requestAnimationFrame(() => renderTextBlock(false));
+  }
+  function flushTextRender() {
+    if (state.textRenderRaf) {
+      cancelAnimationFrame(state.textRenderRaf);
+      renderTextBlock(true);
+    } else if (state.lastTextEl && !state.lastTextEl._mathDone && !paneLoading()) {
+      typesetMath(state.lastTextEl);
+      state.lastTextEl._mathDone = true;
+    }
+  }
+  var thinkingRenderLast = 0;
+  var THINKING_RENDER_MIN_MS = 120;
+  function renderThinkingBlock(force = false) {
+    state.thinkingRenderRaf = 0;
+    if (!state.thinkingEl) return;
+    const now = performance.now();
+    if (!force && now - thinkingRenderLast < THINKING_RENDER_MIN_MS) {
+      state.thinkingRenderRaf = requestAnimationFrame(() => renderThinkingBlock(false));
+      return;
+    }
+    thinkingRenderLast = now;
+    const label = state.thinkingEl.querySelector(".thinking-label");
+    if (label) label.textContent = "thinking\u2026 " + state.thinkingContent.length + " chars";
+    const full = state.thinkingEl.querySelector(".thinking-full");
+    if (!full) return;
+    full._content = state.thinkingContent;
+    const fold = state.thinkingEl.querySelector(".fold");
+    if (fold && foldOpen(fold)) {
+      const drawn = full._drawn;
+      if (typeof drawn === "number" && drawn > 0 && drawn <= state.thinkingContent.length) {
+        const add = state.thinkingContent.slice(drawn);
+        if (add) full.appendChild(document.createTextNode(add));
+      } else {
+        full.textContent = state.thinkingContent;
+      }
+      full._drawn = state.thinkingContent.length;
+    }
+    autoScroll();
+  }
+  function scheduleThinkingRender() {
+    if (state.thinkingRenderRaf) return;
+    state.thinkingRenderRaf = requestAnimationFrame(() => renderThinkingBlock(false));
+  }
+  function flushThinkingRender() {
+    if (!state.thinkingRenderRaf) return;
+    cancelAnimationFrame(state.thinkingRenderRaf);
+    renderThinkingBlock(true);
+  }
+  var ARRIVE_EASE = "cubic-bezier(.23, 1, .32, 1)";
+  var LEAVE_EASE = "cubic-bezier(.4, 0, 1, 1)";
+  var FOLD_MS = 200;
+  var FOLD_SIZE_MS = 420;
+  var FOLD_PX = 1e3;
+  function foldContentPx(fold) {
+    const inner = fold.firstElementChild;
+    return inner && typeof inner.scrollHeight === "number" ? inner.scrollHeight : 0;
+  }
+  function foldMoveMs(fold) {
+    const px = foldContentPx(fold);
+    return Math.max(FOLD_MS, Math.min(FOLD_SIZE_MS, Math.round(px * FOLD_SIZE_MS / FOLD_PX)));
+  }
+  function foldProgress(el) {
+    const anim = el && el._foldAnim;
+    const timing = anim && anim.effect && anim.effect.getComputedTiming ? anim.effect.getComputedTiming() : null;
+    return timing && typeof timing.progress === "number" ? timing.progress : 1;
+  }
+  function foldBody(fold) {
+    const inner = fold.firstElementChild;
+    const body = inner ? inner.firstElementChild : null;
+    return body && body.classList && body.classList.contains("fold-body") ? body : null;
+  }
+  function foldHead(fold) {
+    const head = fold.previousElementSibling;
+    return head && head.classList && head.classList.contains("turn-fold-head") ? head : null;
+  }
+  function headLag(fold) {
+    const block = fold.parentElement;
+    if (!block) return 0;
+    const pane2 = stream.getBoundingClientRect();
+    return Math.max(0, pane2.top + stream.clientTop - block.getBoundingClientRect().top);
+  }
+  var foldScrollHold = 0;
+  function foldHoldsScroll() {
+    return foldScrollHold > 0;
+  }
+  function giveBack(fold) {
+    if (!fold._scrollLag) return;
+    stream.scrollTop = fold._scrollFrom - fold._scrollLag * foldProgress(fold);
+  }
+  function stopGiveBack(fold) {
+    if (fold._scrollRaf) cancelAnimationFrame(fold._scrollRaf);
+    fold._scrollRaf = 0;
+    if (fold._scrollHold) {
+      foldScrollHold--;
+      fold._scrollHold = false;
+    }
+  }
+  function cancelFoldAnim(el) {
+    if (el._foldAnim) {
+      try {
+        el._foldAnim.cancel();
+      } catch (e) {
+      }
+    }
+    el._foldAnim = null;
+    if (el._bodyAnim) {
+      try {
+        el._bodyAnim.cancel();
+      } catch (e) {
+      }
+    }
+    el._bodyAnim = null;
+    stopGiveBack(el);
+  }
+  function animateFold(el, from, to, onDone) {
+    cancelFoldAnim(el);
+    el.style.overflowY = "hidden";
+    el.style.height = from + "px";
+    const settle = () => {
+      cancelFoldAnim(el);
+      onDone();
+      if (state.followTail && !paneLoading()) autoScroll();
+    };
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.style.height = to + "px";
+      settle();
+      return;
+    }
+    const anim = el.animate(
+      [{ height: from + "px" }, { height: to + "px" }],
+      { duration: FOLD_MS, easing: to >= from ? ARRIVE_EASE : LEAVE_EASE, fill: "forwards" }
+    );
+    el._foldAnim = anim;
+    anim.onfinish = settle;
+    followTailDuring(anim);
+  }
+  function resetFold(el) {
+    el.style.height = "";
+    el.style.overflowY = "";
+  }
+  function expandDiff(pre) {
+    const start = pre.offsetHeight;
+    pre.classList.remove("diff-collapsed");
+    const target = Math.min(pre.scrollHeight, 320);
+    animateFold(pre, start, target, () => resetFold(pre));
+  }
+  function collapseDiff(pre) {
+    animateFold(pre, pre.offsetHeight, 140, () => {
+      pre.classList.add("diff-collapsed");
+      resetFold(pre);
+    });
+  }
+  function wrapFold(contentEl, open = false) {
+    const inner = document.createElement("div");
+    inner.className = "fold-inner";
+    inner.appendChild(contentEl);
+    const fold = document.createElement("div");
+    fold._open = open;
+    fold.className = open ? "fold open" : "fold hidden";
+    fold.appendChild(inner);
+    return fold;
+  }
+  function reducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+  function followTailDuring(anim) {
+    let raf = requestAnimationFrame(function tick2() {
+      if (state.followTail && !paneLoading()) autoScroll();
+      raf = requestAnimationFrame(tick2);
+    });
+    const stop2 = () => cancelAnimationFrame(raf);
+    anim.addEventListener("finish", stop2, { once: true });
+    anim.addEventListener("cancel", stop2, { once: true });
+  }
+  function foldFraction(fold) {
+    if (!fold._foldAnim || typeof fold._foldFrom !== "number") {
+      return foldOpen(fold) ? 1 : 0;
+    }
+    return fold._foldFrom + (fold._foldTo - fold._foldFrom) * foldProgress(fold);
+  }
+  function foldBodyY(fold) {
+    if (typeof fold._bodyFrom !== "number") return 0;
+    return fold._bodyFrom + (fold._bodyTo - fold._bodyFrom) * foldProgress(fold);
+  }
+  function foldOpen(fold) {
+    return fold._open === true;
+  }
+  function foldAnim(fold, open, onDone = null) {
+    const from = foldFraction(fold);
+    const fromY = foldBodyY(fold);
+    const to = open ? 1 : 0;
+    cancelFoldAnim(fold);
+    fold.classList.remove("hidden");
+    fold.classList.add("open");
+    const size = foldContentPx(fold);
+    const at = (f) => Math.round(size * f) + "px";
+    fold.style.gridTemplateRows = "1fr";
+    fold.style.height = at(from);
+    const body = foldBody(fold);
+    const lag = open || !foldHead(fold) ? 0 : headLag(fold);
+    fold._open = open;
+    fold.classList.toggle("open", open);
+    if (reducedMotion()) {
+      fold.style.height = "";
+      fold.style.gridTemplateRows = "";
+      if (!open) fold.classList.add("hidden");
+      if (lag) stream.scrollTop -= lag;
+      if (open) autoScroll();
+      queueStuck();
+      if (onDone) onDone();
+      return;
+    }
+    const ms = foldMoveMs(fold);
+    const easing = open || body ? ARRIVE_EASE : LEAVE_EASE;
+    const anim = fold.animate(
+      [
+        { height: at(from), opacity: 1 },
+        { height: at(to), opacity: open || body ? 1 : 0 }
+      ],
+      { duration: ms, easing }
+    );
+    fold._foldAnim = anim;
+    fold._foldFrom = from;
+    fold._foldTo = to;
+    fold._foldTarget = open;
+    fold._scrollFrom = stream.scrollTop;
+    fold._scrollLag = lag;
+    if (lag > 1) {
+      foldScrollHold++;
+      fold._scrollHold = true;
+      const trackScroll = () => {
+        giveBack(fold);
+        fold._scrollRaf = requestAnimationFrame(trackScroll);
+      };
+      fold._scrollRaf = requestAnimationFrame(trackScroll);
+    }
+    if (body) {
+      fold._bodyFrom = fromY;
+      fold._bodyTo = open ? 0 : -size;
+      fold._bodyAnim = body.animate(
+        [
+          { transform: "translateY(" + fromY + "px)" },
+          { transform: "translateY(" + fold._bodyTo + "px)" }
+        ],
+        { duration: ms, easing }
+      );
+    }
+    anim.onfinish = () => {
+      fold._foldAnim = null;
+      giveBack(fold);
+      fold._scrollLag = 0;
+      stopGiveBack(fold);
+      fold.style.height = "";
+      fold.style.gridTemplateRows = "";
+      fold._bodyAnim = null;
+      fold._bodyFrom = fold._bodyTo = 0;
+      if (!open) fold.classList.add("hidden");
+      if (onDone) onDone();
+      queueStuck();
+    };
+    if (open) followTailDuring(anim);
+    queueStuck();
+  }
+  function landFold(el) {
+    const open = el._foldTarget !== false;
+    cancelFoldAnim(el);
+    el.style.height = "";
+    el.style.gridTemplateRows = "";
+    el.style.overflowY = "";
+    el._foldFrom = el._foldTo = 0;
+    el._scrollLag = 0;
+    if (el.classList.contains("fold")) {
+      el._open = open;
+      el.classList.toggle("open", open);
+      el.classList.toggle("hidden", !open);
+    }
+  }
+  function landFoldsIn(root) {
+    for (const el of Array.from(root.querySelectorAll(".fold, pre"))) {
+      if (el.style.height || el.style.gridTemplateRows) landFold(el);
+    }
+  }
+  function foldExpand(fold) {
+    foldAnim(fold, true);
+  }
+  function foldCollapse(fold, onDone = null) {
+    foldAnim(fold, false, onDone);
+  }
+  function toggleFold(fold, onExpand = null) {
+    const open = foldOpen(fold);
+    if (open) {
+      foldCollapse(fold);
+    } else {
+      if (onExpand) onExpand();
+      foldExpand(fold);
+    }
+    return !open;
+  }
+  var stuckRaf = 0;
+  function paintStuck() {
+    stuckRaf = 0;
+    const heads = stream.querySelectorAll(".turn-fold-head");
+    if (!heads.length) return;
+    const pane2 = stream.getBoundingClientRect().top;
+    const state2 = [];
+    for (const head of heads) {
+      const block = head.parentElement;
+      const fold = head.nextElementSibling;
+      state2.push([head, !!(block && fold && block.getBoundingClientRect().top < pane2 - 0.5 && fold.getBoundingClientRect().bottom > pane2 + 1)]);
+    }
+    for (const [head, stuck] of state2) head.classList.toggle("stuck", stuck);
+  }
+  function queueStuck() {
+    if (stuckRaf) return;
+    stuckRaf = requestAnimationFrame(paintStuck);
+  }
+  stream.addEventListener("scroll", queueStuck, { passive: true });
+  window.addEventListener("resize", queueStuck);
+  function buildThinkingBlock(initialLabel, initialContent) {
+    const el = document.createElement("div");
+    el.className = "event thinking";
+    el.innerHTML = '<div class="hdr">thinking</div>';
+    const row = document.createElement("div");
+    row.className = "thinking-row";
+    const toggle = document.createElement("span");
+    toggle.className = "fold-toggle";
+    toggle.textContent = "\u25B8";
+    const lbl = document.createElement("span");
+    lbl.className = "thinking-label";
+    lbl.textContent = initialLabel;
+    row.appendChild(toggle);
+    row.appendChild(lbl);
+    el.appendChild(row);
+    const full = document.createElement("pre");
+    full.className = "thinking-full";
+    full.textContent = initialContent;
+    full._content = initialContent;
+    full._drawn = initialContent.length;
+    const fold = wrapFold(full);
+    el.appendChild(fold);
+    row.onclick = () => {
+      const wasHidden = toggleFold(fold, () => {
+        full.textContent = full._content;
+        full._drawn = full._content.length;
+      });
+      toggle.textContent = wasHidden ? "\u25BE" : "\u25B8";
+    };
+    return { el, full, fold };
+  }
+  function appendThinkingRow(reasoning) {
+    const block = buildThinkingBlock("thinking", reasoning);
+    (pageSink || eventsEl).appendChild(block.el);
+  }
+
+  // src/renderer/auto-fold.ts
+  function foldLabel(n) {
+    return `process \xB7 ${n} ${n === 1 ? "step" : "steps"}`;
+  }
+  function turnEnded(status) {
+    const s = String(status || "").trim();
+    return s === "completed" || s === "aborted" || s === "released";
+  }
+  function turnSpan(kids, turnEnd) {
+    let span = 0;
+    for (let i = turnEnd - 1; i >= 0; i--) {
+      if (kids[i].matches(".completion")) {
+        span = i + 1;
+        break;
+      }
+    }
+    while (span > 0) {
+      const above = kids[span - 1];
+      if (!above.matches(".completion") || turnEnded(above.textContent)) break;
+      let from = 0;
+      for (let i = span - 2; i >= 0; i--) {
+        if (kids[i].matches(".completion")) {
+          from = i + 1;
+          break;
+        }
+      }
+      span = from;
+    }
+    return span;
+  }
+  function openFoldAt(kids, from, to) {
+    for (let i = from; i < to; i++) {
+      if (kids[i].matches(".turn-fold") && kids[i].dataset.turnOpen === "1") return i;
+    }
+    return -1;
+  }
+  function turnHead(kids, span, to) {
+    for (let i = span; i < to; i++) {
+      if (kids[i].matches(".event.user")) return i;
+      if (kids[i].matches(".completion") || kids[i].matches(".turn-fold")) break;
+    }
+    return span === 0 ? 0 : -1;
+  }
+  function segmentFrom(kids, head, at) {
+    for (let i = at - 1; i > head; i--) {
+      if (holdsTheLine(kids[i])) return i + 1;
+    }
+    return head + 1;
+  }
+  function buildFold(root, ref, rows) {
+    const wrap = document.createElement("div");
+    wrap.className = "turn-fold";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "turn-fold-head";
+    head.setAttribute("aria-expanded", "false");
+    const caret = document.createElement("span");
+    caret.className = "turn-fold-caret";
+    caret.textContent = "\u25B6";
+    const label = document.createElement("span");
+    label.textContent = foldLabel(rows.length);
+    const spin = document.createElement("span");
+    spin.className = "turn-fold-spin";
+    spin.setAttribute("aria-hidden", "true");
+    head.appendChild(caret);
+    head.appendChild(label);
+    head.appendChild(spin);
+    const fold = document.createElement("div");
+    fold._open = true;
+    fold.className = "fold open";
+    const inner = document.createElement("div");
+    inner.className = "fold-inner";
+    const body = document.createElement("div");
+    body.className = "fold-body";
+    inner.appendChild(body);
+    fold.appendChild(inner);
+    wrap.appendChild(head);
+    wrap.appendChild(fold);
+    root.insertBefore(wrap, ref);
+    const frag = document.createDocumentFragment();
+    for (const el of rows) frag.appendChild(el);
+    body.appendChild(frag);
+    wrap._body = body;
+    wrap._label = label;
+    wrap._head = head;
+    wrap._fold = fold;
+    head.onclick = () => {
+      const open = toggleFold(fold);
+      head.setAttribute("aria-expanded", open ? "true" : "false");
+      wrap._touched = true;
+    };
+    return wrap;
+  }
+  function foldRegion(root, turnEnd) {
+    const kids = Array.from(root.children);
+    const divider = kids[turnEnd] && kids[turnEnd].matches(".completion") ? kids[turnEnd] : null;
+    const span = turnSpan(kids, turnEnd);
+    const openAt = openFoldAt(kids, span, turnEnd);
+    const start = turnHead(kids, span, turnEnd);
+    const opener = start >= 0 ? kids[start] : null;
+    const claimed2 = openAt >= 0 || !!(divider && divider.dataset.turnFolded === "1");
+    if (!claimed2) {
+      if (!opener) return;
+      if (opener.dataset.turnFolded === "1") return;
+    }
+    const from = opener ? start + 1 : openAt >= 0 ? openAt : span;
+    mergeOpenFold(root, from, turnEnd, divider, opener);
+  }
+  function mergeOpenFold(root, from, turnEnd, divider, headRow) {
+    const wrap = foldSegmentRows(root, from, turnEnd, !foldsLandClosed());
+    if (headRow) {
+      if (wrap) headRow.dataset.turnFolded = "1";
+      else delete headRow.dataset.turnFolded;
+    }
+    if (wrap && divider) divider.dataset.turnFolded = "1";
+    setTurnOpen(root, wrap && !turnEnded(divider ? divider.textContent : "") ? wrap : null);
+    queueStuck();
+  }
+  function foldSegmentRows(root, from, to, animate) {
+    const rows = Array.from(root.children).slice(from, to);
+    const segs = [];
+    let seg = [];
+    for (const el of rows) {
+      if (!holdsTheLine(el)) {
+        seg.push(el);
+        continue;
+      }
+      if (seg.length) segs.push(seg);
+      seg = [];
+    }
+    if (seg.length) segs.push(seg);
+    let newest = null;
+    for (const loose of segs) {
+      const mid = loose.filter((el) => !el.matches(".live"));
+      if (!mid.length) continue;
+      const at = mid.findIndex((el) => el.matches(".turn-fold"));
+      if (at < 0) {
+        const made = buildFold(root, mid[0], mid);
+        if (animate) foldCollapse(made._fold);
+        else closeBlock(made);
+        for (const el of mid) delete el.dataset.turnFolded;
+        newest = made;
+        continue;
+      }
+      const wrap = mid[at];
+      const above = mid.slice(0, at);
+      const below = mid.slice(at + 1);
+      if (above.length) root.insertBefore(wrap, above[0]);
+      absorbInto(root, wrap, above, true);
+      absorbInto(root, wrap, below, false);
+      newest = wrap;
+    }
+    return newest;
+  }
+  function absorbInto(root, wrap, rows, atTop) {
+    let reader = false;
+    for (const el of atTop ? rows.slice().reverse() : rows) {
+      if (!el || el.parentNode !== root) continue;
+      if (el.matches(".live")) continue;
+      if (atTop) wrap._body.insertBefore(el, wrap._body.children[0] || null);
+      else wrap._body.appendChild(el);
+      delete el.dataset.turnFolded;
+      if (el.matches(".event.user")) reader = true;
+    }
+    if (wrap._label) wrap._label.textContent = foldLabel(wrap._body.children.length);
+    queueStuck();
+    return reader;
+  }
+  function autoFoldTurn() {
+    if (pageSink) return;
+    if (!eventsEl) return;
+    const kids = Array.from(eventsEl.children);
+    let turnEnd = kids.length;
+    for (let i = kids.length - 1; i >= 0; i--) {
+      if (kids[i].matches(".completion")) {
+        turnEnd = i;
+        break;
+      }
+    }
+    foldRegion(eventsEl, turnEnd);
+    settleRunBlocks();
+  }
+  function foldOpenTurn() {
+    if (pageSink) return;
+    if (!eventsEl) return;
+    const kids = Array.from(eventsEl.children);
+    if (!kids.length || kids[kids.length - 1].matches(".completion")) return;
+    foldRegion(eventsEl, kids.length);
+  }
+  function foldSettledPane() {
+    if (!eventsEl) return;
+    settling = true;
+    try {
+      foldOpenTurn();
+    } finally {
+      settling = false;
+    }
+    if (!runInFlight()) return;
+    for (let i = eventsEl.children.length - 1; i >= 0; i--) {
+      const el = eventsEl.children[i];
+      if (el.matches(".turn-fold") && el.dataset.turnOpen === "1") {
+        markLive(el);
+        break;
+      }
+    }
+  }
+  function runInFlight() {
+    return !!busy && !catchUp && !paging && !pageSink && !paneLoading();
+  }
+  function runProcessRow(el) {
+    if (!el.matches(".event")) return false;
+    if (el.matches(".event.user") || el.matches(".event.text") || el.matches(".live")) return false;
+    return true;
+  }
+  function holdsTheLine(el) {
+    return el.matches(".event.text");
+  }
+  function foldLiveRow(el) {
+    if (!eventsEl || !el) return;
+    if (el.dataset && el.dataset.restored) {
+      delete el.dataset.restored;
+      return;
+    }
+    if (!runInFlight()) return;
+    if (el.parentNode !== eventsEl) return;
+    if (el.matches(".event.text")) {
+      settleRunBlocks();
+      return;
+    }
+    if (!runProcessRow(el)) return;
+    const wrap = openRunBlock(el);
+    if (!wrap) return;
+    takeIntoBlock(wrap, el);
+    autoScroll();
+  }
+  function openRunBlock(el) {
+    const kids = Array.from(eventsEl.children);
+    const at = kids.indexOf(el);
+    if (at < 0) return null;
+    for (let i = at - 1; i >= 0; i--) {
+      if (kids[i].matches(".event.user")) break;
+      if (!kids[i].matches(".completion")) continue;
+      if (turnEnded(kids[i].textContent)) return null;
+      break;
+    }
+    const span = turnSpan(kids, kids.length);
+    const head = turnHead(kids, span, at);
+    if (head < 0 || at <= head) return null;
+    const from = segmentFrom(kids, head, at);
+    const rows = kids.slice(from, at);
+    const open = rows.findIndex((row) => row.matches(".turn-fold"));
+    if (open >= 0) {
+      const wrap2 = rows[open];
+      const above = rows.slice(0, open).filter((row) => !row.matches(".live"));
+      const below = rows.slice(open + 1).filter((row) => !row.matches(".live"));
+      if (above.length) eventsEl.insertBefore(wrap2, above[0]);
+      const aboveReader = absorbInto(eventsEl, wrap2, above, true);
+      const belowReader = absorbInto(eventsEl, wrap2, below, false);
+      markLive(wrap2);
+      if (aboveReader || belowReader) openBlock(wrap2);
+      return wrap2;
+    }
+    const mid = kids.slice(from, at + 1).filter((row) => !row.matches(".live"));
+    if (!mid.length) return null;
+    for (const row of mid) delete row.dataset.turnFolded;
+    const wrap = buildFold(eventsEl, mid[0], mid);
+    closeBlock(wrap);
+    markLive(wrap);
+    if (mid.some((row) => row.matches(".event.user"))) openBlock(wrap);
+    return wrap;
+  }
+  function closeBlock(wrap) {
+    if (!wrap._fold) return;
+    wrap._fold._open = false;
+    wrap._fold.classList.remove("open");
+    wrap._fold.classList.add("hidden");
+    if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
+  }
+  function openBlock(wrap) {
+    if (!wrap._fold) return;
+    wrap._fold._open = true;
+    wrap._fold.classList.remove("hidden");
+    wrap._fold.classList.add("open");
+    if (wrap._head) wrap._head.setAttribute("aria-expanded", "true");
+  }
+  function markLive(wrap) {
+    setTurnOpen(wrap.parentNode || eventsEl, wrap);
+    if (wrap.dataset.turnLive === "1") return;
+    wrap.dataset.turnLive = "1";
+    wrap.setAttribute("aria-busy", "true");
+    if (!wrap._fold || !foldOpen(wrap._fold)) return;
+    wrap._head.setAttribute("aria-expanded", "true");
+  }
+  function setTurnOpen(root, wrap) {
+    for (const el of Array.from(root.children)) {
+      if (el.matches(".turn-fold") && el !== wrap) delete el.dataset.turnOpen;
+    }
+    if (wrap) wrap.dataset.turnOpen = "1";
+  }
+  function takeIntoBlock(wrap, el) {
+    wrap._body.appendChild(el);
+    if (wrap._label) wrap._label.textContent = foldLabel(wrap._body.children.length);
+    queueStuck();
+  }
+  function liveBlocks() {
+    if (!eventsEl) return [];
+    return Array.from(eventsEl.children).filter((el) => el.matches(".turn-fold") && el.dataset.turnLive === "1");
+  }
+  function settleRunBlocks() {
+    for (const wrap of liveBlocks()) {
+      delete wrap.dataset.turnLive;
+      wrap.setAttribute("aria-busy", "false");
+      if (wrap._touched) continue;
+      const fold = wrap._fold;
+      if (!fold || !foldOpen(fold)) continue;
+      if (foldsLandClosed()) {
+        fold.classList.remove("open");
+        fold.classList.add("hidden");
+      } else {
+        foldCollapse(fold);
+      }
+      if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
+    }
+  }
+  function clearRunLive() {
+    for (const wrap of liveBlocks()) {
+      delete wrap.dataset.turnLive;
+      wrap.setAttribute("aria-busy", "false");
+    }
+  }
+  function watchLiveRows() {
+    if (!eventsEl || typeof MutationObserver === "undefined") return;
+    const mo = new MutationObserver((records) => {
+      for (const rec of records) {
+        if (rec.target !== eventsEl) continue;
+        for (const node of rec.addedNodes) {
+          if (node && node.nodeType === 1) foldLiveRow(node);
+        }
+      }
+    });
+    mo.observe(eventsEl, { childList: true });
+  }
+  function foldClosedRegions(root) {
+    if (!root) return;
+    const ends = Array.from(root.children).filter((el) => el.matches(".completion"));
+    for (const divider of ends) {
+      const at = Array.from(root.children).indexOf(divider);
+      if (at >= 0) foldRegion(root, at);
+    }
+  }
+  var settling = false;
+  function foldsLandClosed() {
+    return settling || paneLoading() || paging;
+  }
+  if (eventsEl) eventsEl.addEventListener("clutch:page-prepended", () => foldClosedRegions(eventsEl));
+  if (eventsEl) eventsEl.addEventListener("clutch:turn-interrupted", () => {
+    clearRunLive();
+    foldOpenTurn();
+  });
+  if (eventsEl) eventsEl.addEventListener("clutch:pane-settled", () => foldSettledPane());
+  if (eventsEl) watchLiveRows();
 
   // src/renderer/countdown.ts
   var TICK_MS = 250;
@@ -693,6 +1756,22 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState !== "hidden") resumeCountdowns();
     });
+  }
+
+  // src/renderer/loop-notes.ts
+  var NOTE_PROSE = {
+    empty_response: "the model returned no visible text \u2014 asking again",
+    max_tokens: "the response hit max_tokens \u2014 asking again, more concisely"
+  };
+  var LEGACY_NOTE_PROSE = [
+    [/^Your previous reply contained no visible text/, "empty_response"],
+    [/^ERROR: The previous response hit the max_tokens limit/, "max_tokens"]
+  ];
+  function loopNoteKind(ev, said = "") {
+    if (ev && ev.note) return String(ev.note);
+    const text = String(said == null ? "" : said);
+    for (const [re, kind] of LEGACY_NOTE_PROSE) if (re.test(text)) return kind;
+    return "";
   }
 
   // src/renderer/diagram-viewer.ts
@@ -1310,8 +2389,7 @@
         thinkingEl: state.thinkingEl,
         thinkingContent: state.thinkingContent,
         toolGroupEl: state.toolGroupEl,
-        compactionEl: state.compactionEl,
-        retryNoteEl: state.retryNoteEl
+        compactionEl: state.compactionEl
       }
     });
   }
@@ -1343,7 +2421,6 @@
     state.thinkingContent = s.thinkingContent || "";
     state.toolGroupEl = s.toolGroupEl || null;
     state.compactionEl = s.compactionEl || null;
-    state.retryNoteEl = s.retryNoteEl || null;
     if (state.textRenderRaf) {
       cancelAnimationFrame(state.textRenderRaf);
       state.textRenderRaf = 0;
@@ -2610,10 +3687,10 @@
   }
   async function adoptTrustFromHost(base = state.apiBase) {
     if (!base) return;
-    const armed = await trustOnHost(base);
-    if (armed === null || armed === trustArmed()) return;
-    paintTrustState(armed);
-    if (!armed) stopTrustCountdown();
+    const armed2 = await trustOnHost(base);
+    if (armed2 === null || armed2 === trustArmed()) return;
+    paintTrustState(armed2);
+    if (!armed2) stopTrustCountdown();
     else if (pendingPerm) startTrustCountdown();
   }
   async function pushTrustArmed() {
@@ -2678,6 +3755,105 @@
   window.addEventListener("focus", trustResumeTick);
   els.trust.addEventListener("click", () => setTrustArmed(!trustArmed()));
   setTrustArmed(trustArmed());
+
+  // src/renderer/sse-stream.ts
+  var es = null;
+  var SSE_KEEPALIVE_MS = 15e3;
+  var SSE_STALE_MS = SSE_KEEPALIVE_MS * 3;
+  var sseLastFrameAt = 0;
+  var sseWatchdog = null;
+  var sseSuspended = false;
+  var SSE_RUN_LOST = "the session running this task went away while it was in flight \u2014 nothing is running now";
+  function sseFrame() {
+    sseLastFrameAt = Date.now();
+  }
+  function sseWatchdogTick() {
+    if (!state.apiBase || !es) return;
+    if (document.hidden) {
+      sseSuspend();
+      return;
+    }
+    if (sseSuspended) {
+      sseResume();
+      return;
+    }
+    if (Date.now() - sseLastFrameAt < SSE_STALE_MS) return;
+    sseLastFrameAt = Date.now();
+    reconnectSSE();
+  }
+  function sseSuspend() {
+    sseSuspended = true;
+  }
+  function sseResume() {
+    if (!sseSuspended) return;
+    sseSuspended = false;
+    sseLastFrameAt = Date.now();
+    if (!state.apiBase || !es) return;
+    reconnectSSE();
+  }
+  document.addEventListener("visibilitychange", () => document.hidden ? sseSuspend() : sseResume());
+  document.addEventListener("freeze", sseSuspend);
+  document.addEventListener("resume", sseResume);
+  window.addEventListener("pagehide", sseSuspend);
+  window.addEventListener("pageshow", sseResume);
+  function startSseWatchdog() {
+    if (sseWatchdog) return;
+    sseWatchdog = setInterval(sseWatchdogTick, 5e3);
+  }
+  function connectSSE(project) {
+    state.streamProject = project;
+    openStream();
+  }
+  function reconnectSSE() {
+    if (!state.apiBase) {
+      closeSocket();
+      return;
+    }
+    openStream();
+  }
+  function closeSSE() {
+    state.streamProject = null;
+    closeSocket();
+  }
+  function closeSocket() {
+    settleCatchUp();
+    if (!es) return;
+    try {
+      es.close();
+    } catch (e) {
+    }
+    es = null;
+  }
+  function openStream() {
+    const project = state.streamProject;
+    if (project === null) return;
+    if (!state.apiBase) return;
+    closeSocket();
+    const qs = new URLSearchParams();
+    if (project) qs.set("project", project);
+    if (state.streamHighOffset !== null) qs.set("since", String(state.streamHighOffset));
+    es = new EventSource(state.apiBase + "/api/events?" + qs.toString());
+    sseLastFrameAt = Date.now();
+    es.onmessage = (e) => {
+      sseFrame();
+      try {
+        addEvent(JSON.parse(e.data));
+      } catch (err) {
+        console.warn("[sse] undecodable event", err);
+      }
+    };
+    es.addEventListener("ping", sseFrame);
+    es.onopen = () => {
+      sseLastFrameAt = Date.now();
+      if (typeof pushTrustArmed === "function") pushTrustArmed();
+      dropOrphanLive();
+      if (!project) refreshTree();
+    };
+    es.onerror = () => {
+      settleCatchUp();
+    };
+    startSseWatchdog();
+  }
 
   // src/renderer/task-input.ts
   var TASK_UNDO_MAX = 200;
@@ -2811,1223 +3987,6 @@
     }
   });
 
-  // src/renderer/render-events.ts
-  var driving = /* @__PURE__ */ new Set();
-  function appendCompletion(status, summary) {
-    const div = document.createElement("div");
-    div.className = "completion";
-    div.textContent = status === "completed" ? "completed" : status;
-    (pageSink || eventsEl).appendChild(div);
-    if (status !== "completed" && summary) {
-      const note = document.createElement("div");
-      note.className = "completion-note";
-      note.textContent = summary;
-      (pageSink || eventsEl).appendChild(note);
-    }
-    if (!paneLoading()) {
-      if (gliding) return;
-      if (state.followTail) stream.scrollTop = stream.scrollHeight;
-      else setJumpVisible(true);
-    }
-  }
-  function announce(name, detail) {
-    if (typeof document === "undefined" || typeof document.dispatchEvent !== "function") return;
-    const ev = typeof CustomEvent === "function" ? new CustomEvent(name, { detail }) : { type: name, detail };
-    document.dispatchEvent(ev);
-  }
-  function announceProjectReadOnly(readOnly2) {
-    announce("clutch:project-read-only", { readOnly: !!readOnly2 });
-  }
-  function announceProjectClaim(claimed2, owner) {
-    announce("clutch:project-claim", { claimed: !!claimed2, owner: owner || null });
-  }
-  function renderEvent(ev) {
-    const wrap = document.createElement("div");
-    const body = document.createElement("div");
-    body.className = "body";
-    let appendedBody = false;
-    switch (ev.type) {
-      case "user_message": {
-        const said = String(ev.content == null ? "" : ev.content);
-        const note = loopNoteKind(ev, said);
-        if (note) {
-          wrap.className = "event internal-note";
-          wrap.innerHTML = '<div class="hdr">retry</div>';
-          body.className = "body";
-          body.textContent = NOTE_PROSE[note] || "the loop retried this step";
-          break;
-        }
-        wrap.className = "event user";
-        wrap._taskText = said;
-        wrap.innerHTML = '<div class="hdr">task</div>';
-        body.className = "body";
-        body.innerHTML = renderMarkdown(said, true);
-        break;
-      }
-      case "tool_result": {
-        const call = toolCalls[ev.tool_call_id] || { name: "", args: {}, ui: {} };
-        const ui = uiOfResult(ev);
-        if (ui.mutates) scheduleTreeRefresh();
-        if (ui.form === "row") return buildResultRowBlock(ui, call, ev);
-        return buildResultBlock(ui, call.name || "", call.args || {}, ev);
-      }
-      case "state_update": {
-        if (typeof ev.read_only === "boolean") announceProjectReadOnly(ev.read_only);
-        if (typeof ev.running_elsewhere === "boolean") {
-          announceProjectClaim(ev.running_elsewhere, ev.claim_owner);
-        }
-        if (ev.key === "running_elsewhere") announceProjectClaim(!!ev.value, ev.claim_owner);
-        if (ev.key === "execution_status" && ev.value) {
-          if (ev.value === "idle" && state.sseRunAtRisk) {
-            state.sseRunAtRisk = false;
-            state.sseRunLostPending = true;
-          } else if (ev.value !== "idle") {
-            state.sseRunAtRisk = false;
-          }
-          setStatus(ev.value);
-        }
-        return null;
-      }
-      case "permission_request": {
-        openPerm(ev);
-        return null;
-      }
-      default:
-        return null;
-    }
-    if (!appendedBody) wrap.appendChild(body);
-    return wrap;
-  }
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({
-      "&": "&amp;",
-      "<": "&lt;",
-      ">": "&gt;",
-      '"': "&quot;",
-      "'": "&#39;"
-    })[c]);
-  }
-  var markedTuned = false;
-  function tuneMarked() {
-    if (markedTuned || typeof marked === "undefined" || typeof marked.use !== "function") return;
-    markedTuned = true;
-    try {
-      marked.use({
-        tokenizer: {
-          del(src) {
-            const m = /^(~~)(?=[^\s~])([\s\S]*?[^\s~])\1(?=[^~]|$)/.exec(src);
-            if (!m) return void 0;
-            return { type: "del", raw: m[0], text: m[2], tokens: this.lexer.inlineTokens(m[2]) };
-          }
-        }
-      });
-    } catch (e) {
-    }
-  }
-  function renderMarkdown(text, breaks = false) {
-    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
-      return escapeHtml(text);
-    }
-    tuneMarked();
-    try {
-      const src = String(text);
-      const math = [];
-      const protectedSrc = src.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]*\$/g, (m) => {
-        math.push(m);
-        return `\u27E6MATH${math.length - 1}\u27E7`;
-      });
-      const html = breaks ? marked.parse(protectedSrc, { breaks: true }) : marked.parse(protectedSrc);
-      const restored = html.replace(/⟦MATH(\d+)⟧/g, (_, i) => math[+i]);
-      return DOMPurify.sanitize(restored);
-    } catch (e) {
-      return escapeHtml(text);
-    }
-  }
-  function renderDiff(diff) {
-    const pre = document.createElement("pre");
-    pre.className = "diff-view";
-    const lines = diff.split("\n");
-    for (const line of lines) {
-      const div = document.createElement("div");
-      div.textContent = line;
-      if (line.startsWith("+++") || line.startsWith("---")) {
-        div.className = "diff-hunk";
-      } else if (line.startsWith("+")) {
-        div.className = "diff-add";
-      } else if (line.startsWith("-")) {
-        div.className = "diff-del";
-      } else if (line.startsWith("@")) {
-        div.className = "diff-meta";
-      }
-      pre.appendChild(div);
-    }
-    return pre;
-  }
-  async function hostCall(promise) {
-    const answer2 = await promise;
-    if (answer2 && answer2.ok === false) {
-      const err = new Error(answer2.error || "the host refused the call");
-      err.code = answer2.code || "host_error";
-      if (answer2.owner) err.owner = answer2.owner;
-      throw err;
-    }
-    return answer2;
-  }
-  var pendingTask = "";
-  function beginSend(task) {
-    pendingTask = task;
-    setStatus("sending");
-  }
-  function noteUserMessage(content) {
-    if (!pendingTask || String(content == null ? "" : content).trim() !== pendingTask) return;
-    const task = pendingTask;
-    pendingTask = "";
-    if (els.task.value.trim() === task) {
-      els.task.value = "";
-      els.task.style.height = TASK_BASE_H + "px";
-    }
-    recordSentTask(task);
-    setStatus("running");
-    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
-    if (typeof setTabRunning === "function") setTabRunning(slotId, true);
-  }
-  function endSend() {
-    if (sending) setStatus("idle");
-  }
-  async function run() {
-    const task = els.task.value.trim();
-    if (busy || sending) return;
-    if (!currentProject) return;
-    const host = window.clutchRun;
-    if (!host || typeof host.run !== "function") {
-      notice("this build has no host run loop \u2014 it cannot run a task");
-      return;
-    }
-    if (task) beginSend(task);
-    state.followTail = true;
-    autoScroll(true);
-    const payload = { task: task || "", mode: agentMode, project: currentProject };
-    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
-    if (!task) {
-      setStatus("running");
-      if (typeof setTabRunning === "function") setTabRunning(slotId, true);
-    }
-    try {
-      driving.add(slotId);
-      try {
-        await hostCall(host.run(slotId, payload));
-      } finally {
-        driving.delete(slotId);
-      }
-    } catch (e) {
-      const msg = e && e.message || e;
-      pendingTask = "";
-      if (e && e.code === "run_active") {
-        console.info("[run] already driving this turn:", msg);
-        setStatus("running");
-        if (typeof setTabRunning === "function") setTabRunning(slotId, true);
-        return;
-      }
-      if (!e || !e.code || e.code === "no_session") {
-        connectionLost("could not reach the session to run the task (" + msg + ")");
-      } else {
-        addEvent({ type: "final", status: "error", summary: "run failed: " + msg });
-      }
-      setStatus("idle");
-      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
-    } finally {
-      endSend();
-    }
-  }
-  async function stop() {
-    const host = window.clutchRun;
-    if (!host || typeof host.stop !== "function") {
-      notice("this build has no host run loop \u2014 nothing to stop");
-      return;
-    }
-    try {
-      const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
-      await hostCall(host.stop(slotId));
-      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
-    } catch (e) {
-      const msg = e && e.message || e;
-      if (!e || !e.code || e.code === "no_session") {
-        connectionLost("could not reach the session to stop the task (" + msg + ")");
-      } else {
-        notice("the backend refused to stop the task (" + msg + ") \u2014 it may still be running");
-      }
-      setStatus("idle");
-      if (typeof switchBackendActiveSlot === "function") await switchBackendActiveSlot();
-      else await switchBackendResolved();
-    }
-  }
-  async function resumeTurn() {
-    const host = window.clutchRun;
-    if (!host || typeof host.state !== "function" || typeof host.drive !== "function") return;
-    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
-    if (!currentProject || busy) return;
-    if (driving.has(slotId)) return;
-    let answer2;
-    try {
-      answer2 = await hostCall(host.state(slotId, { mode: agentMode, project: currentProject }));
-    } catch (e) {
-      console.warn("[resume] no fold to resume from:", e && e.message || e);
-      return;
-    }
-    if (!answer2 || !answer2.result || answer2.result.phase !== "open") return;
-    setStatus("running");
-    if (typeof setTabRunning === "function") setTabRunning(slotId, true);
-    if (answer2.driven) return;
-    try {
-      driving.add(slotId);
-      try {
-        await hostCall(host.drive(slotId));
-      } finally {
-        driving.delete(slotId);
-      }
-    } catch (e) {
-      const msg = e && e.message || e;
-      if (e && e.code === "run_active") {
-        console.info("[resume] somebody is already driving this turn:", msg);
-        return;
-      }
-      if (e && e.code === "run_elsewhere") {
-        console.info("[resume] another window is running this turn:", msg);
-        setStatus("idle");
-        if (typeof setTabRunning === "function") setTabRunning(slotId, false);
-        return;
-      }
-      if (!e || !e.code || e.code === "no_session") {
-        connectionLost("could not reach the session to resume the turn (" + msg + ")");
-      } else {
-        notice("could not resume the turn (" + msg + ")");
-      }
-      setStatus("idle");
-      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
-    }
-  }
-  if (window.clutchRun && typeof window.clutchRun.onEvent === "function") {
-    window.clutchRun.onEvent((payload) => {
-      const wrapped = payload && typeof payload === "object" && typeof payload.slotId === "string" && "event" in payload;
-      const slotId = wrapped ? payload.slotId : activeSlotId();
-      const ev = wrapped ? payload.event : payload;
-      if (!ev || typeof ev !== "object") return;
-      if (slotId && slotId !== activeSlotId()) {
-        noteTabEvent(slotId, ev);
-        return;
-      }
-      addEvent(ev);
-    });
-  }
-  els.run.addEventListener("click", () => busy ? stop() : run());
-  els.mode.addEventListener("click", () => {
-    if (busy) return;
-    setMode(agentMode === "chat" ? "work" : "chat");
-  });
-  setMode(agentMode);
-  els.task.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run();
-  });
-
-  // src/renderer/stream-text.ts
-  function createAgentTextBlock() {
-    const wrap = document.createElement("div");
-    wrap.className = "event text";
-    wrap.innerHTML = '<div class="hdr">agent</div><div class="body"></div>';
-    return wrap;
-  }
-  var textRenderLast = 0;
-  var TEXT_RENDER_MIN_MS = 120;
-  function renderTextBlock(force = false) {
-    state.textRenderRaf = 0;
-    const now = performance.now();
-    if (!force && now - textRenderLast < TEXT_RENDER_MIN_MS) {
-      state.textRenderRaf = requestAnimationFrame(() => renderTextBlock(false));
-      return;
-    }
-    textRenderLast = now;
-    if (!state.lastTextEl) return;
-    paintTextBlock(state.lastTextEl, state.lastTextContent, force);
-    autoScroll();
-  }
-  function paintTextBlock(el, text, settled = false) {
-    const bodyEl = el.querySelector(".body");
-    if (!bodyEl) return;
-    bodyEl.innerHTML = renderMarkdown(text);
-    el._mathDone = false;
-    highlightCode(el, true);
-    if (settled && !paneLoading()) {
-      typesetMath(el);
-      el._mathDone = true;
-    }
-  }
-  function scheduleTextRender() {
-    if (state.textRenderRaf) return;
-    state.textRenderRaf = requestAnimationFrame(() => renderTextBlock(false));
-  }
-  function flushTextRender() {
-    if (state.textRenderRaf) {
-      cancelAnimationFrame(state.textRenderRaf);
-      renderTextBlock(true);
-    } else if (state.lastTextEl && !state.lastTextEl._mathDone && !paneLoading()) {
-      typesetMath(state.lastTextEl);
-      state.lastTextEl._mathDone = true;
-    }
-  }
-  var thinkingRenderLast = 0;
-  var THINKING_RENDER_MIN_MS = 120;
-  function renderThinkingBlock(force = false) {
-    state.thinkingRenderRaf = 0;
-    if (!state.thinkingEl) return;
-    const now = performance.now();
-    if (!force && now - thinkingRenderLast < THINKING_RENDER_MIN_MS) {
-      state.thinkingRenderRaf = requestAnimationFrame(() => renderThinkingBlock(false));
-      return;
-    }
-    thinkingRenderLast = now;
-    const label = state.thinkingEl.querySelector(".thinking-label");
-    if (label) label.textContent = "thinking\u2026 " + state.thinkingContent.length + " chars";
-    const full = state.thinkingEl.querySelector(".thinking-full");
-    if (!full) return;
-    full._content = state.thinkingContent;
-    const fold = state.thinkingEl.querySelector(".fold");
-    if (fold && foldOpen(fold)) {
-      const drawn = full._drawn;
-      if (typeof drawn === "number" && drawn > 0 && drawn <= state.thinkingContent.length) {
-        const add = state.thinkingContent.slice(drawn);
-        if (add) full.appendChild(document.createTextNode(add));
-      } else {
-        full.textContent = state.thinkingContent;
-      }
-      full._drawn = state.thinkingContent.length;
-    }
-    autoScroll();
-  }
-  function scheduleThinkingRender() {
-    if (state.thinkingRenderRaf) return;
-    state.thinkingRenderRaf = requestAnimationFrame(() => renderThinkingBlock(false));
-  }
-  function flushThinkingRender() {
-    if (!state.thinkingRenderRaf) return;
-    cancelAnimationFrame(state.thinkingRenderRaf);
-    renderThinkingBlock(true);
-  }
-  var ARRIVE_EASE = "cubic-bezier(.23, 1, .32, 1)";
-  var LEAVE_EASE = "cubic-bezier(.4, 0, 1, 1)";
-  var FOLD_MS = 200;
-  var FOLD_SIZE_MS = 420;
-  var FOLD_PX = 1e3;
-  function foldContentPx(fold) {
-    const inner = fold.firstElementChild;
-    return inner && typeof inner.scrollHeight === "number" ? inner.scrollHeight : 0;
-  }
-  function foldMoveMs(fold) {
-    const px = foldContentPx(fold);
-    return Math.max(FOLD_MS, Math.min(FOLD_SIZE_MS, Math.round(px * FOLD_SIZE_MS / FOLD_PX)));
-  }
-  function foldProgress(el) {
-    const anim = el && el._foldAnim;
-    const timing = anim && anim.effect && anim.effect.getComputedTiming ? anim.effect.getComputedTiming() : null;
-    return timing && typeof timing.progress === "number" ? timing.progress : 1;
-  }
-  function foldBody(fold) {
-    const inner = fold.firstElementChild;
-    const body = inner ? inner.firstElementChild : null;
-    return body && body.classList && body.classList.contains("fold-body") ? body : null;
-  }
-  function foldHead(fold) {
-    const head = fold.previousElementSibling;
-    return head && head.classList && head.classList.contains("turn-fold-head") ? head : null;
-  }
-  function headLag(fold) {
-    const block = fold.parentElement;
-    if (!block) return 0;
-    const pane2 = stream.getBoundingClientRect();
-    return Math.max(0, pane2.top + stream.clientTop - block.getBoundingClientRect().top);
-  }
-  var foldScrollHold = 0;
-  function foldHoldsScroll() {
-    return foldScrollHold > 0;
-  }
-  function giveBack(fold) {
-    if (!fold._scrollLag) return;
-    stream.scrollTop = fold._scrollFrom - fold._scrollLag * foldProgress(fold);
-  }
-  function stopGiveBack(fold) {
-    if (fold._scrollRaf) cancelAnimationFrame(fold._scrollRaf);
-    fold._scrollRaf = 0;
-    if (fold._scrollHold) {
-      foldScrollHold--;
-      fold._scrollHold = false;
-    }
-  }
-  function cancelFoldAnim(el) {
-    if (el._foldAnim) {
-      try {
-        el._foldAnim.cancel();
-      } catch (e) {
-      }
-    }
-    el._foldAnim = null;
-    if (el._bodyAnim) {
-      try {
-        el._bodyAnim.cancel();
-      } catch (e) {
-      }
-    }
-    el._bodyAnim = null;
-    stopGiveBack(el);
-  }
-  function animateFold(el, from, to, onDone) {
-    cancelFoldAnim(el);
-    el.style.overflowY = "hidden";
-    el.style.height = from + "px";
-    const settle = () => {
-      cancelFoldAnim(el);
-      onDone();
-      if (state.followTail && !paneLoading()) autoScroll();
-    };
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      el.style.height = to + "px";
-      settle();
-      return;
-    }
-    const anim = el.animate(
-      [{ height: from + "px" }, { height: to + "px" }],
-      { duration: FOLD_MS, easing: to >= from ? ARRIVE_EASE : LEAVE_EASE, fill: "forwards" }
-    );
-    el._foldAnim = anim;
-    anim.onfinish = settle;
-    followTailDuring(anim);
-  }
-  function resetFold(el) {
-    el.style.height = "";
-    el.style.overflowY = "";
-  }
-  function expandDiff(pre) {
-    const start = pre.offsetHeight;
-    pre.classList.remove("diff-collapsed");
-    const target = Math.min(pre.scrollHeight, 320);
-    animateFold(pre, start, target, () => resetFold(pre));
-  }
-  function collapseDiff(pre) {
-    animateFold(pre, pre.offsetHeight, 140, () => {
-      pre.classList.add("diff-collapsed");
-      resetFold(pre);
-    });
-  }
-  function wrapFold(contentEl, open = false) {
-    const inner = document.createElement("div");
-    inner.className = "fold-inner";
-    inner.appendChild(contentEl);
-    const fold = document.createElement("div");
-    fold._open = open;
-    fold.className = open ? "fold open" : "fold hidden";
-    fold.appendChild(inner);
-    return fold;
-  }
-  function reducedMotion() {
-    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }
-  function followTailDuring(anim) {
-    let raf = requestAnimationFrame(function tick2() {
-      if (state.followTail && !paneLoading()) autoScroll();
-      raf = requestAnimationFrame(tick2);
-    });
-    const stop2 = () => cancelAnimationFrame(raf);
-    anim.addEventListener("finish", stop2, { once: true });
-    anim.addEventListener("cancel", stop2, { once: true });
-  }
-  function foldFraction(fold) {
-    if (!fold._foldAnim || typeof fold._foldFrom !== "number") {
-      return foldOpen(fold) ? 1 : 0;
-    }
-    return fold._foldFrom + (fold._foldTo - fold._foldFrom) * foldProgress(fold);
-  }
-  function foldBodyY(fold) {
-    if (typeof fold._bodyFrom !== "number") return 0;
-    return fold._bodyFrom + (fold._bodyTo - fold._bodyFrom) * foldProgress(fold);
-  }
-  function foldOpen(fold) {
-    return fold._open === true;
-  }
-  function foldAnim(fold, open, onDone = null) {
-    const from = foldFraction(fold);
-    const fromY = foldBodyY(fold);
-    const to = open ? 1 : 0;
-    cancelFoldAnim(fold);
-    fold.classList.remove("hidden");
-    fold.classList.add("open");
-    const size = foldContentPx(fold);
-    const at = (f) => Math.round(size * f) + "px";
-    fold.style.gridTemplateRows = "1fr";
-    fold.style.height = at(from);
-    const body = foldBody(fold);
-    const lag = open || !foldHead(fold) ? 0 : headLag(fold);
-    fold._open = open;
-    fold.classList.toggle("open", open);
-    if (reducedMotion()) {
-      fold.style.height = "";
-      fold.style.gridTemplateRows = "";
-      if (!open) fold.classList.add("hidden");
-      if (lag) stream.scrollTop -= lag;
-      if (open) autoScroll();
-      queueStuck();
-      if (onDone) onDone();
-      return;
-    }
-    const ms = foldMoveMs(fold);
-    const easing = open || body ? ARRIVE_EASE : LEAVE_EASE;
-    const anim = fold.animate(
-      [
-        { height: at(from), opacity: 1 },
-        { height: at(to), opacity: open || body ? 1 : 0 }
-      ],
-      { duration: ms, easing }
-    );
-    fold._foldAnim = anim;
-    fold._foldFrom = from;
-    fold._foldTo = to;
-    fold._foldTarget = open;
-    fold._scrollFrom = stream.scrollTop;
-    fold._scrollLag = lag;
-    if (lag > 1) {
-      foldScrollHold++;
-      fold._scrollHold = true;
-      const trackScroll = () => {
-        giveBack(fold);
-        fold._scrollRaf = requestAnimationFrame(trackScroll);
-      };
-      fold._scrollRaf = requestAnimationFrame(trackScroll);
-    }
-    if (body) {
-      fold._bodyFrom = fromY;
-      fold._bodyTo = open ? 0 : -size;
-      fold._bodyAnim = body.animate(
-        [
-          { transform: "translateY(" + fromY + "px)" },
-          { transform: "translateY(" + fold._bodyTo + "px)" }
-        ],
-        { duration: ms, easing }
-      );
-    }
-    anim.onfinish = () => {
-      fold._foldAnim = null;
-      giveBack(fold);
-      fold._scrollLag = 0;
-      stopGiveBack(fold);
-      fold.style.height = "";
-      fold.style.gridTemplateRows = "";
-      fold._bodyAnim = null;
-      fold._bodyFrom = fold._bodyTo = 0;
-      if (!open) fold.classList.add("hidden");
-      if (onDone) onDone();
-      queueStuck();
-    };
-    if (open) followTailDuring(anim);
-    queueStuck();
-  }
-  function landFold(el) {
-    const open = el._foldTarget !== false;
-    cancelFoldAnim(el);
-    el.style.height = "";
-    el.style.gridTemplateRows = "";
-    el.style.overflowY = "";
-    el._foldFrom = el._foldTo = 0;
-    el._scrollLag = 0;
-    if (el.classList.contains("fold")) {
-      el._open = open;
-      el.classList.toggle("open", open);
-      el.classList.toggle("hidden", !open);
-    }
-  }
-  function landFoldsIn(root) {
-    for (const el of Array.from(root.querySelectorAll(".fold, pre"))) {
-      if (el.style.height || el.style.gridTemplateRows) landFold(el);
-    }
-  }
-  function foldExpand(fold) {
-    foldAnim(fold, true);
-  }
-  function foldCollapse(fold, onDone = null) {
-    foldAnim(fold, false, onDone);
-  }
-  function toggleFold(fold, onExpand = null) {
-    const open = foldOpen(fold);
-    if (open) {
-      foldCollapse(fold);
-    } else {
-      if (onExpand) onExpand();
-      foldExpand(fold);
-    }
-    return !open;
-  }
-  var stuckRaf = 0;
-  function paintStuck() {
-    stuckRaf = 0;
-    const heads = stream.querySelectorAll(".turn-fold-head");
-    if (!heads.length) return;
-    const pane2 = stream.getBoundingClientRect().top;
-    const state2 = [];
-    for (const head of heads) {
-      const block = head.parentElement;
-      const fold = head.nextElementSibling;
-      state2.push([head, !!(block && fold && block.getBoundingClientRect().top < pane2 - 0.5 && fold.getBoundingClientRect().bottom > pane2 + 1)]);
-    }
-    for (const [head, stuck] of state2) head.classList.toggle("stuck", stuck);
-  }
-  function queueStuck() {
-    if (stuckRaf) return;
-    stuckRaf = requestAnimationFrame(paintStuck);
-  }
-  stream.addEventListener("scroll", queueStuck, { passive: true });
-  window.addEventListener("resize", queueStuck);
-  function buildThinkingBlock(initialLabel, initialContent) {
-    const el = document.createElement("div");
-    el.className = "event thinking";
-    el.innerHTML = '<div class="hdr">thinking</div>';
-    const row = document.createElement("div");
-    row.className = "thinking-row";
-    const toggle = document.createElement("span");
-    toggle.className = "fold-toggle";
-    toggle.textContent = "\u25B8";
-    const lbl = document.createElement("span");
-    lbl.className = "thinking-label";
-    lbl.textContent = initialLabel;
-    row.appendChild(toggle);
-    row.appendChild(lbl);
-    el.appendChild(row);
-    const full = document.createElement("pre");
-    full.className = "thinking-full";
-    full.textContent = initialContent;
-    full._content = initialContent;
-    full._drawn = initialContent.length;
-    const fold = wrapFold(full);
-    el.appendChild(fold);
-    row.onclick = () => {
-      const wasHidden = toggleFold(fold, () => {
-        full.textContent = full._content;
-        full._drawn = full._content.length;
-      });
-      toggle.textContent = wasHidden ? "\u25BE" : "\u25B8";
-    };
-    return { el, full, fold };
-  }
-  function appendThinkingRow(reasoning) {
-    const block = buildThinkingBlock("thinking", reasoning);
-    (pageSink || eventsEl).appendChild(block.el);
-  }
-
-  // src/renderer/stream-view.ts
-  var busy = false;
-  var jumpBottom = $("#jump-bottom");
-  var JUMP_BOTTOM_GAP = 80;
-  function nearBottom() {
-    return stream.scrollHeight - stream.scrollTop - stream.clientHeight < JUMP_BOTTOM_GAP;
-  }
-  function setJumpVisible(visible) {
-    jumpBottom.classList.toggle("hidden", !visible);
-  }
-  var lastScrollTop = 0;
-  var catchUp = false;
-  var gliding = false;
-  var glideRaf = 0;
-  function beginCatchUp() {
-    catchUp = true;
-  }
-  function endCatchUp() {
-    if (!catchUp) return;
-    catchUp = false;
-    eventsEl.dispatchEvent(new CustomEvent("clutch:pane-settled"));
-    autoScroll();
-  }
-  function autoScroll(force = false) {
-    if (paneLoading()) return;
-    if (typeof foldHoldsScroll === "function" && foldHoldsScroll() && !force) return;
-    if (catchUp && !force) return;
-    if (force) {
-      if (state.followTail) {
-        if (glideRaf) {
-          cancelAnimationFrame(glideRaf);
-          glideRaf = 0;
-        }
-        gliding = false;
-        stream.scrollTop = stream.scrollHeight;
-        setJumpVisible(false);
-      } else {
-        glideToBottom();
-      }
-      return;
-    }
-    if (state.followTail) {
-      if (gliding) return;
-      stream.scrollTop = stream.scrollHeight;
-      setJumpVisible(false);
-    } else {
-      setJumpVisible(true);
-    }
-  }
-  function glideToBottom() {
-    if (paneLoading()) return;
-    cancelAnimationFrame(glideRaf);
-    const target = stream.scrollHeight;
-    if (stream.scrollTop >= target - 1) {
-      gliding = false;
-      state.followTail = true;
-      setJumpVisible(false);
-      return;
-    }
-    gliding = true;
-    if (reducedMotion()) {
-      stream.scrollTop = stream.scrollHeight;
-      gliding = false;
-      state.followTail = true;
-      setJumpVisible(false);
-      return;
-    }
-    stream.scrollTo({ top: target, behavior: "smooth" });
-    const finish = () => {
-      const bottom = stream.scrollHeight - stream.clientHeight;
-      if (!gliding || Math.abs(stream.scrollTop - target) < 2 || Math.abs(stream.scrollTop - bottom) < 2) {
-        gliding = false;
-        state.followTail = true;
-        setJumpVisible(false);
-        if (!paneLoading()) {
-          stream.scrollTop = stream.scrollHeight;
-        }
-        return;
-      }
-      glideRaf = requestAnimationFrame(finish);
-    };
-    glideRaf = requestAnimationFrame(finish);
-  }
-  if (typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => {
-      if (state.followTail && !paneLoading()) autoScroll();
-    }).observe(eventsEl);
-  }
-  jumpBottom.addEventListener("click", () => {
-    autoScroll(true);
-  });
-  document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "ArrowDown") {
-      autoScroll(true);
-    }
-  });
-  var prevClientH = stream.clientHeight;
-  var prevScrollH = stream.scrollHeight;
-  stream.addEventListener("scroll", (e) => {
-    const cur = stream.scrollTop;
-    if (!e.isTrusted) {
-      lastScrollTop = cur;
-      prevClientH = stream.clientHeight;
-      prevScrollH = stream.scrollHeight;
-      return;
-    }
-    const viewportChanged = stream.clientHeight !== prevClientH;
-    prevClientH = stream.clientHeight;
-    const scrollShrank = stream.scrollHeight < prevScrollH;
-    prevScrollH = stream.scrollHeight;
-    if (viewportChanged || scrollShrank || performance.now() < state.suppressLatchUntil) {
-      lastScrollTop = cur;
-      return;
-    }
-    if (glideRaf) {
-      cancelAnimationFrame(glideRaf);
-      glideRaf = 0;
-    }
-    gliding = false;
-    const up = cur < lastScrollTop && !nearBottom();
-    if (up) {
-      state.followTail = false;
-    } else if (nearBottom()) state.followTail = true;
-    lastScrollTop = cur;
-    setJumpVisible(!state.followTail);
-  }, { passive: true });
-  var sending = false;
-  var readOnly = false;
-  var claimed = false;
-  function setReadOnly(on) {
-    const next = !!on;
-    if (next === readOnly) return;
-    readOnly = next;
-    paintControls();
-  }
-  function setClaimed(on) {
-    const next = !!on;
-    if (next === claimed) return;
-    claimed = next;
-    paintControls();
-  }
-  function setStatus(state2) {
-    const now = state2 || "idle";
-    sending = now === "sending";
-    els.status.className = "badge " + now;
-    els.status.textContent = now;
-    busy = now === "running" || now === "waiting";
-    document.dispatchEvent(new CustomEvent("clutch:status-changed", { detail: now }));
-    paintControls();
-  }
-  function paintControls() {
-    els.run.textContent = sending ? "Sending" : busy ? "\u25A0 Stop" : "\u25B6 Run";
-    els.run.title = sending ? "the message is on its way \u2014 it leaves the box when the session has it" : busy ? "stop the running task" : claimed ? "another window is running this project \u2014 the composer is yours again when that run ends" : readOnly ? "this project is open read-only here \u2014 a run needs a writable open" : "run the task \u2014 Cmd/Ctrl+Enter in the box";
-    els.run.classList.toggle("stop-mode", busy);
-    els.run.classList.toggle("sending", sending);
-    els.run.disabled = sending ? true : busy ? false : !currentProject || readOnly || claimed;
-    els.task.readOnly = sending || readOnly || claimed;
-    if (sending) els.task.setAttribute("aria-busy", "true");
-    else els.task.removeAttribute("aria-busy");
-    els.mode.disabled = busy || sending || readOnly || claimed;
-    els.mode.title = busy || sending ? "A run is in progress; the mode applies to the next run." : readOnly || claimed ? "This stream is read-only; the mode applies to a later run." : "chat: read-only analysis \xB7 work: full access (write/edit/any command). Applies to the next run.";
-    if (els.claim) els.claim.classList.toggle("hidden", !claimed);
-  }
-  var toolCalls = {};
-  var toolCallGroups = /* @__PURE__ */ new Map();
-
-  // src/renderer/markdown.ts
-  var MATH_RE = /\$\$[\s\S]*?\$\$|\$[^$\n]*\$/;
-  function typesetMath(el) {
-    if (typeof MathJax === "undefined" || typeof MathJax.typesetPromise !== "function") return;
-    if (!el || !MATH_RE.test(el.textContent)) return;
-    MathJax.typesetPromise([el]).then(() => autoScroll()).catch(() => {
-    });
-  }
-  function hasMathText(el) {
-    const clone = el.cloneNode(true);
-    clone.querySelectorAll("pre, code").forEach((n) => n.remove());
-    return MATH_RE.test(clone.textContent);
-  }
-  async function typesetProgressively(root, onPct) {
-    if (typeof MathJax === "undefined" || typeof MathJax.typesetPromise !== "function") return;
-    const blocks = Array.from(root.querySelectorAll(".event.text .body, .event.user .body")).filter(hasMathText);
-    if (!blocks.length) return;
-    for (let i = 0; i < blocks.length; i++) {
-      try {
-        await MathJax.typesetPromise([blocks[i]]);
-      } catch (e) {
-      }
-      onPct((i + 1) / blocks.length);
-      await new Promise((r) => setTimeout(r, 0));
-    }
-  }
-  var hlCache = /* @__PURE__ */ new Map();
-  var HL_CACHE_MAX = 64;
-  var HL_STREAM_MAX = 16384;
-  var HL_CACHE_MAX_SRC = 131072;
-  function highlightCode(root, streaming = false) {
-    if (typeof hljs === "undefined" || !root) return;
-    root.querySelectorAll("pre code").forEach((el) => {
-      const src = el.textContent;
-      const cached = hlCache.get(src);
-      if (cached !== void 0) {
-        if (el.innerHTML !== cached) el.innerHTML = cached;
-        return;
-      }
-      if (streaming && src.length > HL_STREAM_MAX) return;
-      try {
-        hljs.highlightElement(el);
-        if (src.length <= HL_CACHE_MAX_SRC) {
-          if (hlCache.size >= HL_CACHE_MAX) hlCache.delete(hlCache.keys().next().value);
-          hlCache.set(src, el.innerHTML);
-        }
-      } catch (e) {
-      }
-    });
-    renderMermaid(root, streaming).catch((e) => console.warn("[mermaid]", e));
-  }
-  var mermaidInitialized = false;
-  var mermaidCache = /* @__PURE__ */ new Map();
-  function isLastElement(pre) {
-    let n = pre.nextSibling;
-    while (n) {
-      if (n.nodeType === 1) return false;
-      if (n.nodeType === 3 && n.textContent.trim()) return false;
-      n = n.nextSibling;
-    }
-    return true;
-  }
-  function initMermaidTheme() {
-    try {
-      const cssValue = (name) => (getComputedStyle(document.documentElement).getPropertyValue(name) || "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\s+/g, " ").trim();
-      const accent = cssValue("--accent") || "#EF4444";
-      const diagramFont = cssValue("--font-display") || "sans-serif";
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "dark",
-        securityLevel: "strict",
-        themeVariables: {
-          fontFamily: diagramFont,
-          // strokes & lines: accent red
-          lineColor: accent,
-          primaryBorderColor: accent,
-          secondaryBorderColor: accent,
-          tertiaryBorderColor: accent,
-          // sequence diagram
-          actorBorder: accent,
-          actorLineColor: accent,
-          signalColor: accent,
-          labelBoxBorderColor: accent,
-          noteBorderColor: accent,
-          activationBorderColor: accent,
-          // gantt: active = red fill, planned = grey, done = darker grey
-          taskBorderColor: accent,
-          taskBkgColor: "#2d2d33",
-          taskBkg: "#2d2d33",
-          // harmless alias for any theme that reads it
-          taskTextColor: "#d4d4d8",
-          taskTextLightColor: "#d4d4d8",
-          activeTaskBorderColor: accent,
-          activeTaskBkgColor: accent,
-          activeTaskBkg: accent,
-          activeTaskTextColor: "#0F0F10",
-          doneTaskBorderColor: "#52525b",
-          doneTaskBkgColor: "#1c1c1f",
-          doneTaskBkg: "#1c1c1f",
-          doneTaskTextColor: "#a1a1aa",
-          todayLineColor: accent,
-          // clusters / subgraphs
-          clusterBorder: accent,
-          // state diagrams: also override the outer container's legacy border1
-          stateBorder: accent,
-          border1: accent,
-          // fills & labels: neutral dark greys
-          noteBkgColor: "#1c1c1f",
-          noteTextColor: "#d4d4d8",
-          edgeLabelBackground: "#1c1c1f",
-          clusterBkg: "#1c1c1f",
-          taskTextOutsideColor: "#a1a1aa",
-          activationBkgColor: "#27272a",
-          // pie: first slice red, rest grayscale (pie0 unused)
-          pie1: accent,
-          pie2: "#27272a",
-          pie3: "#3f3f46",
-          pie4: "#52525b",
-          pie5: "#71717a",
-          pie6: "#8b8b94",
-          pie7: "#a1a1aa",
-          pie8: "#b8b8c0",
-          pie9: "#c9c9d0",
-          pie10: "#d4d4d8",
-          pie11: "#e0e0e4",
-          pie12: "#ededf0",
-          // git graphs: grayscale + red (git0-git7)
-          git0: accent,
-          git1: "#71717a",
-          git2: "#d4d4d8",
-          git3: "#3f3f46",
-          git4: "#a1a1aa",
-          git5: "#27272a",
-          git6: "#b8b8c0",
-          git7: "#52525b"
-        }
-      });
-      mermaid.parseError = (err) => console.warn("[mermaid]", err);
-      return true;
-    } catch (e) {
-      return false;
-    }
-  }
-  async function renderMermaid(root, streaming = false) {
-    if (typeof mermaid === "undefined" || !root) return;
-    if (!mermaidInitialized) {
-      mermaidInitialized = true;
-      if (!initMermaidTheme()) return;
-    }
-    const pending = [];
-    for (const code of root.querySelectorAll("pre code.language-mermaid")) {
-      const pre = code.parentElement;
-      if (!pre) continue;
-      const src = code.textContent;
-      if (pre.dataset.mermaidSrc === src) continue;
-      const cached = mermaidCache.get(src);
-      if (cached) {
-        pre.classList.add("mermaid-rendered");
-        pre.textContent = "";
-        pre.insertAdjacentHTML("beforeend", cached);
-        pre.dataset.mermaidSrc = src;
-        continue;
-      }
-      if (streaming && isLastElement(pre)) continue;
-      let parsed = true;
-      let parseErr = null;
-      try {
-        parsed = await mermaid.parse(src);
-      } catch (e) {
-        parsed = false;
-        parseErr = e;
-      }
-      if (!parsed) {
-        showMermaidError(pre, parseErr);
-        pre.dataset.mermaidSrc = src;
-        continue;
-      }
-      pre.dataset.mermaidSrc = src;
-      pending.push({ pre, src });
-    }
-    for (const { pre, src } of pending) {
-      mermaid.render("mmd-" + Math.random().toString(36).slice(2), src).then(({ svg }) => {
-        let target = null;
-        for (const el of root.querySelectorAll("pre code.language-mermaid")) {
-          if (el.textContent === src) {
-            target = el.parentElement;
-            break;
-          }
-        }
-        if (!target) return;
-        if (/Parse error on line|Lexical error on line|Syntax error in text|Parse error[:\s]/.test(svg)) {
-          showMermaidError(target, null);
-          delete target.dataset.mermaidSrc;
-          return;
-        }
-        if (mermaidCache.size > 100) mermaidCache.clear();
-        mermaidCache.set(src, svg);
-        target.classList.add("mermaid-rendered");
-        target.textContent = "";
-        target.insertAdjacentHTML("beforeend", svg);
-        target.dataset.mermaidSrc = src;
-        if (state.followTail) autoScroll();
-      }).catch((e) => {
-        if (pre.isConnected) {
-          showMermaidError(pre, e);
-          delete pre.dataset.mermaidSrc;
-        }
-      });
-    }
-  }
-  function showMermaidError(pre, detail) {
-    if (!pre || !pre.classList) return;
-    pre.classList.add("mermaid-failed");
-    if (!pre.querySelector(".mermaid-error")) {
-      const tip = document.createElement("div");
-      tip.className = "mermaid-error";
-      tip.textContent = "Invalid diagram syntax; the original code was kept.";
-      const msg = detail && (detail.message || String(detail));
-      if (msg) tip.title = "mermaid: " + msg;
-      pre.appendChild(tip);
-    }
-  }
-
-  // src/renderer/sse-stream.ts
-  var es = null;
-  var SSE_KEEPALIVE_MS = 15e3;
-  var SSE_STALE_MS = SSE_KEEPALIVE_MS * 3;
-  var SSE_ERROR_WINDOW_MS = 3e4;
-  var sseLastFrameAt = 0;
-  var sseErrorsSince = 0;
-  var sseSilentWindows = 0;
-  var sseWatchdog = null;
-  var sseSuspended = false;
-  var SSE_RUN_LOST = "the session running this task went away while it was in flight \u2014 nothing is running now";
-  function sseFrame() {
-    sseLastFrameAt = Date.now();
-    sseSilentWindows = 0;
-  }
-  function sseDegrade(reason) {
-    connectionLost("lost the live stream (" + reason + ")");
-  }
-  function sseWatchdogTick() {
-    if (!state.apiBase || !es) return;
-    if (document.hidden) {
-      sseSuspend();
-      return;
-    }
-    if (sseSuspended) {
-      sseResume();
-      return;
-    }
-    if (Date.now() - sseLastFrameAt < SSE_STALE_MS) return;
-    sseLastFrameAt = Date.now();
-    sseSilentWindows++;
-    if (sseSilentWindows === 1) {
-      reconnectSSE();
-      return;
-    }
-    sseDegrade(
-      "no keepalive for " + Math.round(SSE_STALE_MS * sseSilentWindows / 1e3) + "s"
-    );
-    reconnectSSE();
-  }
-  function sseSuspend() {
-    sseSuspended = true;
-  }
-  function sseResume() {
-    if (!sseSuspended) return;
-    sseSuspended = false;
-    sseLastFrameAt = Date.now();
-    sseSilentWindows = 0;
-    if (!state.apiBase || !es) return;
-    reconnectSSE();
-  }
-  document.addEventListener("visibilitychange", () => document.hidden ? sseSuspend() : sseResume());
-  document.addEventListener("freeze", sseSuspend);
-  document.addEventListener("resume", sseResume);
-  window.addEventListener("pagehide", sseSuspend);
-  window.addEventListener("pageshow", sseResume);
-  function startSseWatchdog() {
-    if (sseWatchdog) return;
-    sseWatchdog = setInterval(sseWatchdogTick, 5e3);
-  }
-  function connectSSE(project) {
-    state.streamProject = project;
-    openStream();
-  }
-  function reconnectSSE() {
-    if (!state.apiBase) {
-      closeSocket();
-      return;
-    }
-    openStream();
-  }
-  function closeSSE() {
-    state.streamProject = null;
-    closeSocket();
-  }
-  function closeSocket() {
-    settleCatchUp();
-    if (!es) return;
-    try {
-      es.close();
-    } catch (e) {
-    }
-    es = null;
-  }
-  function openStream() {
-    const project = state.streamProject;
-    if (project === null) return;
-    if (!state.apiBase) return;
-    closeSocket();
-    const qs = new URLSearchParams();
-    if (project) qs.set("project", project);
-    if (state.streamHighOffset !== null) qs.set("since", String(state.streamHighOffset));
-    es = new EventSource(state.apiBase + "/api/events?" + qs.toString());
-    sseLastFrameAt = Date.now();
-    es.onmessage = (e) => {
-      sseFrame();
-      try {
-        addEvent(JSON.parse(e.data));
-      } catch (err) {
-        console.warn("[sse] undecodable event", err);
-      }
-    };
-    es.addEventListener("ping", sseFrame);
-    es.onopen = () => {
-      sseErrorsSince = 0;
-      sseLastFrameAt = Date.now();
-      resolveConnectionLost();
-      if (typeof pushTrustArmed === "function") pushTrustArmed();
-      dropOrphanLive();
-      if (!project) refreshTree();
-    };
-    es.onerror = () => {
-      settleCatchUp();
-      if (!sseErrorsSince) sseErrorsSince = Date.now();
-      if (Date.now() - sseErrorsSince >= SSE_ERROR_WINDOW_MS) {
-        sseDegrade("the backend did not answer for " + Math.round(SSE_ERROR_WINDOW_MS / 1e3) + "s");
-      }
-    };
-    startSseWatchdog();
-  }
-
   // src/renderer/task-rollback.ts
   var LONG_PRESS_MS = 500;
   var LONG_PRESS_SLOP_PX = 12;
@@ -4140,1103 +4099,6 @@
   eventsEl.addEventListener("touchend", cancelPress, { passive: true });
   eventsEl.addEventListener("touchcancel", cancelPress, { passive: true });
 
-  // src/renderer/project.ts
-  var currentProject = "";
-  var openSeq = 0;
-  var openAbort = null;
-  var viewAbort = null;
-  var opening = null;
-  function supersedeOpen() {
-    openSeq++;
-    if (openAbort) {
-      try {
-        openAbort.abort();
-      } catch (e) {
-      }
-      openAbort = null;
-    }
-    if (viewAbort) {
-      try {
-        viewAbort.abort();
-      } catch (e) {
-      }
-      viewAbort = null;
-    }
-    return openSeq;
-  }
-  function isStale(seq, e) {
-    return seq !== openSeq || !!(e && e.name === "AbortError");
-  }
-  function dirOf(path) {
-    if (!path) return "";
-    const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-    return at > 0 ? path.slice(0, at) : "";
-  }
-  function clearStream() {
-    eventsEl.innerHTML = "";
-    state.lastTextEl = null;
-    state.lastTextContent = "";
-    state.textSealed = false;
-    state.lastRecordEl = null;
-    state.lastRecordText = "";
-    state.thinkingEl = null;
-    state.thinkingContent = "";
-    if (state.textRenderRaf) {
-      cancelAnimationFrame(state.textRenderRaf);
-      state.textRenderRaf = 0;
-    }
-    if (state.thinkingRenderRaf) {
-      cancelAnimationFrame(state.thinkingRenderRaf);
-      state.thinkingRenderRaf = 0;
-    }
-    state.compactionEl = null;
-    state.retryNoteEl = null;
-    state.oldestOffset = null;
-    state.streamHighOffset = null;
-    state.runSettled = false;
-    state.owedRecords.length = 0;
-    endCatchUp();
-    resetRollbackAnchors();
-    setOlderPill(0);
-  }
-  var olderRemaining = 0;
-  var olderOwner = false;
-  var paging = false;
-  var olderBusy = "";
-  var pageSink = null;
-  function olderSizeLabel(bytes) {
-    const kb = Math.max(1, Math.ceil(bytes / 1024));
-    return kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
-  }
-  function paintOlderLabel() {
-    const label = document.getElementById("older-label");
-    if (!label) return;
-    const size = olderSizeLabel(olderRemaining);
-    if (olderBusy === "render") label.textContent = "rendering earlier records\u2026";
-    else if (olderBusy === "fetch") label.textContent = `loading ${size}\u2026`;
-    else label.textContent = `load earlier records (${size})`;
-  }
-  function setOlderPill(n) {
-    olderRemaining = Math.max(0, n | 0);
-    paintOlderPill();
-  }
-  function setOlderOwner(on) {
-    olderOwner = !!on;
-    paintOlderPill();
-  }
-  function paintOlderPill() {
-    const pill = document.getElementById("older-pill");
-    if (!pill) return;
-    if (olderOwner && olderRemaining > 0) {
-      pill.classList.remove("hidden");
-      paintOlderLabel();
-    } else {
-      pill.classList.add("hidden");
-    }
-  }
-  function setOlderBusy(stage) {
-    olderBusy = stage || "";
-    const pill = document.getElementById("older-pill");
-    if (!pill) return;
-    pill.classList.toggle("busy", !!olderBusy);
-    if (olderBusy) pill.setAttribute("aria-busy", "true");
-    else pill.removeAttribute("aria-busy");
-    paintOlderLabel();
-  }
-  function nextPaint() {
-    return new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-  }
-  async function loadOlder() {
-    if (paging || paneLoading() || !state.oldestOffset || olderRemaining <= 0) return;
-    paging = true;
-    setOlderBusy("fetch");
-    try {
-      const anchor = eventsEl.firstElementChild;
-      const data = await apiFetch(`/api/history?before=${state.oldestOffset}&limit=1048576&align=turn`, { timeout: 6e4 });
-      const page = data.events || [];
-      if (!page.length) {
-        setOlderPill(0);
-        return;
-      }
-      setOlderBusy("render");
-      await nextPaint();
-      const anchorTop = anchor ? anchor.getBoundingClientRect().top : null;
-      const sink = document.createElement("div");
-      sink.style.display = "contents";
-      const savedLastTextEl = state.lastTextEl, savedLastTextContent = state.lastTextContent;
-      const savedTextSealed = state.textSealed;
-      const savedThinkingEl = state.thinkingEl, savedThinkingContent = state.thinkingContent;
-      const savedToolGroupEl = state.toolGroupEl;
-      state.lastTextEl = null;
-      state.lastTextContent = "";
-      state.textSealed = false;
-      state.thinkingEl = null;
-      state.thinkingContent = "";
-      state.toolGroupEl = null;
-      pageSink = sink;
-      try {
-        for (const item of page) addEvent(item);
-      } finally {
-        pageSink = null;
-        state.lastTextEl = savedLastTextEl;
-        state.lastTextContent = savedLastTextContent;
-        state.textSealed = savedTextSealed;
-        state.thinkingEl = savedThinkingEl;
-        state.thinkingContent = savedThinkingContent;
-        state.toolGroupEl = savedToolGroupEl;
-      }
-      const mathBlocks = Array.from(sink.querySelectorAll(".event.text .body, .event.user .body")).filter(hasMathText);
-      const frag = document.createDocumentFragment();
-      while (sink.firstChild) frag.appendChild(sink.firstChild);
-      eventsEl.insertBefore(frag, eventsEl.firstElementChild);
-      eventsEl.dispatchEvent(new CustomEvent("clutch:page-prepended"));
-      if (typeof MathJax !== "undefined" && typeof MathJax.typesetPromise === "function") {
-        for (const b of mathBlocks) {
-          try {
-            await MathJax.typesetPromise([b]);
-          } catch (e) {
-          }
-          await new Promise((r) => setTimeout(r, 0));
-        }
-      }
-      if (anchor && anchorTop !== null) {
-        const onTop = anchor.getClientRects().length ? anchor : anchor.closest(".turn-fold");
-        if (onTop) stream.scrollTop += onTop.getBoundingClientRect().top - anchorTop;
-      }
-      setOlderPill(data.older);
-    } catch (e) {
-      notice("Failed to load earlier records: " + e.message);
-    } finally {
-      paging = false;
-      setOlderBusy("");
-    }
-  }
-  $("#older-pill").addEventListener("click", loadOlder);
-  document.addEventListener("clutch:project-read-only", (ev) => {
-    const d = ev && ev.detail || {};
-    setReadOnly(!!d.readOnly);
-  });
-  var pendingClaim = null;
-  var settledClaims = /* @__PURE__ */ new Set();
-  var settlingClaim = false;
-  function claimIdentity(project, owner) {
-    const host = owner && typeof owner.claim_host === "string" ? owner.claim_host : "";
-    const pid = owner && Number.isInteger(owner.claim_pid) ? owner.claim_pid : 0;
-    const start = owner && typeof owner.claim_start === "string" ? owner.claim_start : "";
-    if (!project || !host || !pid) return "";
-    return [project, host, pid, start].join("|");
-  }
-  async function settleAnnouncedClaim(owner) {
-    const tab = activeTab();
-    if (!tab || !tab.path) return;
-    const project = projectOf(tab);
-    const key = claimIdentity(project, owner);
-    if (!key || settledClaims.has(key) || settlingClaim) return;
-    const api = window.clutchApi;
-    if (!api || typeof api.settleClaim !== "function") return;
-    settledClaims.add(key);
-    if (settledClaims.size > 64) {
-      const oldest = settledClaims.values().next().value;
-      if (oldest) settledClaims.delete(oldest);
-    }
-    settlingClaim = true;
-    let answer2 = null;
-    try {
-      answer2 = await api.settleClaim(tab.id, project, owner);
-    } catch (e) {
-      settledClaims.delete(key);
-      return;
-    } finally {
-      settlingClaim = false;
-    }
-    if (answer2 && (answer2.verdict === "reclaimed" || answer2.verdict === "free")) {
-      if (state.activeTabId === tab.id && currentProject) await reloadActiveProject(tab);
-    }
-  }
-  document.addEventListener("clutch:project-claim", (ev) => {
-    const d = ev && ev.detail || {};
-    setClaimed(!!d.claimed);
-    pendingClaim = d.claimed && d.owner && typeof d.owner === "object" ? d.owner : null;
-    if (pendingClaim) void settleAnnouncedClaim(pendingClaim);
-  });
-  async function reloadActiveProject(tab) {
-    const here = tab || activeTab();
-    if (!here || !here.path) return;
-    if (pendingClaim) await settleAnnouncedClaim(pendingClaim);
-    saveMemento(here.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
-    forgetDomCache(here.id);
-    if (state.activeTabId === here.id) currentProject = "";
-    await activateTab(here);
-  }
-  var claimPill = $("#claim-pill");
-  if (claimPill) claimPill.addEventListener("click", () => {
-    void reloadActiveProject();
-  });
-  function setProjectInfo(info) {
-    currentProject = info.project || "";
-    if (info.workdir) els.workspace.textContent = info.workdir;
-    setStatus("idle");
-    document.dispatchEvent(new CustomEvent("clutch:project-info", { detail: { project: currentProject, name: info.name } }));
-  }
-  function showWelcome() {
-    supersedeOpen();
-    currentProject = "";
-    enterWorkspace("");
-    state.apiBase = null;
-    closeSSE();
-    apply(paneWelcome());
-    setReadOnly(false);
-    setClaimed(false);
-    setStatus("idle");
-    document.dispatchEvent(new CustomEvent("clutch:project-info", { detail: { project: "", name: "" } }));
-  }
-  function describeHolder(owner) {
-    if (!owner || typeof owner !== "object") return "";
-    const bits = [];
-    if (Number.isInteger(owner.pid)) bits.push(`process ${owner.pid}`);
-    if (owner.host) bits.push(`on ${owner.host}`);
-    if (typeof owner.since === "number" && owner.since > 0) {
-      bits.push(`since ${new Date(owner.since * 1e3).toLocaleString()}`);
-    }
-    return bits.length ? `Held by ${bits.join(" ")}.` : "";
-  }
-  async function askBuild(base) {
-    if (!base) return null;
-    const ctl = new AbortController();
-    const timer2 = setTimeout(() => ctl.abort(), 1500);
-    try {
-      const r = await fetch(base + "/api/health", { signal: ctl.signal });
-      if (!r.ok) return null;
-      const d = await r.json().catch(() => null);
-      if (!d || typeof d !== "object") return null;
-      return typeof d.build === "string" ? d.build : "";
-    } catch (e) {
-      return null;
-    } finally {
-      clearTimeout(timer2);
-    }
-  }
-  async function openFailureText(e, tab, base) {
-    const where = tab && tab.machine ? ` (on ${machineLabel(tab.machine)})` : "";
-    const head = "Failed to open project: " + (e ? e.message : e) + where;
-    if (!e || e.code !== "project_open_conflict") return head;
-    const held = describeHolder(e.owner);
-    const build = await askBuild(base);
-    const which = build === null ? "asked, no answer" : build ? `build ${build}` : "no build named";
-    return head + (held ? " " + held : "") + " This app claims a project only while a run is in flight, never for being open \u2014 so the server that answered is an older build (" + which + "). Reconnect to that machine (the host picker's Connect) to put this app's build there; if it still refuses, this app itself predates that fix and needs the current release installed.";
-  }
-  function dismissBlocked() {
-    const state2 = currentPane();
-    if (state2.view === "blocked") setPane({ ...state2, shown: false });
-  }
-  function showBlocked(tab, text, machine) {
-    apply(paneBlocked(tab && tab.id || null, text, machine || null));
-  }
-  async function retryTab(tab) {
-    if (!tab) return;
-    dismissBlocked();
-    forgetDomCache(tab.id);
-    tab.unreachable = null;
-    beginPaneLoad(tab);
-    if (state.activeTabId === tab.id) currentProject = "";
-    await activateTab(tab);
-  }
-  (function wireBlocked() {
-    const retry = document.getElementById("tab-blocked-retry");
-    if (retry) {
-      retry.addEventListener("click", async () => {
-        const tab = state.tabs.find((x) => x.id === paneBlockedTabId());
-        if (!tab) return;
-        retry.disabled = true;
-        try {
-          await retryTab(tab);
-        } finally {
-          retry.disabled = false;
-        }
-      });
-    }
-    const dismiss = document.getElementById("tab-blocked-dismiss");
-    if (dismiss) dismiss.addEventListener("click", () => dismissBlocked());
-  })();
-  async function liveMachines() {
-    if (!(window.clutchTunnel && window.clutchTunnel.list)) return [];
-    let rows;
-    try {
-      rows = await window.clutchTunnel.list();
-    } catch (e) {
-      return [];
-    }
-    const out = [];
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const machine = asMachine(row && row.target);
-      if (!machine || !row.url) continue;
-      out.push({ machine, base: String(row.url).replace(/\/+$/, "") });
-    }
-    return out;
-  }
-  async function holdsFile(c, path) {
-    try {
-      const st = await apiFetch("/api/fs/stat?path=" + encodeURIComponent(path), {
-        base: c.base,
-        timeout: 1e4
-      });
-      if (!st || st.type !== "file") return false;
-      if (st.project === void 0) return /\.clc$/i.test(String(path));
-      return st.project === true;
-    } catch (e) {
-      return false;
-    }
-  }
-  function missingOnThisMachine(e) {
-    if (e && e.code) return e.code === "no_such_file";
-    return /not a \.clc/i.test(String(e && e.message || ""));
-  }
-  async function machineWithFile(tab) {
-    const path = tab && tab.path;
-    if (!path) return null;
-    const live = await liveMachines();
-    if (!live.length) return null;
-    const held = await Promise.all(live.map((c) => holdsFile(c, path)));
-    for (let i = 0; i < live.length; i++) {
-      if (held[i] && !sameMachine(live[i].machine, tab.machine)) return live[i];
-    }
-    return null;
-  }
-  function apply(next) {
-    if (next.view !== "tab") clearStream();
-    if (next.view === "load") stream.scrollTop = 0;
-    setPane(next);
-  }
-  function tabLabel(tab) {
-    return tab && (tab.name || (tab.path ? String(tab.path).split("/").pop() : "")) || "project";
-  }
-  function projectOf(tab) {
-    return tab && (tab.projectKey || tab.path) || "";
-  }
-  function beginPaneLoad(tab) {
-    const id = tab && tab.id || "";
-    const label = tabLabel(tab);
-    const where = tab && tab.machine ? `on ${machineLabel(tab.machine)}` : "";
-    const now = currentPane();
-    if (id && now.view === "load" && now.tabId === id) {
-      if (now.label !== label || now.where !== where) setPane({ ...now, label, where });
-      return;
-    }
-    apply(paneLoad(id, label, where));
-  }
-  onPaneChange((pane2) => setOlderOwner(pane2.view === "tab"));
-  async function openInTab(tab, base, readOnly2 = false, seq = openSeq, retried = false) {
-    const path = tab.path;
-    try {
-      if (!base) throw noBackend();
-      const ctl = new AbortController();
-      openAbort = ctl;
-      const r = await fetch(base + "/api/project/open", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path, ...readOnly2 ? { read_only: true } : {} }),
-        signal: ctl.signal
-      });
-      if (isStale(seq)) return null;
-      if (!r.ok) {
-        const err = await r.json().catch(() => ({}));
-        const e = new Error(err.error || r.status);
-        e.code = err.code || null;
-        e.owner = err.owner || null;
-        e.project = err.project || null;
-        throw e;
-      }
-      if (isStale(seq)) return null;
-      clearStream();
-      paneReplayProgress("parse", 0);
-      const reader = r.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let started = false;
-      let processed = 0;
-      let totalEvents = 0;
-      let rendered = 0;
-      for (; ; ) {
-        const { done, value } = await reader.read();
-        if (isStale(seq)) return null;
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          let msg;
-          try {
-            msg = JSON.parse(line);
-          } catch (e) {
-            console.warn("[openProject] undecodable line", e);
-            continue;
-          }
-          if (isStale(seq)) return null;
-          if (msg.error) {
-            const e = new Error(msg.error);
-            e.code = msg.code || null;
-            throw e;
-          }
-          if (msg.meta) {
-            tab.path = msg.meta.project;
-            tab.projectKey = msg.meta.project;
-            if (msg.meta.name) tab.name = msg.meta.name;
-            setProjectInfo({
-              project: msg.meta.project,
-              name: msg.meta.name,
-              workdir: msg.meta.workdir
-            });
-            started = true;
-          } else if (msg.count) {
-            totalEvents = msg.count;
-            if (typeof msg.older === "number") setOlderPill(msg.older);
-          } else if (msg.progress && msg.progress.total) {
-            paneReplayProgress("parse", msg.progress.done / msg.progress.total);
-          } else if (msg.event) {
-            addEvent(msg);
-            if (totalEvents) paneReplayProgress("render", ++rendered / totalEvents);
-          }
-          if (++processed % 25 === 0) await new Promise((r2) => setTimeout(r2, 0));
-        }
-      }
-      if (isStale(seq)) return null;
-      await typesetProgressively(eventsEl, (f) => paneReplayProgress("typeset", f));
-      if (isStale(seq)) return null;
-      if (started) paneReplayProgress("typeset", 1);
-      apply(paneTab(tab.id));
-      placeRestored(tab.id);
-      if (started) await noteTabMachine(tab, base);
-      if (isStale(seq)) return null;
-      finishOpen(projectOf(tab));
-      return null;
-    } catch (e) {
-      if (isStale(seq, e)) return null;
-      if (!retried && missingOnThisMachine(e)) {
-        const there = await machineWithFile(tab);
-        if (isStale(seq)) return null;
-        if (there) {
-          recordTabMachine(tab, there.machine);
-          const moved = await claimTab(tab);
-          if (isStale(seq)) return null;
-          if (moved) {
-            adoptBase(moved);
-            clearStream();
-            return await openInTab(tab, moved, readOnly2, seq, true);
-          }
-          clearStream();
-          return paneBlocked(
-            tab.id,
-            tab.unreachable || `${tab.name || tab.path} lives on ${machineLabel(there.machine)}`,
-            there.machine
-          );
-        }
-      }
-      console.error("[openProject] failed:", { api: state.apiBase, path, error: e && e.message });
-      const text = await openFailureText(e, tab, base);
-      if (isStale(seq)) return null;
-      return paneBlocked(tab.id, text, tab.machine);
-    }
-  }
-  function placeRestored(tabId) {
-    const placed = restoreMemento(tabId);
-    if (placed === null) {
-      state.followTail = true;
-      stream.scrollTop = stream.scrollHeight;
-      setJumpVisible(false);
-      return;
-    }
-    state.followTail = nearBottom();
-    setJumpVisible(!state.followTail);
-  }
-  function finishOpen(project) {
-    connectSSE(project);
-    refreshTree();
-    refreshRollbackAnchors();
-    resumeTurn();
-  }
-  var RESTORE_MAX_PAGES = 8;
-  var RESTORE_PAGE_BYTES = 256 * 1024;
-  async function restoreTabView(tab, base, seq) {
-    const m = mementoOf(tab.id);
-    if (!m || m.high === null || !tab.path) return false;
-    const ctl = new AbortController();
-    viewAbort = ctl;
-    const signal = ctl.signal;
-    let info;
-    try {
-      info = await apiFetch("/api/session", { base, signal });
-    } catch (e) {
-      return false;
-    }
-    if (isStale(seq)) return false;
-    const openPath = info && info.memory && typeof info.memory.path === "string" ? info.memory.path : "";
-    if (!openPath || openPath !== projectOf(tab)) return false;
-    const pages = [];
-    const mem = info && info.memory;
-    const tail = mem && typeof mem.bytes === "number" && Number.isFinite(mem.bytes) ? mem.bytes : null;
-    let cursor = tail === null ? m.high + 1 : tail;
-    const target = typeof m.oldest === "number" ? m.oldest : m.high;
-    const span = Math.max(1, cursor - target);
-    const from = cursor;
-    for (let i = 0; i < RESTORE_MAX_PAGES && cursor > target; i++) {
-      let page;
-      try {
-        page = await apiFetch(
-          `/api/history?before=${cursor}&limit=${RESTORE_PAGE_BYTES}&align=turn`,
-          { base, signal }
-        );
-      } catch (e) {
-        break;
-      }
-      if (isStale(seq)) return false;
-      const events = page && Array.isArray(page.events) ? page.events : [];
-      if (!events.length) break;
-      pages.push(events);
-      const older = Number.isFinite(page.older) ? page.older : 0;
-      if (older >= cursor) break;
-      cursor = older;
-      paneReplayProgress("parse", Math.min(1, (from - cursor) / span));
-    }
-    if (!pages.length) return false;
-    const project = projectOf(tab);
-    clearStream();
-    setProjectInfo({
-      project,
-      name: tab.name || project.split("/").pop() || project,
-      workdir: m.workdir || dirOf(project)
-    });
-    const total = pages.reduce((n, p) => n + p.length, 0);
-    let painted = 0;
-    for (let i = pages.length - 1; i >= 0; i--) {
-      for (const item of pages[i]) {
-        if (isStale(seq)) return true;
-        addEvent(item);
-        if (total) paneReplayProgress("render", ++painted / total);
-        if (painted % 25 === 0) {
-          await new Promise((r) => setTimeout(r, 0));
-          if (isStale(seq)) return true;
-        }
-      }
-    }
-    setOlderPill(Math.max(0, cursor));
-    await typesetProgressively(eventsEl, (f) => paneReplayProgress("typeset", f));
-    if (isStale(seq)) return true;
-    paneReplayProgress("typeset", 1);
-    finishOpen(project);
-    return true;
-  }
-  function paintCachedView(tab) {
-    if (!tab || !tab.id || !tab.path) return false;
-    if (tab.machine && !hopUpFor(tab)) return false;
-    if (!restoreDomCache(tab.id)) return false;
-    state.followTail = nearBottom();
-    setJumpVisible(!state.followTail);
-    dropOrphanLive();
-    const m = mementoOf(tab.id);
-    const projectPath = projectOf(tab);
-    setProjectInfo({
-      project: projectPath,
-      name: tab.name || projectPath.split("/").pop() || projectPath,
-      workdir: m && m.workdir || dirOf(projectPath)
-    });
-    if (m) setOlderPill(m.older);
-    return true;
-  }
-  async function activateTab(tab, readOnly2 = false) {
-    if (!tab) return;
-    const same = tab.id === state.activeTabId;
-    if (same && opening && opening.id === tab.id) {
-      await opening.promise;
-      return;
-    }
-    const here = projectOf(tab);
-    if (same && !opening && currentProject && currentProject === here) return;
-    const prev = activeTab();
-    if (prev && prev.id !== tab.id) {
-      settleCatchUp();
-      saveMemento(prev.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
-      if (paneBlockedTabId() === prev.id) {
-        forgetDomCache(prev.id);
-        dismissBlocked();
-      } else {
-        saveDomCache(prev.id, pruneTransient);
-      }
-      if (prev.running) watchTab(prev);
-    }
-    const seq = supersedeOpen();
-    closeSSE();
-    endSend();
-    const changed = state.activeTabId !== tab.id;
-    state.activeTabId = tab.id;
-    if (changed) document.dispatchEvent(new CustomEvent("clutch:tab-state"));
-    unwatchTab(tab.id);
-    tab.needsInput = false;
-    const cached = paintCachedView(tab);
-    if (!cached) beginPaneLoad(tab);
-    const hereMemo = mementoOf(tab.id);
-    enterWorkspace(here, hereMemo && hereMemo.workdir || dirOf(here));
-    let restored = false;
-    const run2 = async () => {
-      const base = await claimTab(tab);
-      if (isStale(seq)) return null;
-      if (!base) {
-        return paneBlocked(
-          tab.id,
-          tab.unreachable || "This tab has no session \u2014 the backend is not running.",
-          tab.unreachable ? tab.machine || null : null
-        );
-      }
-      tab.unreachable = null;
-      adoptBase(base);
-      refreshTree();
-      if (!tab.path) return paneTab(tab.id);
-      if (cached) {
-        finishOpen(projectOf(tab));
-        return paneTab(tab.id);
-      }
-      if (await restoreTabView(tab, base, seq)) {
-        if (isStale(seq)) return null;
-        restored = true;
-        return paneTab(tab.id);
-      }
-      if (isStale(seq)) return null;
-      return await openInTab(tab, base, readOnly2, seq);
-    };
-    const mine = { id: tab.id, promise: run2() };
-    opening = mine;
-    let next = null;
-    try {
-      next = await mine.promise;
-    } finally {
-      if (opening === mine) opening = null;
-    }
-    if (next && !isStale(seq)) {
-      apply(next);
-      if (restored) placeRestored(tab.id);
-    }
-  }
-  async function openProject(path, readOnly2 = false) {
-    const existing = findTabByPath(path);
-    if (existing && existing.id === state.activeTabId && currentProject === path) return;
-    const tab = existing || ensureTab(path);
-    await activateTab(tab, readOnly2);
-  }
-  async function createProject(dir, name) {
-    const prev = activeTab();
-    if (prev) {
-      saveMemento(prev.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
-      saveDomCache(prev.id);
-      if (prev.running) watchTab(prev);
-    }
-    const seq = supersedeOpen();
-    closeSSE();
-    const tab = ensureTab("", name);
-    state.activeTabId = tab.id;
-    document.dispatchEvent(new CustomEvent("clutch:tab-state"));
-    beginPaneLoad(tab);
-    const base = await claimTab(tab);
-    if (isStale(seq)) return;
-    if (!base) {
-      showBlocked(
-        tab,
-        tab.unreachable || "Could not start a session for the new project \u2014 the backend is not running.",
-        tab.unreachable ? tab.machine || null : null
-      );
-      return;
-    }
-    adoptBase(base);
-    try {
-      const data = await apiFetch("/api/project/new", { method: "POST", body: { dir, name } });
-      if (isStale(seq)) return;
-      tab.path = data.project;
-      tab.projectKey = data.project;
-      if (data.name) tab.name = data.name;
-      clearStream();
-      setProjectInfo(data);
-      apply(paneTab(tab.id));
-      finishOpen(projectOf(tab));
-    } catch (e) {
-      if (isStale(seq)) return;
-      const held = e && e.code === "project_open_conflict" ? describeHolder(e.owner) : "";
-      const why = "Failed to create project: " + e.message + (held ? " \u2014 " + held : "");
-      if (!tab.path) {
-        const i = state.tabs.indexOf(tab);
-        if (i >= 0) state.tabs.splice(i, 1);
-        if (state.activeTabId === tab.id) state.activeTabId = null;
-        await releaseTab(tab);
-        document.dispatchEvent(new CustomEvent("clutch:tab-state"));
-      }
-      showBlocked(tab, why);
-      if (!state.tabs.length) showWelcome();
-    }
-  }
-
-  // src/renderer/auto-fold.ts
-  function foldLabel(n) {
-    return `process \xB7 ${n} ${n === 1 ? "step" : "steps"}`;
-  }
-  function turnEnded(status) {
-    const s = String(status || "").trim();
-    return s === "completed" || s === "aborted" || s === "released";
-  }
-  function turnSpan(kids, turnEnd) {
-    let span = 0;
-    for (let i = turnEnd - 1; i >= 0; i--) {
-      if (kids[i].matches(".completion")) {
-        span = i + 1;
-        break;
-      }
-    }
-    while (span > 0) {
-      const above = kids[span - 1];
-      if (!above.matches(".completion") || turnEnded(above.textContent)) break;
-      let from = 0;
-      for (let i = span - 2; i >= 0; i--) {
-        if (kids[i].matches(".completion")) {
-          from = i + 1;
-          break;
-        }
-      }
-      span = from;
-    }
-    return span;
-  }
-  function openFoldAt(kids, from, to) {
-    for (let i = from; i < to; i++) {
-      if (kids[i].matches(".turn-fold") && kids[i].dataset.turnOpen === "1") return i;
-    }
-    return -1;
-  }
-  function turnHead(kids, span, to) {
-    for (let i = span; i < to; i++) {
-      if (kids[i].matches(".event.user")) return i;
-      if (kids[i].matches(".completion") || kids[i].matches(".turn-fold")) break;
-    }
-    return span === 0 ? 0 : -1;
-  }
-  function segmentFrom(kids, head, at) {
-    for (let i = at - 1; i > head; i--) {
-      if (holdsTheLine(kids[i])) return i + 1;
-    }
-    return head + 1;
-  }
-  function buildFold(root, ref, rows) {
-    const wrap = document.createElement("div");
-    wrap.className = "turn-fold";
-    const head = document.createElement("button");
-    head.type = "button";
-    head.className = "turn-fold-head";
-    head.setAttribute("aria-expanded", "false");
-    const caret = document.createElement("span");
-    caret.className = "turn-fold-caret";
-    caret.textContent = "\u25B6";
-    const label = document.createElement("span");
-    label.textContent = foldLabel(rows.length);
-    const spin = document.createElement("span");
-    spin.className = "turn-fold-spin";
-    spin.setAttribute("aria-hidden", "true");
-    head.appendChild(caret);
-    head.appendChild(label);
-    head.appendChild(spin);
-    const fold = document.createElement("div");
-    fold._open = true;
-    fold.className = "fold open";
-    const inner = document.createElement("div");
-    inner.className = "fold-inner";
-    const body = document.createElement("div");
-    body.className = "fold-body";
-    inner.appendChild(body);
-    fold.appendChild(inner);
-    wrap.appendChild(head);
-    wrap.appendChild(fold);
-    root.insertBefore(wrap, ref);
-    const frag = document.createDocumentFragment();
-    for (const el of rows) frag.appendChild(el);
-    body.appendChild(frag);
-    wrap._body = body;
-    wrap._label = label;
-    wrap._head = head;
-    wrap._fold = fold;
-    head.onclick = () => {
-      const open = toggleFold(fold);
-      head.setAttribute("aria-expanded", open ? "true" : "false");
-      wrap._touched = true;
-    };
-    return wrap;
-  }
-  function foldRegion(root, turnEnd) {
-    const kids = Array.from(root.children);
-    const divider = kids[turnEnd] && kids[turnEnd].matches(".completion") ? kids[turnEnd] : null;
-    const span = turnSpan(kids, turnEnd);
-    const openAt = openFoldAt(kids, span, turnEnd);
-    const start = turnHead(kids, span, turnEnd);
-    const opener = start >= 0 ? kids[start] : null;
-    const claimed2 = openAt >= 0 || !!(divider && divider.dataset.turnFolded === "1");
-    if (!claimed2) {
-      if (!opener) return;
-      if (opener.dataset.turnFolded === "1") return;
-    }
-    const from = opener ? start + 1 : openAt >= 0 ? openAt : span;
-    mergeOpenFold(root, from, turnEnd, divider, opener);
-  }
-  function mergeOpenFold(root, from, turnEnd, divider, headRow) {
-    const wrap = foldSegmentRows(root, from, turnEnd, !foldsLandClosed());
-    if (headRow) {
-      if (wrap) headRow.dataset.turnFolded = "1";
-      else delete headRow.dataset.turnFolded;
-    }
-    if (wrap && divider) divider.dataset.turnFolded = "1";
-    setTurnOpen(root, wrap && !turnEnded(divider ? divider.textContent : "") ? wrap : null);
-    queueStuck();
-  }
-  function foldSegmentRows(root, from, to, animate) {
-    const rows = Array.from(root.children).slice(from, to);
-    const segs = [];
-    let seg = [];
-    for (const el of rows) {
-      if (!holdsTheLine(el)) {
-        seg.push(el);
-        continue;
-      }
-      if (seg.length) segs.push(seg);
-      seg = [];
-    }
-    if (seg.length) segs.push(seg);
-    let newest = null;
-    for (const loose of segs) {
-      const mid = loose.filter((el) => !el.matches(".live"));
-      if (!mid.length) continue;
-      const at = mid.findIndex((el) => el.matches(".turn-fold"));
-      if (at < 0) {
-        const made = buildFold(root, mid[0], mid);
-        if (animate) foldCollapse(made._fold);
-        else closeBlock(made);
-        for (const el of mid) delete el.dataset.turnFolded;
-        newest = made;
-        continue;
-      }
-      const wrap = mid[at];
-      const above = mid.slice(0, at);
-      const below = mid.slice(at + 1);
-      if (above.length) root.insertBefore(wrap, above[0]);
-      absorbInto(root, wrap, above, true);
-      absorbInto(root, wrap, below, false);
-      newest = wrap;
-    }
-    return newest;
-  }
-  function absorbInto(root, wrap, rows, atTop) {
-    let reader = false;
-    for (const el of atTop ? rows.slice().reverse() : rows) {
-      if (!el || el.parentNode !== root) continue;
-      if (el.matches(".live")) continue;
-      if (atTop) wrap._body.insertBefore(el, wrap._body.children[0] || null);
-      else wrap._body.appendChild(el);
-      delete el.dataset.turnFolded;
-      if (el.matches(".event.user")) reader = true;
-    }
-    if (wrap._label) wrap._label.textContent = foldLabel(wrap._body.children.length);
-    queueStuck();
-    return reader;
-  }
-  function autoFoldTurn() {
-    if (pageSink) return;
-    if (!eventsEl) return;
-    const kids = Array.from(eventsEl.children);
-    let turnEnd = kids.length;
-    for (let i = kids.length - 1; i >= 0; i--) {
-      if (kids[i].matches(".completion")) {
-        turnEnd = i;
-        break;
-      }
-    }
-    foldRegion(eventsEl, turnEnd);
-    settleRunBlocks();
-  }
-  function foldOpenTurn() {
-    if (pageSink) return;
-    if (!eventsEl) return;
-    const kids = Array.from(eventsEl.children);
-    if (!kids.length || kids[kids.length - 1].matches(".completion")) return;
-    foldRegion(eventsEl, kids.length);
-  }
-  function foldSettledPane() {
-    if (!eventsEl) return;
-    settling = true;
-    try {
-      foldOpenTurn();
-    } finally {
-      settling = false;
-    }
-    if (!runInFlight()) return;
-    for (let i = eventsEl.children.length - 1; i >= 0; i--) {
-      const el = eventsEl.children[i];
-      if (el.matches(".turn-fold") && el.dataset.turnOpen === "1") {
-        markLive(el);
-        break;
-      }
-    }
-  }
-  function runInFlight() {
-    return !!busy && !catchUp && !paging && !pageSink && !paneLoading();
-  }
-  function runProcessRow(el) {
-    if (!el.matches(".event")) return false;
-    if (el.matches(".event.user") || el.matches(".event.text") || el.matches(".live")) return false;
-    return true;
-  }
-  function holdsTheLine(el) {
-    return el.matches(".event.text");
-  }
-  function foldLiveRow(el) {
-    if (!eventsEl || !el) return;
-    if (el.dataset && el.dataset.restored) {
-      delete el.dataset.restored;
-      return;
-    }
-    if (!runInFlight()) return;
-    if (el.parentNode !== eventsEl) return;
-    if (el.matches(".event.text")) {
-      settleRunBlocks();
-      return;
-    }
-    if (!runProcessRow(el)) return;
-    const wrap = openRunBlock(el);
-    if (!wrap) return;
-    takeIntoBlock(wrap, el);
-    autoScroll();
-  }
-  function openRunBlock(el) {
-    const kids = Array.from(eventsEl.children);
-    const at = kids.indexOf(el);
-    if (at < 0) return null;
-    for (let i = at - 1; i >= 0; i--) {
-      if (kids[i].matches(".event.user")) break;
-      if (!kids[i].matches(".completion")) continue;
-      if (turnEnded(kids[i].textContent)) return null;
-      break;
-    }
-    const span = turnSpan(kids, kids.length);
-    const head = turnHead(kids, span, at);
-    if (head < 0 || at <= head) return null;
-    const from = segmentFrom(kids, head, at);
-    const rows = kids.slice(from, at);
-    const open = rows.findIndex((row) => row.matches(".turn-fold"));
-    if (open >= 0) {
-      const wrap2 = rows[open];
-      const above = rows.slice(0, open).filter((row) => !row.matches(".live"));
-      const below = rows.slice(open + 1).filter((row) => !row.matches(".live"));
-      if (above.length) eventsEl.insertBefore(wrap2, above[0]);
-      const aboveReader = absorbInto(eventsEl, wrap2, above, true);
-      const belowReader = absorbInto(eventsEl, wrap2, below, false);
-      markLive(wrap2);
-      if (aboveReader || belowReader) openBlock(wrap2);
-      return wrap2;
-    }
-    const mid = kids.slice(from, at + 1).filter((row) => !row.matches(".live"));
-    if (!mid.length) return null;
-    for (const row of mid) delete row.dataset.turnFolded;
-    const wrap = buildFold(eventsEl, mid[0], mid);
-    closeBlock(wrap);
-    markLive(wrap);
-    if (mid.some((row) => row.matches(".event.user"))) openBlock(wrap);
-    return wrap;
-  }
-  function closeBlock(wrap) {
-    if (!wrap._fold) return;
-    wrap._fold._open = false;
-    wrap._fold.classList.remove("open");
-    wrap._fold.classList.add("hidden");
-    if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
-  }
-  function openBlock(wrap) {
-    if (!wrap._fold) return;
-    wrap._fold._open = true;
-    wrap._fold.classList.remove("hidden");
-    wrap._fold.classList.add("open");
-    if (wrap._head) wrap._head.setAttribute("aria-expanded", "true");
-  }
-  function markLive(wrap) {
-    setTurnOpen(wrap.parentNode || eventsEl, wrap);
-    if (wrap.dataset.turnLive === "1") return;
-    wrap.dataset.turnLive = "1";
-    wrap.setAttribute("aria-busy", "true");
-    if (!wrap._fold || !foldOpen(wrap._fold)) return;
-    wrap._head.setAttribute("aria-expanded", "true");
-  }
-  function setTurnOpen(root, wrap) {
-    for (const el of Array.from(root.children)) {
-      if (el.matches(".turn-fold") && el !== wrap) delete el.dataset.turnOpen;
-    }
-    if (wrap) wrap.dataset.turnOpen = "1";
-  }
-  function takeIntoBlock(wrap, el) {
-    wrap._body.appendChild(el);
-    if (wrap._label) wrap._label.textContent = foldLabel(wrap._body.children.length);
-    queueStuck();
-  }
-  function liveBlocks() {
-    if (!eventsEl) return [];
-    return Array.from(eventsEl.children).filter((el) => el.matches(".turn-fold") && el.dataset.turnLive === "1");
-  }
-  function settleRunBlocks() {
-    for (const wrap of liveBlocks()) {
-      delete wrap.dataset.turnLive;
-      wrap.setAttribute("aria-busy", "false");
-      if (wrap._touched) continue;
-      const fold = wrap._fold;
-      if (!fold || !foldOpen(fold)) continue;
-      if (foldsLandClosed()) {
-        fold.classList.remove("open");
-        fold.classList.add("hidden");
-      } else {
-        foldCollapse(fold);
-      }
-      if (wrap._head) wrap._head.setAttribute("aria-expanded", "false");
-    }
-  }
-  function clearRunLive() {
-    for (const wrap of liveBlocks()) {
-      delete wrap.dataset.turnLive;
-      wrap.setAttribute("aria-busy", "false");
-    }
-  }
-  function watchLiveRows() {
-    if (!eventsEl || typeof MutationObserver === "undefined") return;
-    const mo = new MutationObserver((records) => {
-      for (const rec of records) {
-        if (rec.target !== eventsEl) continue;
-        for (const node of rec.addedNodes) {
-          if (node && node.nodeType === 1) foldLiveRow(node);
-        }
-      }
-    });
-    mo.observe(eventsEl, { childList: true });
-  }
-  function foldClosedRegions(root) {
-    if (!root) return;
-    const ends = Array.from(root.children).filter((el) => el.matches(".completion"));
-    for (const divider of ends) {
-      const at = Array.from(root.children).indexOf(divider);
-      if (at >= 0) foldRegion(root, at);
-    }
-  }
-  var settling = false;
-  function foldsLandClosed() {
-    return settling || paneLoading() || paging;
-  }
-  if (eventsEl) eventsEl.addEventListener("clutch:page-prepended", () => foldClosedRegions(eventsEl));
-  if (eventsEl) eventsEl.addEventListener("clutch:turn-interrupted", () => {
-    clearRunLive();
-    foldOpenTurn();
-  });
-  if (eventsEl) eventsEl.addEventListener("clutch:pane-settled", () => foldSettledPane());
-  if (eventsEl) watchLiveRows();
-
   // src/renderer/stream-events.ts
   var streamRows = {};
   function handleToolCallDelta(ev) {
@@ -5273,7 +4135,6 @@
   }
   function pruneTransient() {
     clearStreamPreviews();
-    clearRetryNote();
     if (state.compactionEl) {
       state.compactionEl.remove();
       state.compactionEl = null;
@@ -5318,7 +4179,6 @@
       discardLivePartial();
     }
     state.toolGroupEl = null;
-    clearRetryNote();
   }
   var awaiting = [];
   function awaitRecord(el, text) {
@@ -5350,24 +4210,6 @@
     if (pageSink || !text) return;
     state.lastRecordEl = el;
     state.lastRecordText = text;
-  }
-  function setRetryNote(ev) {
-    if (state.retryNoteEl) state.retryNoteEl.remove();
-    state.retryNoteEl = document.createElement("div");
-    state.retryNoteEl.className = "event llm-note live";
-    const p = document.createElement("p");
-    p.className = "body";
-    const fallback = `connection lost \u2014 retrying (${ev.attempt}/${ev.max_retries || "\u2026"})`;
-    p.textContent = "\u26A0 " + (ev.message || fallback);
-    state.retryNoteEl.appendChild(p);
-    (pageSink || eventsEl).appendChild(state.retryNoteEl);
-    autoScroll();
-  }
-  function clearRetryNote() {
-    if (state.retryNoteEl) {
-      state.retryNoteEl.remove();
-      state.retryNoteEl = null;
-    }
   }
   function announceRunLost() {
     state.sseRunLostPending = false;
@@ -5457,7 +4299,6 @@
           state.compactionEl.remove();
           state.compactionEl = null;
         }
-        clearRetryNote();
         return true;
       }
       if (!state.compactionEl) {
@@ -5475,7 +4316,6 @@
     }
     if (ev.type === "llm_retry") {
       if (ev.discard) discardLivePartial();
-      setRetryNote(ev);
       return true;
     }
     if (ev.type === "compaction") {
@@ -5529,7 +4369,6 @@
       settleAllCountdowns();
       if (!pageSink) markAbortedCalls();
       clearStreamPreviews();
-      clearRetryNote();
       if (!pageSink && !catchUp && ev.status === "completed" && String(ev.summary || "").trim()) {
         const want = String(ev.summary || "");
         const live = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
@@ -5593,7 +4432,6 @@
       return true;
     }
     if (ev.type === "tool_call_delta" && ev.tool_call_id) {
-      clearRetryNote();
       handleToolCallDelta(ev);
       return true;
     }
@@ -5612,7 +4450,6 @@
       }
     }
     if (ev.type === "text_delta" && ev.content) {
-      clearRetryNote();
       if (state.textSealed) return true;
       if (!state.lastTextEl) {
         state.lastTextEl = createAgentTextBlock();
@@ -5623,7 +4460,6 @@
       return true;
     }
     if (ev.type === "reasoning_delta" && ev.content) {
-      clearRetryNote();
       state.thinkingContent += ev.content;
       if (!state.thinkingEl) {
         const block = buildThinkingBlock("", "");
@@ -5639,7 +4475,6 @@
       state.textSealed = false;
       state.thinkingEl = null;
       state.thinkingContent = "";
-      clearRetryNote();
     }
     return false;
   }
@@ -6326,7 +5161,6 @@
   }
   function closePasswordPrompt() {
     closeModal(passModal);
-    connLostNeedsUser();
     if (state.passResolve) state.passResolve(null);
     state.passResolve = null;
   }
@@ -6424,7 +5258,7 @@
     if (activeConnStatus) activeConnStatus.textContent = label;
     const pct = s ? s.pct + (frac !== null ? (s.span || 0) * frac : 0) : null;
     if (pane2) reportHopStage(pct, label);
-    for (const bar2 of [$("#conn-progress"), $("#conn-new-progress"), $("#conn-lost-progress")]) {
+    for (const bar2 of [$("#conn-progress"), $("#conn-new-progress")]) {
       if (bar2.classList.contains("hidden")) continue;
       const fill = bar2.querySelector(".conn-progress-fill");
       if (s) {
@@ -6445,10 +5279,6 @@
   function setFsConnecting(host, statusEl, door) {
     activeConnStatus = statusEl;
     activeDoor = door;
-    if (door === "lost") {
-      syncConnConnect();
-      return;
-    }
     if (door === "load") {
       reportHopStage(null, "Connecting to " + host + "\u2026");
       syncConnConnect();
@@ -6470,9 +5300,6 @@
       $("#conn-new-progress").classList.add("hidden");
       return;
     }
-    if (door === "lost") {
-      return;
-    }
     if (door === "load") {
       return;
     }
@@ -6482,13 +5309,13 @@
     hidePickerBody();
   }
   async function hopLandedFor(host, user, port, budgetMs = 5e3) {
-    const api = window.clutchTunnel;
-    if (!api || typeof api.status !== "function") return false;
+    const api2 = window.clutchTunnel;
+    if (!api2 || typeof api2.status !== "function") return false;
     const want = { host: String(host), user: String(user), port: Number(port) || 22 };
     const ask = async () => {
       let s = null;
       try {
-        s = await api.status(want);
+        s = await api2.status(want);
       } catch (e) {
         return "no";
       }
@@ -6501,7 +5328,7 @@
     };
     const first = await ask();
     if (first !== "waiting") return first === "yes";
-    const onHop = typeof api.onHop === "function" ? api.onHop : null;
+    const onHop = typeof api2.onHop === "function" ? api2.onHop : null;
     if (!onHop) return false;
     return new Promise((resolve) => {
       let settled = false;
@@ -6549,7 +5376,6 @@
     }
   }
   async function handleSshConnect(host, user, port, statusEl, door, opts = {}) {
-    connLostExitClear();
     const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
     if (!window.clutchTunnel) {
       statusEl.textContent = "SSH requires the desktop app (Electron).";
@@ -6684,7 +5510,6 @@
     return ok;
   }
   async function connConnect(v) {
-    connLostExitClear();
     if (!v) return;
     if (v === connOnValue) {
       const t = sshTargetOf(v);
@@ -6841,7 +5666,6 @@
   }
   async function reconciledBackendUrl(slot = "") {
     if (!window.clutchTunnel) return null;
-    if (connLostExitPending()) return null;
     const s = await window.clutchTunnel.status();
     const held = heldBase(slot);
     const flag = localStorage.getItem("clutch_ssh_connected");
@@ -6878,11 +5702,7 @@
       void refreshHopMirror();
       if (info && info.lost === false) return;
       if (typeof unwatchAll === "function") unwatchAll();
-      if (!localStorage.getItem("clutch_ssh_connected")) return;
-      const pickerOpen = fsIsOpen();
-      const why = info && info.reason && info.reason.detail ? " \u2014 " + info.reason.detail : "";
-      connectionLost("lost the remote connection" + why);
-      if (pickerOpen) refreshPicker();
+      if (fsIsOpen()) refreshPicker();
     });
   }
   if (window.clutchApi && window.clutchApi.onBaseChanged) {
@@ -6905,365 +5725,1230 @@
             loadDir(fsPath, false);
           });
         }
-      } else connectionLost("the host has no session for this window");
+      } else dropStaleBackend();
     });
   }
 
-  // src/renderer/conn-lost.ts
-  var connLostModal = $("#conn-lost-modal");
-  var connLostReasonEl = $("#conn-lost-reason");
-  var connLostTargetEl = $("#conn-lost-target");
-  var connLostStatusEl = $("#conn-lost-status");
-  var connLostWhyEl = $("#conn-lost-why");
-  var connLostProgressEl = $("#conn-lost-progress");
-  var connLostActionsEl = $("#conn-lost-actions");
-  var connLostRetryBtn = $("#conn-lost-retry");
-  var connLostCancelBtn = $("#conn-lost-cancel");
-  var CONN_LOST_BACKOFF_MS = [1e3, 2e3, 4e3, 8e3, 16e3, 32e3, 64e3, 128e3];
-  var CONN_LOST_WAITING = "Waiting for you";
-  var connLost = false;
-  var connLostTries = 0;
-  var connLostAttempting = false;
-  var connLostTimer = null;
-  var connLostManualOnly = false;
-  function connLostTargetText(remote = null) {
-    const host = remote && remote.host || localStorage.getItem("clutch_ssh_host");
-    const user = remote && remote.user || localStorage.getItem("clutch_ssh_user");
-    const port = remote && remote.port || localStorage.getItem("clutch_ssh_port");
-    if (!host) return "This window's session (no named host to re-attempt).";
-    return "Host: " + (user ? user + "@" : "") + host + (port ? ":" + port : "");
-  }
-  function connLostPaint(status) {
-    connLostStatusEl.textContent = status || "";
-  }
-  function connLostChrome() {
-    if (!connLost) return;
-    connLostActionsEl.classList.remove("hidden");
-    connLostRetryBtn.classList.toggle("hidden", connLostAttempting);
-    if (connLostAttempting) {
-      connBarWaiting(connLostProgressEl);
-    } else {
-      connLostProgressEl.classList.add("hidden");
-      connLostRetryBtn.focus();
+  // src/renderer/render-events.ts
+  var driving = /* @__PURE__ */ new Set();
+  function appendCompletion(status, summary) {
+    const div = document.createElement("div");
+    div.className = "completion";
+    div.textContent = status === "completed" ? "completed" : status;
+    (pageSink || eventsEl).appendChild(div);
+    if (status !== "completed" && summary) {
+      const note = document.createElement("div");
+      note.className = "completion-note";
+      note.textContent = summary;
+      (pageSink || eventsEl).appendChild(note);
+    }
+    if (!paneLoading()) {
+      if (gliding) return;
+      if (state.followTail) stream.scrollTop = stream.scrollHeight;
+      else setJumpVisible(true);
     }
   }
-  connLostModal.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    e.stopPropagation();
-  });
-  function connectionLost(reason) {
-    if (connLost) return;
-    if (connBusy) return;
-    connLost = true;
-    connLostTries = 0;
-    connLostManualOnly = false;
-    dropStaleBackend();
-    renderConnSelector();
-    connLostReasonEl.textContent = reason;
-    connLostTargetEl.textContent = connLostTargetText();
-    connLostRemoteIntent().then((remote) => {
-      if (connLost && remote) connLostTargetEl.textContent = connLostTargetText(remote);
-    }, () => {
-    });
-    connLostWhyEl.textContent = "";
-    connLostPaint("Reconnecting\u2026");
-    openModal(connLostModal);
-    connLostModal.focus();
-    connLostAttempt();
+  function announce(name, detail) {
+    if (typeof document === "undefined" || typeof document.dispatchEvent !== "function") return;
+    const ev = typeof CustomEvent === "function" ? new CustomEvent(name, { detail }) : { type: name, detail };
+    document.dispatchEvent(ev);
   }
-  function resolveConnectionLost() {
-    if (!connLost) return;
-    connLost = false;
-    connLostManualOnly = false;
-    if (connLostTimer) {
-      clearTimeout(connLostTimer);
-      connLostTimer = null;
+  function announceProjectReadOnly(readOnly2) {
+    announce("clutch:project-read-only", { readOnly: !!readOnly2 });
+  }
+  function announceProjectClaim(claimed2, owner) {
+    announce("clutch:project-claim", { claimed: !!claimed2, owner: owner || null });
+  }
+  function renderEvent(ev) {
+    const wrap = document.createElement("div");
+    const body = document.createElement("div");
+    body.className = "body";
+    let appendedBody = false;
+    switch (ev.type) {
+      case "user_message": {
+        const said = String(ev.content == null ? "" : ev.content);
+        const note = loopNoteKind(ev, said);
+        if (note) {
+          wrap.className = "event internal-note";
+          wrap.innerHTML = '<div class="hdr">retry</div>';
+          body.className = "body";
+          body.textContent = NOTE_PROSE[note] || "the loop retried this step";
+          break;
+        }
+        wrap.className = "event user";
+        wrap._taskText = said;
+        wrap.innerHTML = '<div class="hdr">task</div>';
+        body.className = "body";
+        body.innerHTML = renderMarkdown(said, true);
+        break;
+      }
+      case "tool_result": {
+        const call = toolCalls[ev.tool_call_id] || { name: "", args: {}, ui: {} };
+        const ui = uiOfResult(ev);
+        if (ui.mutates) scheduleTreeRefresh();
+        if (ui.form === "row") return buildResultRowBlock(ui, call, ev);
+        return buildResultBlock(ui, call.name || "", call.args || {}, ev);
+      }
+      case "state_update": {
+        if (typeof ev.read_only === "boolean") announceProjectReadOnly(ev.read_only);
+        if (typeof ev.running_elsewhere === "boolean") {
+          announceProjectClaim(ev.running_elsewhere, ev.claim_owner);
+        }
+        if (ev.key === "running_elsewhere") announceProjectClaim(!!ev.value, ev.claim_owner);
+        if (ev.key === "execution_status" && ev.value) {
+          if (ev.value === "idle" && state.sseRunAtRisk) {
+            state.sseRunAtRisk = false;
+            state.sseRunLostPending = true;
+          } else if (ev.value !== "idle") {
+            state.sseRunAtRisk = false;
+          }
+          setStatus(ev.value);
+        }
+        return null;
+      }
+      case "permission_request": {
+        openPerm(ev);
+        return null;
+      }
+      default:
+        return null;
     }
-    connLostPaint("");
-    connLostWhyEl.textContent = "";
-    closeModal(connLostModal);
+    if (!appendedBody) wrap.appendChild(body);
+    return wrap;
   }
-  function connLostNeedsUser() {
-    if (!connLost) return;
-    connLostManualOnly = true;
-    connLostPaint(CONN_LOST_WAITING);
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[c]);
   }
-  function connLostCancel() {
-    if (!connLost) return;
-    localStorage.removeItem("clutch_ssh_connected");
-    if (connLostTimer) {
-      clearTimeout(connLostTimer);
-      connLostTimer = null;
-    }
-    connLost = false;
-    connLostManualOnly = false;
-    connLostPaint("");
-    connLostWhyEl.textContent = "";
-    setStatus("idle");
-    renderConnSelector();
-    closeModal(connLostModal);
-    connLostQuit();
-  }
-  var CONN_LOST_EXIT_MS = 2e3;
-  async function boundedDisconnect(ms) {
-    let bye = Promise.resolve();
+  var markedTuned = false;
+  function tuneMarked() {
+    if (markedTuned || typeof marked === "undefined" || typeof marked.use !== "function") return;
+    markedTuned = true;
     try {
-      if (window.clutchApi && window.clutchApi.releaseSession) {
-        bye = Promise.resolve(window.clutchApi.releaseSession()).catch(() => {
-        });
+      marked.use({
+        tokenizer: {
+          del(src) {
+            const m = /^(~~)(?=[^\s~])([\s\S]*?[^\s~])\1(?=[^~]|$)/.exec(src);
+            if (!m) return void 0;
+            return { type: "del", raw: m[0], text: m[2], tokens: this.lexer.inlineTokens(m[2]) };
+          }
+        }
+      });
+    } catch (e) {
+    }
+  }
+  function renderMarkdown(text, breaks = false) {
+    if (typeof marked === "undefined" || typeof DOMPurify === "undefined") {
+      return escapeHtml(text);
+    }
+    tuneMarked();
+    try {
+      const src = String(text);
+      const math = [];
+      const protectedSrc = src.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]*\$/g, (m) => {
+        math.push(m);
+        return `\u27E6MATH${math.length - 1}\u27E7`;
+      });
+      const html = breaks ? marked.parse(protectedSrc, { breaks: true }) : marked.parse(protectedSrc);
+      const restored = html.replace(/⟦MATH(\d+)⟧/g, (_, i) => math[+i]);
+      return DOMPurify.sanitize(restored);
+    } catch (e) {
+      return escapeHtml(text);
+    }
+  }
+  function renderDiff(diff) {
+    const pre = document.createElement("pre");
+    pre.className = "diff-view";
+    const lines = diff.split("\n");
+    for (const line of lines) {
+      const div = document.createElement("div");
+      div.textContent = line;
+      if (line.startsWith("+++") || line.startsWith("---")) {
+        div.className = "diff-hunk";
+      } else if (line.startsWith("+")) {
+        div.className = "diff-add";
+      } else if (line.startsWith("-")) {
+        div.className = "diff-del";
+      } else if (line.startsWith("@")) {
+        div.className = "diff-meta";
+      }
+      pre.appendChild(div);
+    }
+    return pre;
+  }
+  async function hostCall(promise) {
+    const answer2 = await promise;
+    if (answer2 && answer2.ok === false) {
+      const err = new Error(answer2.error || "the host refused the call");
+      err.code = answer2.code || "host_error";
+      if (answer2.owner) err.owner = answer2.owner;
+      throw err;
+    }
+    return answer2;
+  }
+  var pendingTask = "";
+  function beginSend(task) {
+    pendingTask = task;
+    setStatus("sending");
+  }
+  function noteUserMessage(content) {
+    if (!pendingTask || String(content == null ? "" : content).trim() !== pendingTask) return;
+    const task = pendingTask;
+    pendingTask = "";
+    if (els.task.value.trim() === task) {
+      els.task.value = "";
+      els.task.style.height = TASK_BASE_H + "px";
+    }
+    recordSentTask(task);
+    setStatus("running");
+    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
+    if (typeof setTabRunning === "function") setTabRunning(slotId, true);
+  }
+  function endSend() {
+    if (sending) setStatus("idle");
+  }
+  async function run() {
+    const task = els.task.value.trim();
+    if (busy || sending) return;
+    if (!currentProject) return;
+    const host = window.clutchRun;
+    if (!host || typeof host.run !== "function") {
+      notice("this build has no host run loop \u2014 it cannot run a task");
+      return;
+    }
+    if (task) beginSend(task);
+    state.followTail = true;
+    autoScroll(true);
+    const payload = { task: task || "", mode: agentMode, project: currentProject };
+    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
+    if (!task) {
+      setStatus("running");
+      if (typeof setTabRunning === "function") setTabRunning(slotId, true);
+    }
+    try {
+      driving.add(slotId);
+      try {
+        await hostCall(host.run(slotId, payload));
+      } finally {
+        driving.delete(slotId);
       }
     } catch (e) {
+      const msg = e && e.message || e;
+      pendingTask = "";
+      if (e && e.code === "run_active") {
+        console.info("[run] already driving this turn:", msg);
+        setStatus("running");
+        if (typeof setTabRunning === "function") setTabRunning(slotId, true);
+        return;
+      }
+      addEvent({ type: "final", status: "error", summary: "run failed: " + msg });
+      setStatus("idle");
+      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
+    } finally {
+      endSend();
     }
-    return Promise.race([bye, new Promise((r) => setTimeout(r, ms))]);
   }
-  var CONN_LOST_EXIT_KEY = "clutch_conn_lost_exit";
-  var CONN_LOST_EXIT_BOOT_MS = 1500;
-  function connLostExitMark() {
+  async function stop() {
+    const host = window.clutchRun;
+    if (!host || typeof host.stop !== "function") {
+      notice("this build has no host run loop \u2014 nothing to stop");
+      return;
+    }
     try {
-      sessionStorage.setItem(CONN_LOST_EXIT_KEY, "1");
+      const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
+      await hostCall(host.stop(slotId));
+      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
     } catch (e) {
+      const msg = e && e.message || e;
+      notice("could not stop the task (" + msg + ") \u2014 it may still be running");
+      setStatus("idle");
+      if (typeof switchBackendActiveSlot === "function") await switchBackendActiveSlot();
+      else await switchBackendResolved();
     }
   }
-  function connLostExitClear() {
+  async function resumeTurn() {
+    const host = window.clutchRun;
+    if (!host || typeof host.state !== "function" || typeof host.drive !== "function") return;
+    const slotId = typeof activeSlotId === "function" ? activeSlotId() : "";
+    if (!currentProject || busy) return;
+    if (driving.has(slotId)) return;
+    let answer2;
     try {
-      sessionStorage.removeItem(CONN_LOST_EXIT_KEY);
+      answer2 = await hostCall(host.state(slotId, { mode: agentMode, project: currentProject }));
     } catch (e) {
+      console.warn("[resume] no fold to resume from:", e && e.message || e);
+      return;
+    }
+    if (!answer2 || !answer2.result || answer2.result.phase !== "open") return;
+    setStatus("running");
+    if (typeof setTabRunning === "function") setTabRunning(slotId, true);
+    if (answer2.driven) return;
+    try {
+      driving.add(slotId);
+      try {
+        await hostCall(host.drive(slotId));
+      } finally {
+        driving.delete(slotId);
+      }
+    } catch (e) {
+      const msg = e && e.message || e;
+      if (e && e.code === "run_active") {
+        console.info("[resume] somebody is already driving this turn:", msg);
+        return;
+      }
+      if (e && e.code === "run_elsewhere") {
+        console.info("[resume] another window is running this turn:", msg);
+        setStatus("idle");
+        if (typeof setTabRunning === "function") setTabRunning(slotId, false);
+        return;
+      }
+      notice("could not resume the turn (" + msg + ")");
+      setStatus("idle");
+      if (typeof setTabRunning === "function") setTabRunning(slotId, false);
     }
   }
-  function connLostExitPending() {
+  if (window.clutchRun && typeof window.clutchRun.onEvent === "function") {
+    window.clutchRun.onEvent((payload) => {
+      const wrapped = payload && typeof payload === "object" && typeof payload.slotId === "string" && "event" in payload;
+      const slotId = wrapped ? payload.slotId : activeSlotId();
+      const ev = wrapped ? payload.event : payload;
+      if (!ev || typeof ev !== "object") return;
+      if (slotId && slotId !== activeSlotId()) {
+        noteTabEvent(slotId, ev);
+        return;
+      }
+      addEvent(ev);
+    });
+  }
+  els.run.addEventListener("click", () => busy ? stop() : run());
+  els.mode.addEventListener("click", () => {
+    if (busy) return;
+    setMode(agentMode === "chat" ? "work" : "chat");
+  });
+  setMode(agentMode);
+  els.task.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) run();
+  });
+
+  // src/renderer/project.ts
+  var currentProject = "";
+  var openSeq = 0;
+  var openAbort = null;
+  var viewAbort = null;
+  var opening = null;
+  function supersedeOpen() {
+    openSeq++;
+    if (openAbort) {
+      try {
+        openAbort.abort();
+      } catch (e) {
+      }
+      openAbort = null;
+    }
+    if (viewAbort) {
+      try {
+        viewAbort.abort();
+      } catch (e) {
+      }
+      viewAbort = null;
+    }
+    return openSeq;
+  }
+  function isStale(seq, e) {
+    return seq !== openSeq || !!(e && e.name === "AbortError");
+  }
+  function dirOf(path) {
+    if (!path) return "";
+    const at = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+    return at > 0 ? path.slice(0, at) : "";
+  }
+  function clearStream() {
+    eventsEl.innerHTML = "";
+    state.lastTextEl = null;
+    state.lastTextContent = "";
+    state.textSealed = false;
+    state.lastRecordEl = null;
+    state.lastRecordText = "";
+    state.thinkingEl = null;
+    state.thinkingContent = "";
+    if (state.textRenderRaf) {
+      cancelAnimationFrame(state.textRenderRaf);
+      state.textRenderRaf = 0;
+    }
+    if (state.thinkingRenderRaf) {
+      cancelAnimationFrame(state.thinkingRenderRaf);
+      state.thinkingRenderRaf = 0;
+    }
+    state.compactionEl = null;
+    state.oldestOffset = null;
+    state.streamHighOffset = null;
+    state.runSettled = false;
+    state.owedRecords.length = 0;
+    endCatchUp();
+    resetRollbackAnchors();
+    setOlderPill(0);
+  }
+  var olderRemaining = 0;
+  var olderOwner = false;
+  var paging = false;
+  var olderBusy = "";
+  var pageSink = null;
+  function olderSizeLabel(bytes) {
+    const kb = Math.max(1, Math.ceil(bytes / 1024));
+    return kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+  }
+  function paintOlderLabel() {
+    const label = document.getElementById("older-label");
+    if (!label) return;
+    const size = olderSizeLabel(olderRemaining);
+    if (olderBusy === "render") label.textContent = "rendering earlier records\u2026";
+    else if (olderBusy === "fetch") label.textContent = `loading ${size}\u2026`;
+    else label.textContent = `load earlier records (${size})`;
+  }
+  function setOlderPill(n) {
+    olderRemaining = Math.max(0, n | 0);
+    paintOlderPill();
+  }
+  function setOlderOwner(on) {
+    olderOwner = !!on;
+    paintOlderPill();
+  }
+  function paintOlderPill() {
+    const pill = document.getElementById("older-pill");
+    if (!pill) return;
+    if (olderOwner && olderRemaining > 0) {
+      pill.classList.remove("hidden");
+      paintOlderLabel();
+    } else {
+      pill.classList.add("hidden");
+    }
+  }
+  function setOlderBusy(stage) {
+    olderBusy = stage || "";
+    const pill = document.getElementById("older-pill");
+    if (!pill) return;
+    pill.classList.toggle("busy", !!olderBusy);
+    if (olderBusy) pill.setAttribute("aria-busy", "true");
+    else pill.removeAttribute("aria-busy");
+    paintOlderLabel();
+  }
+  function nextPaint() {
+    return new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+  }
+  async function loadOlder() {
+    if (paging || paneLoading() || !state.oldestOffset || olderRemaining <= 0) return;
+    paging = true;
+    setOlderBusy("fetch");
     try {
-      return sessionStorage.getItem(CONN_LOST_EXIT_KEY) === "1";
+      const anchor = eventsEl.firstElementChild;
+      const data = await apiFetch(`/api/history?before=${state.oldestOffset}&limit=1048576&align=turn`, { timeout: 6e4 });
+      const page = data.events || [];
+      if (!page.length) {
+        setOlderPill(0);
+        return;
+      }
+      setOlderBusy("render");
+      await nextPaint();
+      const anchorTop = anchor ? anchor.getBoundingClientRect().top : null;
+      const sink = document.createElement("div");
+      sink.style.display = "contents";
+      const savedLastTextEl = state.lastTextEl, savedLastTextContent = state.lastTextContent;
+      const savedTextSealed = state.textSealed;
+      const savedThinkingEl = state.thinkingEl, savedThinkingContent = state.thinkingContent;
+      const savedToolGroupEl = state.toolGroupEl;
+      state.lastTextEl = null;
+      state.lastTextContent = "";
+      state.textSealed = false;
+      state.thinkingEl = null;
+      state.thinkingContent = "";
+      state.toolGroupEl = null;
+      pageSink = sink;
+      try {
+        for (const item of page) addEvent(item);
+      } finally {
+        pageSink = null;
+        state.lastTextEl = savedLastTextEl;
+        state.lastTextContent = savedLastTextContent;
+        state.textSealed = savedTextSealed;
+        state.thinkingEl = savedThinkingEl;
+        state.thinkingContent = savedThinkingContent;
+        state.toolGroupEl = savedToolGroupEl;
+      }
+      const mathBlocks = Array.from(sink.querySelectorAll(".event.text .body, .event.user .body")).filter(hasMathText);
+      const frag = document.createDocumentFragment();
+      while (sink.firstChild) frag.appendChild(sink.firstChild);
+      eventsEl.insertBefore(frag, eventsEl.firstElementChild);
+      eventsEl.dispatchEvent(new CustomEvent("clutch:page-prepended"));
+      if (typeof MathJax !== "undefined" && typeof MathJax.typesetPromise === "function") {
+        for (const b of mathBlocks) {
+          try {
+            await MathJax.typesetPromise([b]);
+          } catch (e) {
+          }
+          await new Promise((r) => setTimeout(r, 0));
+        }
+      }
+      if (anchor && anchorTop !== null) {
+        const onTop = anchor.getClientRects().length ? anchor : anchor.closest(".turn-fold");
+        if (onTop) stream.scrollTop += onTop.getBoundingClientRect().top - anchorTop;
+      }
+      setOlderPill(data.older);
+    } catch (e) {
+      notice("Failed to load earlier records: " + e.message);
+    } finally {
+      paging = false;
+      setOlderBusy("");
+    }
+  }
+  $("#older-pill").addEventListener("click", loadOlder);
+  document.addEventListener("clutch:project-read-only", (ev) => {
+    const d = ev && ev.detail || {};
+    setReadOnly(!!d.readOnly);
+  });
+  var pendingClaim = null;
+  var settledClaims = /* @__PURE__ */ new Map();
+  var settlingClaim = false;
+  function claimIdentity(project, owner) {
+    const host = owner && typeof owner.claim_host === "string" ? owner.claim_host : "";
+    const pid = owner && Number.isInteger(owner.claim_pid) ? owner.claim_pid : 0;
+    const start = owner && typeof owner.claim_start === "string" ? owner.claim_start : "";
+    if (!project || !host || !pid) return "";
+    return [project, host, pid, start].join("|");
+  }
+  function ownClaim(owner) {
+    const tab = activeTab();
+    if (!tab || !tab.path || !owner) return false;
+    const key = claimIdentity(projectOf(tab), owner);
+    return !!key && settledClaims.get(key) === "ours";
+  }
+  async function settleAnnouncedClaim(owner) {
+    const tab = activeTab();
+    if (!tab || !tab.path) return;
+    const project = projectOf(tab);
+    const key = claimIdentity(project, owner);
+    if (!key || settledClaims.has(key) || settlingClaim) return;
+    const api2 = window.clutchApi;
+    if (!api2 || typeof api2.settleClaim !== "function") return;
+    settledClaims.set(key, "");
+    if (settledClaims.size > 64) {
+      const oldest = settledClaims.keys().next().value;
+      if (oldest) settledClaims.delete(oldest);
+    }
+    settlingClaim = true;
+    let answer2 = null;
+    try {
+      answer2 = await api2.settleClaim(tab.id, project, owner);
+    } catch (e) {
+      settledClaims.delete(key);
+      return;
+    } finally {
+      settlingClaim = false;
+    }
+    const verdict = answer2 && typeof answer2.verdict === "string" ? answer2.verdict : "";
+    settledClaims.set(key, verdict || "doubt");
+    if (verdict === "ours") {
+      pendingClaim = null;
+      if (state.activeTabId === tab.id) setClaimed(false);
+      return;
+    }
+    if (answer2 && (answer2.verdict === "reclaimed" || answer2.verdict === "free")) {
+      if (state.activeTabId === tab.id && currentProject) await reloadActiveProject(tab);
+    }
+  }
+  document.addEventListener("clutch:project-claim", (ev) => {
+    const d = ev && ev.detail || {};
+    const owner = d.claimed && d.owner && typeof d.owner === "object" ? d.owner : null;
+    const mine = ownClaim(owner);
+    setClaimed(!!d.claimed && !mine);
+    pendingClaim = mine ? null : owner;
+    if (pendingClaim) void settleAnnouncedClaim(pendingClaim);
+  });
+  async function reloadActiveProject(tab) {
+    const here = tab || activeTab();
+    if (!here || !here.path) return;
+    if (pendingClaim) await settleAnnouncedClaim(pendingClaim);
+    saveMemento(here.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
+    forgetDomCache(here.id);
+    if (state.activeTabId === here.id) currentProject = "";
+    await activateTab(here);
+  }
+  var claimPill = $("#claim-pill");
+  if (claimPill) claimPill.addEventListener("click", () => {
+    void reloadActiveProject();
+  });
+  function setProjectInfo(info) {
+    currentProject = info.project || "";
+    if (info.workdir) els.workspace.textContent = info.workdir;
+    setStatus("idle");
+    document.dispatchEvent(new CustomEvent("clutch:project-info", { detail: { project: currentProject, name: info.name } }));
+  }
+  function showWelcome() {
+    supersedeOpen();
+    currentProject = "";
+    enterWorkspace("");
+    state.apiBase = null;
+    closeSSE();
+    apply(paneWelcome());
+    setReadOnly(false);
+    setClaimed(false);
+    setStatus("idle");
+    document.dispatchEvent(new CustomEvent("clutch:project-info", { detail: { project: "", name: "" } }));
+  }
+  function describeHolder(owner) {
+    if (!owner || typeof owner !== "object") return "";
+    const bits = [];
+    if (Number.isInteger(owner.pid)) bits.push(`process ${owner.pid}`);
+    if (owner.host) bits.push(`on ${owner.host}`);
+    if (typeof owner.since === "number" && owner.since > 0) {
+      bits.push(`since ${new Date(owner.since * 1e3).toLocaleString()}`);
+    }
+    return bits.length ? `Held by ${bits.join(" ")}.` : "";
+  }
+  async function askBuild(base) {
+    if (!base) return null;
+    const ctl = new AbortController();
+    const timer2 = setTimeout(() => ctl.abort(), 1500);
+    try {
+      const r = await fetch(base + "/api/health", { signal: ctl.signal });
+      if (!r.ok) return null;
+      const d = await r.json().catch(() => null);
+      if (!d || typeof d !== "object") return null;
+      return typeof d.build === "string" ? d.build : "";
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer2);
+    }
+  }
+  async function openFailureText(e, tab, base) {
+    const where = tab && tab.machine ? ` (on ${machineLabel(tab.machine)})` : "";
+    const head = "Failed to open project: " + (e ? e.message : e) + where;
+    if (!e || e.code !== "project_open_conflict") return head;
+    const held = describeHolder(e.owner);
+    const build = await askBuild(base);
+    const which = build === null ? "asked, no answer" : build ? `build ${build}` : "no build named";
+    return head + (held ? " " + held : "") + " This app claims a project only while a run is in flight, never for being open \u2014 so the server that answered is an older build (" + which + "). Reconnect to that machine (the host picker's Connect) to put this app's build there; if it still refuses, this app itself predates that fix and needs the current release installed.";
+  }
+  function dismissBlocked() {
+    const state2 = currentPane();
+    if (state2.view === "blocked") setPane({ ...state2, shown: false });
+  }
+  function showBlocked(tab, text, machine) {
+    apply(paneBlocked(tab && tab.id || null, text, machine || null));
+  }
+  async function retryTab(tab) {
+    if (!tab) return;
+    dismissBlocked();
+    forgetDomCache(tab.id);
+    tab.unreachable = null;
+    beginPaneLoad(tab);
+    if (state.activeTabId === tab.id) currentProject = "";
+    await activateTab(tab);
+  }
+  (function wireBlocked() {
+    const retry = document.getElementById("tab-blocked-retry");
+    if (retry) {
+      retry.addEventListener("click", async () => {
+        const tab = state.tabs.find((x) => x.id === paneBlockedTabId());
+        if (!tab) return;
+        retry.disabled = true;
+        try {
+          await retryTab(tab);
+        } finally {
+          retry.disabled = false;
+        }
+      });
+    }
+    const dismiss = document.getElementById("tab-blocked-dismiss");
+    if (dismiss) dismiss.addEventListener("click", () => dismissBlocked());
+  })();
+  async function liveMachines() {
+    if (!(window.clutchTunnel && window.clutchTunnel.list)) return [];
+    let rows;
+    try {
+      rows = await window.clutchTunnel.list();
+    } catch (e) {
+      return [];
+    }
+    const out = [];
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const machine = asMachine(row && row.target);
+      if (!machine || !row.url) continue;
+      out.push({ machine, base: String(row.url).replace(/\/+$/, "") });
+    }
+    return out;
+  }
+  async function holdsFile(c, path) {
+    try {
+      const st = await apiFetch("/api/fs/stat?path=" + encodeURIComponent(path), {
+        base: c.base,
+        timeout: 1e4
+      });
+      if (!st || st.type !== "file") return false;
+      if (st.project === void 0) return /\.clc$/i.test(String(path));
+      return st.project === true;
     } catch (e) {
       return false;
     }
   }
-  var connLostExitToreDown = false;
-  function connLostExitBootTeardown() {
-    if (connLostExitToreDown) return Promise.resolve();
-    connLostExitToreDown = true;
-    return boundedDisconnect(CONN_LOST_EXIT_BOOT_MS);
+  function missingOnThisMachine(e) {
+    if (e && e.code) return e.code === "no_such_file";
+    return /not a \.clc/i.test(String(e && e.message || ""));
   }
-  async function connLostQuit() {
-    connLostExitMark();
-    await boundedDisconnect(CONN_LOST_EXIT_MS);
-    window.location.reload();
-  }
-  function connLostArm() {
-    if (connLostTimer) clearTimeout(connLostTimer);
-    if (!connLost) return;
-    if (connLostManualOnly) return;
-    if (typeof document !== "undefined" && document.hidden) return;
-    const idx = Math.max(0, Math.min(connLostTries - 1, CONN_LOST_BACKOFF_MS.length - 1));
-    connLostTimer = setTimeout(() => {
-      connLostTimer = null;
-      connLostAttempt();
-    }, CONN_LOST_BACKOFF_MS[idx]);
-  }
-  async function connLostAttempt() {
-    if (!connLost || connLostAttempting) return;
-    connLostAttempting = true;
-    connLostTries += 1;
-    connLostTimer = null;
-    connLostWhyEl.textContent = "";
-    connLostChrome();
-    if (connLostTries > 1) connLostPaint(`Reconnecting (attempt ${connLostTries})\u2026`);
-    let verdict = "";
-    try {
-      if (await connLostRecover()) {
-        return;
-      }
-      verdict = "Not back yet";
-    } catch (e) {
-      verdict = "reconnect failed: " + (e && e.message || e);
-    } finally {
-      connLostAttempting = false;
-      connLostChrome();
-    }
-    if (!connLost) return;
-    connLostPaint(connLostManualOnly ? CONN_LOST_WAITING : verdict + " \u2014 retrying.");
-    connLostArm();
-  }
-  async function connLostRecover() {
-    const remote = await connLostRemoteIntent();
-    if (remote && !await connLostTunnelUp()) return connLostRedial(remote);
-    if (!remote) return connLostAskHost();
-    if (await connLostAskHost()) return true;
-    return connLostRedial(remote);
-  }
-  async function connLostAskHost() {
-    const reconnected = await switchBackendActiveSlot() || await switchBackendResolved();
-    if (!reconnected) return false;
-    return connLostAwaitAnswer();
-  }
-  async function connLostRemoteIntent() {
-    if (!localStorage.getItem("clutch_ssh_connected")) return null;
-    const machine = (rec) => {
-      const m = rec && rec.target ? rec.target : rec;
-      if (!m || !m.host || !m.user) return null;
-      return { host: String(m.host), user: String(m.user), port: m.port ? String(m.port) : "22" };
-    };
-    const api = window.clutchApi || {};
-    let remote = null;
-    if (api.slotStatus) {
-      try {
-        const st = await api.slotStatus("");
-        if (st && st.claimed && st.remote) remote = machine(st.target);
-      } catch (e) {
-      }
-    }
-    if (!remote && api.getSlotTarget) {
-      try {
-        remote = machine(await api.getSlotTarget(""));
-      } catch (e) {
-      }
-    }
-    if (remote) return remote;
-    const host = localStorage.getItem("clutch_ssh_host");
-    const user = localStorage.getItem("clutch_ssh_user");
-    if (!host || !user) return null;
-    return { host, user, port: localStorage.getItem("clutch_ssh_port") || "22" };
-  }
-  function connLostTunnelUp() {
-    if (!window.clutchTunnel) return Promise.resolve(false);
-    return window.clutchTunnel.status().then((s) => Boolean(s && s.active), () => false);
-  }
-  async function connLostRedial(intent) {
-    const ok = await handleSshConnect(intent.host, intent.user, intent.port, connLostWhyEl, "lost");
-    if (!ok) return false;
-    return connLostAwaitAnswer();
-  }
-  var CONN_LOST_NOTICE_MS = 8e3;
-  function connLostAwaitAnswer(ms = CONN_LOST_NOTICE_MS) {
-    if (!connLost) return Promise.resolve(true);
-    const deadline = Date.now() + ms;
-    return new Promise((resolve) => {
-      const tick2 = () => {
-        if (!connLost) return resolve(true);
-        if (Date.now() >= deadline) return resolve(false);
-        setTimeout(tick2, 250);
-      };
-      tick2();
-    });
-  }
-  if (typeof document !== "undefined" && document.addEventListener) {
-    document.addEventListener("visibilitychange", () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (!connLost || connLostAttempting || connLostTimer) return;
-      connLostAttempt();
-    });
-  }
-  $("#conn-lost-retry").addEventListener("click", () => {
-    if (!connLost || connLostAttempting) return;
-    connLostTries = 0;
-    connLostManualOnly = false;
-    connLostAttempt();
-  });
-  $("#conn-lost-cancel").addEventListener("click", () => {
-    connLostCancel();
-  });
-
-  // src/renderer/app.ts
-  var SUPERVISOR_BASE = "http://127.0.0.1:8890";
-  var DEFAULT_BASE = SUPERVISOR_BASE;
-  async function hostSessionUrl(slot = "") {
-    if (connLostExitPending()) return null;
-    if (!(window.clutchApi && window.clutchApi.baseUrl)) return null;
-    try {
-      const b = await window.clutchApi.baseUrl(slot);
-      const clean = b ? String(b).replace(/\/+$/, "") : "";
-      if (clean && clean !== SUPERVISOR_BASE) return clean;
-    } catch {
+  async function machineWithFile(tab) {
+    const path = tab && tab.path;
+    if (!path) return null;
+    const live = await liveMachines();
+    if (!live.length) return null;
+    const held = await Promise.all(live.map((c) => holdsFile(c, path)));
+    for (let i = 0; i < live.length; i++) {
+      if (held[i] && !sameMachine(live[i].machine, tab.machine)) return live[i];
     }
     return null;
   }
-  var API_BASE_WAIT_MS = 2400;
-  async function resolveApiBase() {
-    if (connLostExitPending()) {
-      await connLostExitBootTeardown();
-      return null;
-    }
-    if (!(window.clutchApi && window.clutchApi.baseUrl)) return state.apiBase;
-    const adopt = (url) => {
-      state.apiBase = url;
-      DEFAULT_BASE = url;
-      return url;
-    };
-    const first = await hostSessionUrl();
-    if (first) return adopt(first);
-    const onBase = window.clutchApi.onBaseChanged;
-    if (typeof onBase !== "function") return state.apiBase;
-    return await new Promise((resolve) => {
-      let settled = false;
-      let off = () => {
-      };
-      let timer2 = null;
-      const finish = (url) => {
-        if (settled) return;
-        settled = true;
-        if (timer2) clearTimeout(timer2);
-        try {
-          off();
-        } catch (e) {
-        }
-        resolve(url ? adopt(url) : state.apiBase);
-      };
-      timer2 = setTimeout(() => {
-        hostSessionUrl().then((url) => finish(url));
-      }, API_BASE_WAIT_MS);
-      off = onBase((change) => {
-        const slotId = change && typeof change === "object" ? change.slotId || "" : "";
-        const url = change && typeof change === "object" ? change.url : change;
-        if (slotId) return;
-        if (url) finish(String(url));
-      });
-      hostSessionUrl().then((url) => {
-        if (url) finish(url);
-      });
-    });
+  function apply(next) {
+    if (next.view !== "tab") clearStream();
+    if (next.view === "load") stream.scrollTop = 0;
+    setPane(next);
   }
-  function noBackend() {
-    const e = new Error("no backend URL yet \u2014 the session is still starting");
-    e.code = "no_backend";
-    return e;
+  function tabLabel(tab) {
+    return tab && (tab.name || (tab.path ? String(tab.path).split("/").pop() : "")) || "project";
   }
-  async function apiFetch(path, { method = "GET", body, base = state.apiBase, timeout = 3e4, signal } = {}) {
-    if (!base) throw noBackend();
-    const ctl = new AbortController();
-    const timer2 = setTimeout(() => ctl.abort(), timeout);
-    const onAbort = () => {
-      try {
-        ctl.abort();
-      } catch (e) {
-      }
-    };
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener("abort", onAbort);
+  function projectOf(tab) {
+    return tab && (tab.projectKey || tab.path) || "";
+  }
+  function beginPaneLoad(tab) {
+    const id = tab && tab.id || "";
+    const label = tabLabel(tab);
+    const where = tab && tab.machine ? `on ${machineLabel(tab.machine)}` : "";
+    const now = currentPane();
+    if (id && now.view === "load" && now.tabId === id) {
+      if (now.label !== label || now.where !== where) setPane({ ...now, label, where });
+      return;
     }
-    let r;
+    apply(paneLoad(id, label, where));
+  }
+  onPaneChange((pane2) => setOlderOwner(pane2.view === "tab"));
+  async function openInTab(tab, base, readOnly2 = false, seq = openSeq, retried = false) {
+    const path = tab.path;
     try {
-      r = await fetch(base + path, body === void 0 ? { method, signal: ctl.signal } : {
-        method,
+      if (!base) throw noBackend();
+      const ctl = new AbortController();
+      openAbort = ctl;
+      const r = await fetch(base + "/api/project/open", {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ path, ...readOnly2 ? { read_only: true } : {} }),
         signal: ctl.signal
       });
-    } finally {
-      clearTimeout(timer2);
-      if (signal) signal.removeEventListener("abort", onAbort);
+      if (isStale(seq)) return null;
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        const e = new Error(err.error || r.status);
+        e.code = err.code || null;
+        e.owner = err.owner || null;
+        e.project = err.project || null;
+        throw e;
+      }
+      if (isStale(seq)) return null;
+      clearStream();
+      paneReplayProgress("parse", 0);
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let started = false;
+      let processed = 0;
+      let totalEvents = 0;
+      let rendered = 0;
+      for (; ; ) {
+        const { done, value } = await reader.read();
+        if (isStale(seq)) return null;
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          let msg;
+          try {
+            msg = JSON.parse(line);
+          } catch (e) {
+            console.warn("[openProject] undecodable line", e);
+            continue;
+          }
+          if (isStale(seq)) return null;
+          if (msg.error) {
+            const e = new Error(msg.error);
+            e.code = msg.code || null;
+            throw e;
+          }
+          if (msg.meta) {
+            tab.path = msg.meta.project;
+            tab.projectKey = msg.meta.project;
+            if (msg.meta.name) tab.name = msg.meta.name;
+            setProjectInfo({
+              project: msg.meta.project,
+              name: msg.meta.name,
+              workdir: msg.meta.workdir
+            });
+            started = true;
+          } else if (msg.count) {
+            totalEvents = msg.count;
+            if (typeof msg.older === "number") setOlderPill(msg.older);
+          } else if (msg.progress && msg.progress.total) {
+            paneReplayProgress("parse", msg.progress.done / msg.progress.total);
+          } else if (msg.event) {
+            addEvent(msg);
+            if (totalEvents) paneReplayProgress("render", ++rendered / totalEvents);
+          }
+          if (++processed % 25 === 0) await new Promise((r2) => setTimeout(r2, 0));
+        }
+      }
+      if (isStale(seq)) return null;
+      await typesetProgressively(eventsEl, (f) => paneReplayProgress("typeset", f));
+      if (isStale(seq)) return null;
+      if (started) paneReplayProgress("typeset", 1);
+      apply(paneTab(tab.id));
+      placeRestored(tab.id);
+      if (started) await noteTabMachine(tab, base);
+      if (isStale(seq)) return null;
+      finishOpen(projectOf(tab));
+      return null;
+    } catch (e) {
+      if (isStale(seq, e)) return null;
+      if (!retried && missingOnThisMachine(e)) {
+        const there = await machineWithFile(tab);
+        if (isStale(seq)) return null;
+        if (there) {
+          recordTabMachine(tab, there.machine);
+          const moved = await claimTab(tab);
+          if (isStale(seq)) return null;
+          if (moved) {
+            adoptBase(moved);
+            clearStream();
+            return await openInTab(tab, moved, readOnly2, seq, true);
+          }
+          clearStream();
+          return paneBlocked(
+            tab.id,
+            tab.unreachable || `${tab.name || tab.path} lives on ${machineLabel(there.machine)}`,
+            there.machine
+          );
+        }
+      }
+      console.error("[openProject] failed:", { api: state.apiBase, path, error: e && e.message });
+      const text = await openFailureText(e, tab, base);
+      if (isStale(seq)) return null;
+      return paneBlocked(tab.id, text, tab.machine);
     }
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok || data.error) {
-      const e = new Error(data.error || r.status);
-      e.code = data.code || null;
-      e.status = r.status;
-      if (data.owner) e.owner = data.owner;
-      if (data.project) e.project = data.project;
-      throw e;
-    }
-    return data;
   }
+  function placeRestored(tabId) {
+    const placed = restoreMemento(tabId);
+    if (placed === null) {
+      state.followTail = true;
+      stream.scrollTop = stream.scrollHeight;
+      setJumpVisible(false);
+      return;
+    }
+    state.followTail = nearBottom();
+    setJumpVisible(!state.followTail);
+  }
+  function finishOpen(project) {
+    connectSSE(project);
+    refreshTree();
+    refreshRollbackAnchors();
+    resumeTurn();
+  }
+  var RESTORE_MAX_PAGES = 8;
+  var RESTORE_PAGE_BYTES = 256 * 1024;
+  async function restoreTabView(tab, base, seq) {
+    const m = mementoOf(tab.id);
+    if (!m || m.high === null || !tab.path) return false;
+    const ctl = new AbortController();
+    viewAbort = ctl;
+    const signal = ctl.signal;
+    let info;
+    try {
+      info = await apiFetch("/api/session", { base, signal });
+    } catch (e) {
+      return false;
+    }
+    if (isStale(seq)) return false;
+    const openPath = info && info.memory && typeof info.memory.path === "string" ? info.memory.path : "";
+    if (!openPath || openPath !== projectOf(tab)) return false;
+    const pages = [];
+    const mem = info && info.memory;
+    const tail = mem && typeof mem.bytes === "number" && Number.isFinite(mem.bytes) ? mem.bytes : null;
+    let cursor = tail === null ? m.high + 1 : tail;
+    const target = typeof m.oldest === "number" ? m.oldest : m.high;
+    const span = Math.max(1, cursor - target);
+    const from = cursor;
+    for (let i = 0; i < RESTORE_MAX_PAGES && cursor > target; i++) {
+      let page;
+      try {
+        page = await apiFetch(
+          `/api/history?before=${cursor}&limit=${RESTORE_PAGE_BYTES}&align=turn`,
+          { base, signal }
+        );
+      } catch (e) {
+        break;
+      }
+      if (isStale(seq)) return false;
+      const events = page && Array.isArray(page.events) ? page.events : [];
+      if (!events.length) break;
+      pages.push(events);
+      const older = Number.isFinite(page.older) ? page.older : 0;
+      if (older >= cursor) break;
+      cursor = older;
+      paneReplayProgress("parse", Math.min(1, (from - cursor) / span));
+    }
+    if (!pages.length) return false;
+    const project = projectOf(tab);
+    clearStream();
+    setProjectInfo({
+      project,
+      name: tab.name || project.split("/").pop() || project,
+      workdir: m.workdir || dirOf(project)
+    });
+    const total = pages.reduce((n, p) => n + p.length, 0);
+    let painted = 0;
+    for (let i = pages.length - 1; i >= 0; i--) {
+      for (const item of pages[i]) {
+        if (isStale(seq)) return true;
+        addEvent(item);
+        if (total) paneReplayProgress("render", ++painted / total);
+        if (painted % 25 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+          if (isStale(seq)) return true;
+        }
+      }
+    }
+    setOlderPill(Math.max(0, cursor));
+    await typesetProgressively(eventsEl, (f) => paneReplayProgress("typeset", f));
+    if (isStale(seq)) return true;
+    paneReplayProgress("typeset", 1);
+    finishOpen(project);
+    return true;
+  }
+  function paintCachedView(tab) {
+    if (!tab || !tab.id || !tab.path) return false;
+    if (tab.machine && !hopUpFor(tab)) return false;
+    if (!restoreDomCache(tab.id)) return false;
+    state.followTail = nearBottom();
+    setJumpVisible(!state.followTail);
+    dropOrphanLive();
+    const m = mementoOf(tab.id);
+    const projectPath = projectOf(tab);
+    setProjectInfo({
+      project: projectPath,
+      name: tab.name || projectPath.split("/").pop() || projectPath,
+      workdir: m && m.workdir || dirOf(projectPath)
+    });
+    if (m) setOlderPill(m.older);
+    return true;
+  }
+  async function activateTab(tab, readOnly2 = false) {
+    if (!tab) return;
+    const same = tab.id === state.activeTabId;
+    if (same && opening && opening.id === tab.id) {
+      await opening.promise;
+      return;
+    }
+    const here = projectOf(tab);
+    if (same && !opening && currentProject && currentProject === here) return;
+    const prev = activeTab();
+    if (prev && prev.id !== tab.id) {
+      settleCatchUp();
+      saveMemento(prev.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
+      if (paneBlockedTabId() === prev.id) {
+        forgetDomCache(prev.id);
+        dismissBlocked();
+      } else {
+        saveDomCache(prev.id, pruneTransient);
+      }
+      if (prev.running) watchTab(prev);
+    }
+    const seq = supersedeOpen();
+    closeSSE();
+    endSend();
+    const changed = state.activeTabId !== tab.id;
+    state.activeTabId = tab.id;
+    if (changed) document.dispatchEvent(new CustomEvent("clutch:tab-state"));
+    unwatchTab(tab.id);
+    tab.needsInput = false;
+    const cached = paintCachedView(tab);
+    if (!cached) beginPaneLoad(tab);
+    const hereMemo = mementoOf(tab.id);
+    enterWorkspace(here, hereMemo && hereMemo.workdir || dirOf(here));
+    let restored = false;
+    const run2 = async () => {
+      const base = await claimTab(tab);
+      if (isStale(seq)) return null;
+      if (!base) {
+        return paneBlocked(
+          tab.id,
+          tab.unreachable || "This tab has no session \u2014 the backend is not running.",
+          tab.unreachable ? tab.machine || null : null
+        );
+      }
+      tab.unreachable = null;
+      adoptBase(base);
+      refreshTree();
+      if (!tab.path) return paneTab(tab.id);
+      if (cached) {
+        finishOpen(projectOf(tab));
+        return paneTab(tab.id);
+      }
+      if (await restoreTabView(tab, base, seq)) {
+        if (isStale(seq)) return null;
+        restored = true;
+        return paneTab(tab.id);
+      }
+      if (isStale(seq)) return null;
+      return await openInTab(tab, base, readOnly2, seq);
+    };
+    const mine = { id: tab.id, promise: run2() };
+    opening = mine;
+    let next = null;
+    try {
+      next = await mine.promise;
+    } finally {
+      if (opening === mine) opening = null;
+    }
+    if (next && !isStale(seq)) {
+      apply(next);
+      if (restored) placeRestored(tab.id);
+    }
+  }
+  async function openProject(path, readOnly2 = false) {
+    const existing = findTabByPath(path);
+    if (existing && existing.id === state.activeTabId && currentProject === path) return;
+    const tab = existing || ensureTab(path);
+    await activateTab(tab, readOnly2);
+  }
+  async function createProject(dir, name) {
+    const prev = activeTab();
+    if (prev) {
+      saveMemento(prev.id, { older: olderRemaining, workdir: els.workspace.textContent || "" });
+      saveDomCache(prev.id);
+      if (prev.running) watchTab(prev);
+    }
+    const seq = supersedeOpen();
+    closeSSE();
+    const tab = ensureTab("", name);
+    state.activeTabId = tab.id;
+    document.dispatchEvent(new CustomEvent("clutch:tab-state"));
+    beginPaneLoad(tab);
+    const base = await claimTab(tab);
+    if (isStale(seq)) return;
+    if (!base) {
+      showBlocked(
+        tab,
+        tab.unreachable || "Could not start a session for the new project \u2014 the backend is not running.",
+        tab.unreachable ? tab.machine || null : null
+      );
+      return;
+    }
+    adoptBase(base);
+    try {
+      const data = await apiFetch("/api/project/new", { method: "POST", body: { dir, name } });
+      if (isStale(seq)) return;
+      tab.path = data.project;
+      tab.projectKey = data.project;
+      if (data.name) tab.name = data.name;
+      clearStream();
+      setProjectInfo(data);
+      apply(paneTab(tab.id));
+      finishOpen(projectOf(tab));
+    } catch (e) {
+      if (isStale(seq)) return;
+      const held = e && e.code === "project_open_conflict" ? describeHolder(e.owner) : "";
+      const why = "Failed to create project: " + e.message + (held ? " \u2014 " + held : "");
+      if (!tab.path) {
+        const i = state.tabs.indexOf(tab);
+        if (i >= 0) state.tabs.splice(i, 1);
+        if (state.activeTabId === tab.id) state.activeTabId = null;
+        await releaseTab(tab);
+        document.dispatchEvent(new CustomEvent("clutch:tab-state"));
+      }
+      showBlocked(tab, why);
+      if (!state.tabs.length) showWelcome();
+    }
+  }
+
+  // src/renderer/stream-view.ts
+  var busy = false;
+  var jumpBottom = $("#jump-bottom");
+  var JUMP_BOTTOM_GAP = 80;
+  function nearBottom() {
+    return stream.scrollHeight - stream.scrollTop - stream.clientHeight < JUMP_BOTTOM_GAP;
+  }
+  function setJumpVisible(visible) {
+    jumpBottom.classList.toggle("hidden", !visible);
+  }
+  var lastScrollTop = 0;
+  var catchUp = false;
+  var gliding = false;
+  var glideRaf = 0;
+  function beginCatchUp() {
+    catchUp = true;
+  }
+  function endCatchUp() {
+    if (!catchUp) return;
+    catchUp = false;
+    eventsEl.dispatchEvent(new CustomEvent("clutch:pane-settled"));
+    autoScroll();
+  }
+  function autoScroll(force = false) {
+    if (paneLoading()) return;
+    if (typeof foldHoldsScroll === "function" && foldHoldsScroll() && !force) return;
+    if (catchUp && !force) return;
+    if (force) {
+      if (state.followTail) {
+        if (glideRaf) {
+          cancelAnimationFrame(glideRaf);
+          glideRaf = 0;
+        }
+        gliding = false;
+        stream.scrollTop = stream.scrollHeight;
+        setJumpVisible(false);
+      } else {
+        glideToBottom();
+      }
+      return;
+    }
+    if (state.followTail) {
+      if (gliding) return;
+      stream.scrollTop = stream.scrollHeight;
+      setJumpVisible(false);
+    } else {
+      setJumpVisible(true);
+    }
+  }
+  function glideToBottom() {
+    if (paneLoading()) return;
+    cancelAnimationFrame(glideRaf);
+    const target = stream.scrollHeight;
+    if (stream.scrollTop >= target - 1) {
+      gliding = false;
+      state.followTail = true;
+      setJumpVisible(false);
+      return;
+    }
+    gliding = true;
+    if (reducedMotion()) {
+      stream.scrollTop = stream.scrollHeight;
+      gliding = false;
+      state.followTail = true;
+      setJumpVisible(false);
+      return;
+    }
+    stream.scrollTo({ top: target, behavior: "smooth" });
+    const finish = () => {
+      const bottom = stream.scrollHeight - stream.clientHeight;
+      if (!gliding || Math.abs(stream.scrollTop - target) < 2 || Math.abs(stream.scrollTop - bottom) < 2) {
+        gliding = false;
+        state.followTail = true;
+        setJumpVisible(false);
+        if (!paneLoading()) {
+          stream.scrollTop = stream.scrollHeight;
+        }
+        return;
+      }
+      glideRaf = requestAnimationFrame(finish);
+    };
+    glideRaf = requestAnimationFrame(finish);
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (state.followTail && !paneLoading()) autoScroll();
+    }).observe(eventsEl);
+  }
+  jumpBottom.addEventListener("click", () => {
+    autoScroll(true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "ArrowDown") {
+      autoScroll(true);
+    }
+  });
+  var prevClientH = stream.clientHeight;
+  var prevScrollH = stream.scrollHeight;
+  stream.addEventListener("scroll", (e) => {
+    const cur = stream.scrollTop;
+    if (!e.isTrusted) {
+      lastScrollTop = cur;
+      prevClientH = stream.clientHeight;
+      prevScrollH = stream.scrollHeight;
+      return;
+    }
+    const viewportChanged = stream.clientHeight !== prevClientH;
+    prevClientH = stream.clientHeight;
+    const scrollShrank = stream.scrollHeight < prevScrollH;
+    prevScrollH = stream.scrollHeight;
+    if (viewportChanged || scrollShrank || performance.now() < state.suppressLatchUntil) {
+      lastScrollTop = cur;
+      return;
+    }
+    if (glideRaf) {
+      cancelAnimationFrame(glideRaf);
+      glideRaf = 0;
+    }
+    gliding = false;
+    const up = cur < lastScrollTop && !nearBottom();
+    if (up) {
+      state.followTail = false;
+    } else if (nearBottom()) state.followTail = true;
+    lastScrollTop = cur;
+    setJumpVisible(!state.followTail);
+  }, { passive: true });
+  var sending = false;
+  var readOnly = false;
+  var claimed = false;
+  function setReadOnly(on) {
+    const next = !!on;
+    if (next === readOnly) return;
+    readOnly = next;
+    paintControls();
+  }
+  function setClaimed(on) {
+    const next = !!on;
+    if (next === claimed) return;
+    claimed = next;
+    paintControls();
+  }
+  function setStatus(state2) {
+    const now = state2 || "idle";
+    sending = now === "sending";
+    els.status.className = "badge " + now;
+    els.status.textContent = now;
+    busy = now === "running" || now === "waiting";
+    document.dispatchEvent(new CustomEvent("clutch:status-changed", { detail: now }));
+    paintControls();
+  }
+  function paintControls() {
+    els.run.textContent = sending ? "Sending" : busy ? "\u25A0 Stop" : "\u25B6 Run";
+    els.run.title = sending ? "the message is on its way \u2014 it leaves the box when the session has it" : busy ? "stop the running task" : claimed ? "another window is running this project \u2014 the composer is yours again when that run ends" : readOnly ? "this project is open read-only here \u2014 a run needs a writable open" : "run the task \u2014 Cmd/Ctrl+Enter in the box";
+    els.run.classList.toggle("stop-mode", busy);
+    els.run.classList.toggle("sending", sending);
+    els.run.disabled = sending ? true : busy ? false : !currentProject || readOnly || claimed;
+    els.task.readOnly = sending || readOnly || claimed;
+    if (sending) els.task.setAttribute("aria-busy", "true");
+    else els.task.removeAttribute("aria-busy");
+    els.mode.disabled = busy || sending || readOnly || claimed;
+    els.mode.title = busy || sending ? "A run is in progress; the mode applies to the next run." : readOnly || claimed ? "This stream is read-only; the mode applies to a later run." : "chat: read-only analysis \xB7 work: full access (write/edit/any command). Applies to the next run.";
+    if (els.claim) els.claim.classList.toggle("hidden", !claimed);
+  }
+  var toolCalls = {};
+  var toolCallGroups = /* @__PURE__ */ new Map();
 
   // src/renderer/update-panel.ts
   var UPDATE_BUTTON_ID = "about-update-btn";
@@ -8124,13 +7809,13 @@
     plugMirrorsEl.appendChild(plugMirrors());
   }
   function plugMirrorRead() {
-    const api = window.clutchComponents;
-    if (!api || !api.mirrors || plugState.mirrorsPending) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.mirrors || plugState.mirrorsPending) return;
     plugState.mirrorsPending = true;
     plugState.mirrorsError = null;
     plugState.mirrors = null;
     paintSettingsMirrors();
-    api.mirrors().then((m) => {
+    api2.mirrors().then((m) => {
       plugState.mirrors = m && m.mirrors || [];
       plugState.mirrorsError = m && m.error || null;
       plugState.mirrorForced = m && m.forced || "";
@@ -8320,13 +8005,13 @@
     plugReadSettings(name, place);
   }
   function plugReadSettings(name, place) {
-    const api = window.clutchComponents;
-    if (!api || !api.settings) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.settings) return;
     const seq = ++plugState.formSeq;
     plugState.form = null;
     plugState.formPending = name;
     renderPlugins();
-    api.settings(name, place, plugState.slot).then((r) => {
+    api2.settings(name, place, plugState.slot).then((r) => {
       if (seq !== plugState.formSeq) return;
       plugState.formPending = null;
       plugState.form = r && r.ok ? { name, place, schema: r.schema || {}, values: r.values || {}, busy: null, error: null, saved: null } : { name, place, schema: {}, values: {}, busy: null, error: r && r.error || "the machine gave no answer", saved: null };
@@ -8339,15 +8024,15 @@
     });
   }
   function plugWriteSetting(name, key, value) {
-    const api = window.clutchComponents;
+    const api2 = window.clutchComponents;
     const form = plugState.form;
-    if (!api || !api.setSetting || !form || form.name !== name || form.busy) return;
+    if (!api2 || !api2.setSetting || !form || form.name !== name || form.busy) return;
     const seq = plugState.formSeq;
     form.busy = key;
     form.error = null;
     form.saved = null;
     renderPlugins();
-    api.setSetting(name, { [key]: value }, form.place, plugState.slot).then((r) => {
+    api2.setSetting(name, { [key]: value }, form.place, plugState.slot).then((r) => {
       if (seq !== plugState.formSeq) return;
       form.busy = null;
       if (r && r.ok) {
@@ -8621,8 +8306,8 @@
     };
   }
   async function plugRemove(held) {
-    const api = window.clutchComponents;
-    if (!api || !api.remove || plugState.busy || plugPlaceReady(held.place)) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.remove || plugState.busy || plugPlaceReady(held.place)) return;
     const where = plugPlace(held);
     const version = held.version ? " " + held.version : "";
     const go = await askConfirm({
@@ -8636,7 +8321,7 @@
     renderPlugins();
     let res;
     try {
-      res = await api.remove(held.name, {}, held.place, plugState.slot);
+      res = await api2.remove(held.name, {}, held.place, plugState.slot);
     } catch (e) {
       res = { ok: false, name: held.name, error: e && e.message || String(e) };
     }
@@ -8649,8 +8334,8 @@
     }
   }
   async function plugRemoveVersion(held, record) {
-    const api = window.clutchComponents;
-    if (!api || !api.remove || plugState.busy || plugPlaceReady(held.place)) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.remove || plugState.busy || plugPlaceReady(held.place)) return;
     const where = plugPlace(held);
     const version = String(record.version || "");
     const go = await askConfirm({
@@ -8664,7 +8349,7 @@
     renderPlugins();
     let res;
     try {
-      res = await api.remove(held.name, { version }, held.place, plugState.slot);
+      res = await api2.remove(held.name, { version }, held.place, plugState.slot);
     } catch (e) {
       res = { ok: false, name: held.name, error: e && e.message || String(e) };
     }
@@ -8677,13 +8362,13 @@
     }
   }
   function plugReadVersions(name, place) {
-    const api = window.clutchComponents;
-    if (!api || !api.versions) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.versions) return;
     const seq = ++plugState.versionsSeq;
     plugState.versionsPending = { name, place };
     renderPlugins();
     let out;
-    Promise.resolve().then(() => api.versions(name, place, plugState.slot)).then((r) => {
+    Promise.resolve().then(() => api2.versions(name, place, plugState.slot)).then((r) => {
       out = { name, place, rows: r && Array.isArray(r.versions) ? r.versions : [], error: r && r.error || null };
     }).catch((e) => {
       out = { name, place, rows: [], error: e && e.message || String(e) };
@@ -8710,8 +8395,8 @@
     if (cur) plugReadVersions(cur.name, cur.place);
   }
   async function plugSwitch(held) {
-    const api = window.clutchComponents;
-    if (!api || !api.setDisabled || plugState.busy || plugPlaceReady(held.place)) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.setDisabled || plugState.busy || plugPlaceReady(held.place)) return;
     const where = plugPlace(held);
     const disabled = !held.disabled;
     plugState.busy = { name: held.name, verb: disabled ? "disable" : "enable", stage: "starting", place: held.place };
@@ -8719,7 +8404,7 @@
     renderPlugins();
     let res;
     try {
-      res = await api.setDisabled(held.name, disabled, held.place, plugState.slot);
+      res = await api2.setDisabled(held.name, disabled, held.place, plugState.slot);
     } catch (e) {
       res = { ok: false, name: held.name, error: e && e.message || String(e) };
     }
@@ -8732,15 +8417,15 @@
     }
   }
   async function plugMirrorAdd() {
-    const api = window.clutchComponents;
+    const api2 = window.clutchComponents;
     const raw = String(plugState.mirrorDraft || "").trim();
-    if (!api || !api.addMirror || plugState.mirrorBusy || !raw) return;
+    if (!api2 || !api2.addMirror || plugState.mirrorBusy || !raw) return;
     plugState.mirrorBusy = true;
     plugState.mirrorResult = null;
     paintSettingsMirrors();
     let res;
     try {
-      res = await api.addMirror(raw);
+      res = await api2.addMirror(raw);
     } catch (e) {
       res = { ok: false, error: e && e.message || String(e) };
     }
@@ -8756,14 +8441,14 @@
     paintSettingsMirrors();
   }
   async function plugMirrorRemove(url) {
-    const api = window.clutchComponents;
-    if (!api || !api.removeMirror || plugState.mirrorBusy) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || !api2.removeMirror || plugState.mirrorBusy) return;
     plugState.mirrorBusy = true;
     plugState.mirrorResult = null;
     paintSettingsMirrors();
     let res;
     try {
-      res = await api.removeMirror(url);
+      res = await api2.removeMirror(url);
     } catch (e) {
       res = { ok: false, error: e && e.message || String(e) };
     }
@@ -8778,8 +8463,8 @@
     paintSettingsMirrors();
   }
   async function plugInstall(entry) {
-    const api = window.clutchComponents;
-    if (!api || plugState.busy || entry.problem) return;
+    const api2 = window.clutchComponents;
+    if (!api2 || plugState.busy || entry.problem) return;
     if (!plugPlaceUnread(entry) && plugPlaceReady(entry.place)) return;
     const where = plugPlaceName(entry);
     const held = plugState.held ? plugState.held.find((h) => h.name === entry.name) : null;
@@ -8797,7 +8482,7 @@
     renderPlugins();
     let res;
     try {
-      res = await api.install(entry.name, plugState.slot);
+      res = await api2.install(entry.name, plugState.slot);
     } catch (e) {
       res = { ok: false, name: entry.name, error: e && e.message || String(e) };
     }
@@ -8845,8 +8530,8 @@
     plugBodyEl.appendChild(plugList());
   }
   function plugRead({ force = false } = {}) {
-    const api = window.clutchComponents;
-    if (!api) return;
+    const api2 = window.clutchComponents;
+    if (!api2) return;
     const live = activeSlotId();
     if (live !== plugState.slot) plugSetSlot(live, { reread: false });
     if (plugState.pending) return;
@@ -8869,7 +8554,7 @@
     plugState.marketError = null;
     plugState.pending = 2;
     renderPlugins();
-    api.list(slot).then((r) => {
+    api2.list(slot).then((r) => {
       if (!current()) return;
       plugState.sessionBase = r.sessionBase || "";
       plugState.sessionKind = r.target || "";
@@ -8886,7 +8571,7 @@
       plugState.sessionError = e && e.message || String(e);
       plugState.read = true;
     }).then(settled);
-    api.market({ force }).then((m) => {
+    api2.market({ force }).then((m) => {
       if (!current()) return;
       plugState.market = m;
     }).catch((e) => {
@@ -8944,15 +8629,15 @@
       return;
     }
     const value = raw.replace(/\/+$/, "");
-    const api = window.clutchSettings;
-    if (!api || !api.save) {
+    const api2 = window.clutchSettings;
+    if (!api2 || !api2.save) {
       plugMirrorNote("this shell cannot write the setting", true);
       return;
     }
     if (plugMirrorSaveBtn) plugMirrorSaveBtn.disabled = true;
     let reply = null;
     try {
-      reply = await api.save({ source_mirror: value });
+      reply = await api2.save({ source_mirror: value });
     } catch (e) {
       reply = { ok: false, error: e && e.message || String(e) };
     }
@@ -9228,11 +8913,137 @@
     window.addEventListener("resize", () => applySplit());
   }
 
+  // src/renderer/journal-view.ts
+  var ORDER = ["viewer", "hop", "turn", "binding", "claim"];
+  function saidOf(channel, entry) {
+    if (!entry) return { channel, heard: false, said: "not heard", title: channel + ": not heard" };
+    const parts = [String(entry.value)];
+    if (entry.cause) parts.push("(" + entry.cause + ")");
+    const ident = entry.ident || {};
+    if (channel === "turn" && entry.value === "closed" && ident.status) parts.push("final: " + ident.status);
+    const said = parts.join(" ");
+    const detail = [];
+    if (ident.session) detail.push("session " + ident.session);
+    if (ident.where) detail.push("on " + ident.where);
+    if (ident.project) detail.push("project " + ident.project);
+    if (ident.detail) detail.push(String(ident.detail));
+    if (ident.slot) detail.push("slot " + ident.slot);
+    return {
+      channel,
+      heard: true,
+      said,
+      title: channel + ": " + said + (detail.length ? "\n" + detail.join("\n") : "")
+    };
+  }
+  function factsOf(fold) {
+    const out = [];
+    for (const channel of ORDER) out.push(saidOf(channel, fold ? fold[channel] : null));
+    return out;
+  }
+  function factsLine(fold) {
+    return factsOf(fold).map((f) => f.channel + ": " + f.said).join(" \xB7 ");
+  }
+  var folds = /* @__PURE__ */ new Map();
+  var watchers2 = /* @__PURE__ */ new Set();
+  function api() {
+    const root = typeof window !== "undefined" ? window : globalThis;
+    return root && root.clutchApi ? root.clutchApi : null;
+  }
+  function publish(slotId, fold) {
+    folds.set(slotId, fold);
+    for (const fn of Array.from(watchers2)) {
+      try {
+        fn(slotId, fold);
+      } catch (e) {
+      }
+    }
+  }
+  var armed = false;
+  function armJournal() {
+    if (armed) return;
+    armed = true;
+    const a = api();
+    if (!a) return;
+    if (typeof a.onJournalFold === "function") {
+      a.onJournalFold((push) => {
+        if (!push || typeof push.slotId !== "string" || !push.fold) return;
+        publish(push.slotId, push.fold);
+      });
+    }
+  }
+  function foldOf(slotId) {
+    return folds.get(slotId) || null;
+  }
+  function askFold(slotId) {
+    const a = api();
+    if (!a || typeof a.foldOf !== "function") return Promise.resolve(null);
+    return Promise.resolve(a.foldOf(slotId)).then(
+      (fold) => {
+        if (fold && !folds.has(slotId)) publish(slotId, fold);
+        return foldOf(slotId);
+      },
+      () => foldOf(slotId)
+    );
+  }
+  function onFold(fn) {
+    if (typeof fn !== "function") return () => {
+    };
+    watchers2.add(fn);
+    return () => watchers2.delete(fn);
+  }
+  function reportViewer(slotId, value, cause) {
+    const a = api();
+    if (!a || typeof a.reportViewer !== "function") return;
+    try {
+      const r = a.reportViewer(String(slotId || ""), value, cause);
+      if (r && typeof r.catch === "function") r.catch(() => {
+      });
+    } catch (e) {
+    }
+  }
+  function watchViewer(slotOf) {
+    const send = (value, cause) => {
+      const slot = typeof slotOf === "function" ? slotOf() : "";
+      reportViewer(slot, value, cause);
+    };
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => {
+        send(document.hidden ? "away" : "watching", document.hidden ? "hidden" : "shown");
+      });
+      window.addEventListener("pagehide", () => send("away", "unloaded"));
+      window.addEventListener("pageshow", () => send("watching", "restored"));
+    }
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("freeze", () => send("away", "frozen"));
+      document.addEventListener("resume", () => send("watching", "resumed"));
+    }
+    send(document && document.hidden ? "away" : "watching", document && document.hidden ? "hidden" : "shown");
+  }
+
   // src/renderer/status-bar.ts
   var sbStatus = $("#sb-status");
   var sbBackend = $("#sb-backend");
   var sbModel = $("#sb-model");
+  var sbFacts = $("#sb-facts");
   var sbProject = $("#sb-project");
+  function paintFacts() {
+    const slot = activeSlotId();
+    const fold = foldOf(slot);
+    if (!fold) {
+      sbFacts.textContent = "\u2014";
+      sbFacts.title = "no facts yet: the host has not spoken about this tab";
+      askFold(slot);
+      return;
+    }
+    sbFacts.textContent = factsLine(fold);
+    sbFacts.title = "window facts (" + (fold.of || slot) + ")\nseq " + (fold.seq || 0);
+  }
+  document.addEventListener("clutch:tab-state", paintFacts);
+  armJournal();
+  watchViewer(() => activeSlotId());
+  onFold((slotId) => {
+    if (slotId === activeSlotId()) paintFacts();
+  });
   function paintStatus(s) {
     sbStatus.textContent = s || "idle";
     sbStatus.className = "sb-item sb-status " + (s || "idle");
@@ -9299,6 +9110,7 @@
   paintStatus("idle");
   paintModel();
   paintProject("", "");
+  paintFacts();
 
   // src/renderer/commands.ts
   var registry = /* @__PURE__ */ new Map();
@@ -9860,7 +9672,7 @@ Closing its tab stops the task and writes an aborted ending to the project log.`
     }
   }
   (async () => {
-    const restoredTabs = state.tabs.length > 0 && !connLostExitPending();
+    const restoredTabs = state.tabs.length > 0;
     if (!restoredTabs) {
       if (state.activeTabId) {
         state.activeTabId = null;

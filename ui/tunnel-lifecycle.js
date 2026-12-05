@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: 476426654f467d21a7180ff40f4db2fd997e908154fa44008a65b7432c299b1f
+// source sha256: b00930e41241e746ad1b03046ac549076f8cc6b879f52549e798c73834a5ab8f
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -441,9 +441,9 @@ function attach(ctx) {
     // far host ("the forward is the dead thing", or the exec channel faltering under
     // a radio that just went away) is asked once more before anything is announced:
     // a blip that is over a second later must not cost the user a teardown, a dialog
-    // and a whole reconnect. The wait is the FIRST step of the ladder the rest of the
-    // client redials on (js/conn-lost.js CONN_LOST_BACKOFF_MS[0] = 1s, the LLM client,
-    // the ssh hop), so the ends agree on what a first retry means. The second round
+    // and a whole reconnect. The wait is the FIRST step of the hop's own ladder
+    // (tunnel-ladder.ts DEFAULT_DELAYS_MS[0] = 1s), so the ends agree on what a first
+    // retry means. The second round
     // is the last: whatever it says, the renderer is told.
     const HEAL_RETRY_MS = 1000;
     async function healOnce() {

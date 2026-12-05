@@ -1,12 +1,13 @@
 // The engine-side reconnect ladder (ui/tunnel-ladder.js).
 //
 // The reported symptom: "the automatic reconnect waits until I bring the app
-// back to the foreground". The redial policy lived in the renderer
-// (ui/src/renderer/conn-lost.ts), which the platform freezes in the background, while the
-// capability lived in the FGS-held engine — so a hop that died in a pocket
-// stayed dead until the page ran again. The fix moves the ladder to the side
-// that survives, and this runner pins the rules that keep it from becoming a
-// second, rogue policy:
+// back to the foreground". The redial policy used to live in the renderer,
+// which the platform freezes in the background, while the capability lived in
+// the FGS-held engine — so a hop that died in a pocket stayed dead until the
+// page ran again. The ladder therefore lives on the side that survives, and it
+// is the ONLY ladder: the page's own one went with its "connection lost" dialog.
+// This runner pins the rules that keep the engine's ladder from becoming a
+// rogue policy of its own:
 //   * nothing dials before a connect the user made and WON (no boot-time dial);
 //   * a successful connect arms, a user exit (Disconnect / the outage's Cancel)
 //     disarms — those are the only exits;
@@ -126,18 +127,18 @@ async function arm(h, cfg = { host: "far", user: "me", port: 2222 }) {
 }
 
 async function main() {
-  // ---- the backoff IS the page's own ladder, one for one ----
+  // ---- the ladder has exactly one owner: this engine ----
   //
-  // Read out of the renderer, not copied: if either side's numbers move the
-  // other must move with them, or a hop that dies on the phone reconnects on a
-  // rhythm the dialog tells the user to expect and nothing else does.
-  const connLost = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "conn-lost.ts"), "utf8");
-  const m = connLost.match(/CONN_LOST_BACKOFF_MS\s*=\s*\[([^\]]+)\]/);
-  const pageDelays = m ? m[1].split(",").map((s) => Number(s.trim())) : null;
-  check(
-    JSON.stringify(pageDelays) === JSON.stringify(DEFAULT_DELAYS_MS),
-    "the engine's ladder is the page's own backoff, number for number"
-  );
+  // The page used to carry the same numbers (CONN_LOST_BACKOFF_MS) because it
+  // dialled on its own, on a frozen tab's timer. It does not dial any more, so
+  // there is nothing to keep in step with — and a second table would be a second
+  // policy. What has to be true is that the renderer carries none.
+  const RENDERER_DIR = path.join(ROOT, "ui", "src", "renderer");
+  const pageLadders = fs.readdirSync(RENDERER_DIR)
+    .filter((f) => f.endsWith(".ts"))
+    .filter((f) => /BACKOFF_MS|RETRY_GAP_MS/.test(fs.readFileSync(path.join(RENDERER_DIR, f), "utf8")));
+  check(pageLadders.length === 0,
+    `no page module carries a redial table any more (found ${JSON.stringify(pageLadders)})`);
   check(
     DEFAULT_DELAYS_MS[0] === 1000 && DEFAULT_DELAYS_MS[DEFAULT_DELAYS_MS.length - 1] === 128000,
     "it starts cheap (1s) and ends steady (128s), never a storm"

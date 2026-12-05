@@ -59,11 +59,6 @@ async function main() {
   global.SUPERVISOR_BASE = "http://127.0.0.1:8890";
   global.IS_ANDROID = false;
 
-  // the exit's note (conn-lost.ts): a boot that follows an exit claims nothing.
-  // Its own runner owns that behaviour; here it only has to exist and to be
-  // readable before the ask.
-  let note = false;
-  global.connLostExitPending = () => note;
   let switches = 0;
   global.switchBackendResolved = async () => {
     switches++;
@@ -100,7 +95,6 @@ async function main() {
     session.clear();
     asks.length = 0;
     switches = 0;
-    note = false;
     claim = { claimed: true, remote: true, url: "http://127.0.0.1:40555", target: null };
     // the two holders a reconcile may compare against: the base on screen, and a
     // background tab's own (backend-lifecycle.ts heldBase). Storage is NOT one.
@@ -206,13 +200,21 @@ async function main() {
   check((await reconciledBackendUrl("tab-7")) === "http://127.0.0.1:40555" && !store.has("clutch_ssh_connected"),
     "and a throwing status is the same answer as a missing one: no connection is invented over an error");
 
-  // ---- 5) the note an exit leaves still comes first, slot or no slot ----
+  // ---- 5) nothing the page keeps stands in front of the ask ----
+  // The exit's note used to veto a boot here (a window that had just dismissed a
+  // "connection lost" dialog claimed nothing until told otherwise). That dialog
+  // was the page concluding a session was gone; with the fact author back on the
+  // host, a boot asks and is answered, so there is no note to read first — and no
+  // stored copy that could answer instead of the host.
   reset();
-  note = true;
-  check((await hostSessionUrl("tab-7")) === null && asks.length === 0,
-    "a slot does not open a second door past the exit's note: the ask is still refused, and not made");
-  check((await reconciledBackendUrl("tab-7")) === null && asks.length === 0,
-    "and the reconcile that names a slot is refused before it asks, exactly like the window's own");
+  const hostFnSrc = fnBody("hostSessionUrl");
+  check(!/connLostExitPending|localStorage|getItem/.test(hostFnSrc),
+    "the ask consults no page-side note and no stored record: the host is the only author of 'is there a session'");
+  check((await hostSessionUrl("tab-7")) === "http://127.0.0.1:40555" && asks.join(",") === "tab-7",
+    "a boot's ask is made, and made for the slot it is about");
+  asks.length = 0;
+  check((await reconciledBackendUrl("tab-7")) !== null && asks[0] === "tab-7",
+    "and the reconcile that names a slot goes to the same door, for the same slot");
 
   // ---- 6) the picker asks for ITS tab ----
   check(/import \{ activeSlotId \} from "\.\/slots";/.test(PICKER),
@@ -231,17 +233,13 @@ async function main() {
 
   // The ask names the session it is for, and in the page's own load order there is
   // ONE of it: the window's (hostSessionUrl). A tab's claim is the other door, in
-  // slots.ts (claimTab, with its own tab id) — and boot.ts refuses to restore tabs
-  // while the exit's note is up, so no boot path reaches the host's answer here
-  // without passing the note.
+  // slots.ts (claimTab, with its own tab id).
   const APPALL = mods.map((m) => m.code).join("\n");
   check((APPALL.match(/window\.clutchApi\.baseUrl\(/g) || []).length === 1,
     "and the ask itself is still the only door to the host's session in that order: one call site, so the " +
-    "exit's note and the supervisor sentinel are refused on every boot path");
-  const hostFn = fnBody("hostSessionUrl");
-  check(/window\.clutchApi\.baseUrl\(slot\)/.test(hostFn) &&
-    hostFn.indexOf("connLostExitPending()") < hostFn.indexOf("baseUrl("),
-    "which reads the note before it asks, and passes the slot on");
+    "supervisor sentinel is refused on every boot path");
+  check(/window\.clutchApi\.baseUrl\(slot\)/.test(hostFnSrc),
+    "and it passes the slot on instead of deciding which session a window means");
 
   // ---- 7) a stale flag does not send the reconcile to ANOTHER session ----
   // Same lie by another route. With one named hop per TAB (slots.ts) the window's

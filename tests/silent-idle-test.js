@@ -192,7 +192,6 @@ global.clearStreamPreviews = () => {};
 global.markAbortedCalls = () => {};
 global.noteCallRow = () => {};
 global.settleCallRow = () => {};
-global.clearRetryNote = () => {};
 global.refreshTree = () => {};
 // the run's `final` branch hands off to two modules that load AFTER
 // js/stream-events.js on the page, so neither exists in this runner: the turn's

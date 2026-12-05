@@ -52,10 +52,15 @@ check(/if \(!unreachableSession\(err\)\)\s*throw err;/.test(MAIN) &&
   /if \(!again \|\| again === base\)\s*throw err;/.test(MAIN),
   "the instance builder drops the forward that carried no bytes and re-claims once, so the run the user pressed for happens over the session that was there all along");
 
-// the page's door for this code is the connection-lost dialog, not a transcript
-// line — the reason `no_session` is the right answer and `host_error` was not
-check(/e\.code === "no_session"[\s\S]{0,200}connectionLost\(/.test(EVENTS),
-  "the renderer routes `no_session` to the connection-lost dialog: the code this classifier returns is the door it was already built around");
+// The page paints this code on the attempt's own row and concludes nothing past
+// it: one failed call is not evidence that a session is gone (that fact is the
+// host's, stated in the journal fold). It is still the right answer for the
+// classifier to return — the window can say WHAT failed — but the door it used to
+// open (the page's own "connection lost" dialog) is gone with the dialog.
+check(/addEvent\(\{ type: "final", status: "error", summary: "run failed: " \+ msg \}\)/.test(EVENTS),
+  "the renderer turns this code into the attempt's own row, not a page-side verdict about the session");
+check(!/connectionLost\s*\(|connLost|conn-lost/.test(EVENTS),
+  "and it announces nothing else: the fact 'this window has no session' is the host's to state");
 
 // ---- 2. the classifier, driven from the real source ----
 // `slotOf` is a one-line const arrow (not a function declaration), so it is lifted

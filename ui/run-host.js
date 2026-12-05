@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-host.ts and run `npm run build:host`.
-// source sha256: 6c985c6d65e337563c3a497497b54b051eb3ccbb6e12b4df2e2ba1b511c34453
+// source sha256: 6b86c23caf86dac7d4e85bcc9a1c6bf9d748c1c4e568b69eefaf6f49d85d4178
 
 "use strict";
 // The host's run: every piece the loop talks to, wired once.
@@ -247,6 +247,9 @@ function createRunHost(ports) {
         // when this turn must end, as the session itself chose it (P4-3): validated
         // and defaulted by run.js, because it is the loop's rule to keep
         limits: ports.limits,
+        // the `turn` author's document (journal.ts): the loop says what the durable
+        // lines said, through the same per-slot journal the host holds
+        journalFor: ports.journalFor,
         // what the page is told after each step, in the words it already paints
         observe: (result) => {
             if (result.did === "idle")

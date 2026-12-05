@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 193771c38a4940e1b1de8655b00b4262421123bc870e381dfe4849b7bae2200b
+// source sha256: 9f379f2ed2cba561ef725e98ade6fcc0940274ff2484508e2a37ff55f95dd84f
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -22,6 +22,8 @@ const defaultSessions = require("./supervisor-client");
 const { LOCAL_ID } = require("./executors");
 const os = require("os");
 const procstat = require("./procstat");
+const { claimOwner } = require("./claim-owner");
+const { createJournal } = require("./journal");
 // the one channel the machine itself pushes to the renderer; a healthy
 // session overrides the boot placeholder via `backend:base-changed`
 const BASE_CHANGED = "backend:base-changed";
@@ -38,6 +40,117 @@ function createHostCore(deps) {
     // unchanged.
     const windowBackends = new Map();
     const slotKey = (winId, slotId) => (slotId ? `${winId}::${slotId}` : String(winId));
+    // ---- the window's facts, AUTHORED (journal.ts) -----------------------------
+    //
+    // One journal per SLOT, and this file is where it lives — not because the
+    // state machine is the most important author, but because this is where a slot
+    // is BORN and DIES and it is the only module both shells share (desktop's
+    // ui/src/host/main.ts and the Android host). A journal created in a shell's
+    // main would leave the phone without one.
+    //
+    // The four other authors reach their journal through `journalFor` (a slot's
+    // own document) or `journalsOnHop` (the tunnel's, which is one socket serving
+    // several slots): they write their own channel in their own file, so the scan
+    // in tests/journal-authors.test.js can still prove who speaks for what.
+    //
+    // The push is ONE channel — `journal:fold` — carrying the whole document.
+    // The page does not keep a second one (a page-side copy would be the second
+    // narrator again, only in the UI); it paints what it was told and says "not
+    // heard" for the channels nobody has spoken about yet.
+    //
+    // `epoch` is the generation of the BINDING: a rebind or a new session bumps
+    // it, so an answer about the session that was replaced — an async tail from
+    // rebindSessionBackend, a beat's verdict about the row that is gone — is
+    // dropped by the journal instead of folded over the live one. It is also why
+    // a NEW session's `bound` can never be overwritten by the old one's.
+    const journals = new Map(); // slotKey -> { key, winId, slotId, wc, journal, epoch }
+    function journalRow(wc, slotId = "") {
+        const key = slotKey(wc.id, slotId);
+        let row = journals.get(key);
+        if (!row) {
+            const journal = createJournal({ of: key });
+            row = { key, winId: wc.id, slotId: slotId || "", wc, journal, epoch: 0 };
+            journal.subscribe((doc, entry) => {
+                // one accepted entry, one push: the page paints the document as it is
+                // now. A destroyed window is not an error its author has to hear about
+                // — the shell's close handler releases the claim that window held.
+                const w = row.wc;
+                if (!w || (typeof w.isDestroyed === "function" && w.isDestroyed()))
+                    return;
+                w.send("journal:fold", { slotId: row.slotId, fold: doc, seq: entry.seq });
+            });
+            journals.set(key, row);
+        }
+        // the newest handle wins: a reloaded page (or a re-attached webContents) is
+        // the one to push to, and a stale handle would push into nothing
+        if (wc && !(typeof wc.isDestroyed === "function" && wc.isDestroyed()))
+            row.wc = wc;
+        return row;
+    }
+    // The journal for one slot — the seam the other authors are wired through
+    // (the shells pass `deps.journalFor`, the tunnel gets it via
+    // setJournalSource). Having a journal is not having a fact: an untouched one
+    // folds to five `null`s, which is "nothing was said", never "nothing is true".
+    function journalFor(wc, slotId = "") {
+        if (!wc)
+            return null;
+        return journalRow(wc, slotId).journal;
+    }
+    // The journals of the slots riding one hop — the tunnel is ONE socket serving
+    // several tabs, so its fact belongs in each of their documents. This hands the
+    // tunnel documents, not a vote: the tunnel is still the only author of `hop`.
+    function journalsOnHop(url) {
+        const out = [];
+        for (const row of journals.values()) {
+            const wb = windowBackends.get(row.key);
+            if (!wb || !wb.remote)
+                continue;
+            if (url && wb.tunnelUrl && wb.tunnelUrl !== url)
+                continue;
+            out.push(row.journal);
+        }
+        return out;
+    }
+    // The `session` author's one sentence: WHICH session this slot is bound to.
+    //
+    // `bound` is written wherever a claim enters `windowBackends` and `unbound`
+    // wherever it leaves — never from a timeout, a failed request or a silence.
+    // The cause is the one thing this module knows about the move: it claimed the
+    // session, replaced the local half of it, or let it go.
+    //
+    // A row that is parked ASIDE (strandClaim) is not reported: the session is
+    // still this slot's session (its id and port name it on that machine), what
+    // died is the hop — and the tunnel says that in `hop`, in its own words.
+    function speakBinding(wb, value, cause) {
+        if (!wb || !wb.wc)
+            return;
+        const row = journalRow(wb.wc, wb.slotId || "");
+        if (value === "bound")
+            row.epoch += 1;
+        const ident = value === "bound" ? { session: wb.sessionId, where: wb.executor } : null;
+        try {
+            row.journal.writer("session").emit(value, { cause, ident, epoch: row.epoch });
+        }
+        catch (e) {
+            log(`[journal] slot ${row.key} could not report ${value}: ${(e && e.message) || e}`);
+        }
+    }
+    function bindBackend(key, wb, cause) {
+        windowBackends.set(key, wb);
+        speakBinding(wb, "bound", cause);
+        return wb;
+    }
+    function unbindBackend(key, wb, cause) {
+        windowBackends.delete(key);
+        if (!wb || !wb.wc)
+            return;
+        const row = journals.get(slotKey(wb.winId, wb.slotId || ""));
+        // a slot nobody ever spoke about gets no `unbound`: an absence invented here
+        // would be a fact with no history, and the fold of a channel nobody spoke is
+        // already `null`
+        if (row)
+            speakBinding(wb, "unbound", cause);
+    }
     // per-SLOT execution endpoint:
     //   slotKey -> { kind: "executor", target: {host, user, port} }  a named machine
     //            | { kind: "executor", id: string }                  an endpoint by id
@@ -146,7 +259,10 @@ function createHostCore(deps) {
         if (windowBackends.has(key))
             return; // a newer claim owns the slot
         wb.parked = true;
-        windowBackends.set(key, wb);
+        // the release was not confirmed, so the session is still this slot's: the
+        // binding comes back (a new generation of the SAME session) rather than
+        // being reported as ended
+        bindBackend(key, wb, "claimed");
         log(`[backend] slot ${key} session ${wb.sessionId} release was not confirmed; keeping the claim for the next hop`);
     }
     // A claim this slot had to walk away from because the machine holding it could
@@ -180,6 +296,9 @@ function createHostCore(deps) {
         wb.stranded = true; // ...and it is not this slot's current claim either
         if (windowBackends.get(key) === wb)
             windowBackends.delete(key);
+        // NO binding fact here on purpose: the slot has parked the session ASIDE,
+        // not let it go — the record still names a process on that machine. What
+        // ended is the hop, and the tunnel says so in `hop` (see speakBinding).
         strandedBackends.set(strandKey(key, wb.executor), wb);
         log(`[backend] slot ${key} session ${wb.sessionId} on ${wb.executor} cannot be reached (${why}); ` +
             "kept aside for the next claim on that machine");
@@ -196,7 +315,7 @@ function createHostCore(deps) {
         if (!wb)
             return null;
         strandedBackends.delete(sk);
-        windowBackends.set(key, wb);
+        bindBackend(key, wb, "claimed");
         log(`[backend] slot ${key} taking back its session ${wb.sessionId} on ${executor}`);
         return wb;
     }
@@ -231,7 +350,7 @@ function createHostCore(deps) {
             dropStranded((sk) => sk.startsWith(key + "\n"));
         if (!wb)
             return;
-        windowBackends.delete(key);
+        unbindBackend(key, wb, "released");
         let stopped;
         try {
             stopped = await wb.stop(opts);
@@ -248,7 +367,7 @@ function createHostCore(deps) {
         for (const [key, wb] of [...windowBackends]) {
             if (wb.winId !== winId)
                 continue;
-            windowBackends.delete(key);
+            unbindBackend(key, wb, "released");
             let stopped;
             try {
                 stopped = await wb.stop(opts);
@@ -257,6 +376,12 @@ function createHostCore(deps) {
                 stopped = { ok: false };
             }
             parkIfUnconfirmed(key, wb, stopped, opts);
+        }
+        // the window is gone: its documents go with it (a reloaded page asks for a
+        // new claim, and a new claim is a new generation of the binding)
+        for (const [key, row] of [...journals]) {
+            if (row.winId === winId)
+                journals.delete(key);
         }
     }
     // The one answer that ends a claim arrived: the supervisor looked and does not
@@ -330,6 +455,11 @@ function createHostCore(deps) {
             remote: !!ex.remote,
             // the machine, for a tab that has to remember it (null for this one)
             target: ex.target(),
+            // the window handle this claim answers to: the journal's push (`journal:fold`)
+            // and the `session` fact both need somebody to tell, and a claim that did not
+            // carry it would have to be looked up by an id the shell may already have
+            // reloaded. It is a handle, not a copy of the window's state.
+            wc,
             winId: wc.id,
             slotId,
             sessionId,
@@ -409,7 +539,7 @@ function createHostCore(deps) {
         }
         const hb = sessions.startSupervisorHeartbeat(supBase, res.sessionId, claimOnFail(wc, slotId, ex, res.sessionId), { log });
         const wb = sessionClaim(wc, slotId, ex, supBase, res.sessionId, res.port, fwd, hb);
-        windowBackends.set(key, wb);
+        bindBackend(key, wb, "claimed");
         return { url: wb.url };
     }
     // A claim that outlived its hop. The SESSION is a process on the far host
@@ -476,7 +606,7 @@ function createHostCore(deps) {
             wb.detach();
             return { verdict: "doubt", why: "superseded" };
         }
-        windowBackends.set(slotKey(wc.id, slotId), wb);
+        bindBackend(slotKey(wc.id, slotId), wb, "replaced");
         return { verdict: "kept", url: wb.url };
     }
     // Decide (and, if needed, create) this slot's backend URL.
@@ -683,7 +813,7 @@ function createHostCore(deps) {
         // is why it was parked): the app is leaving, so the memory of it goes too
         dropStranded(() => true);
         for (const [key, wb] of [...windowBackends]) {
-            windowBackends.delete(key);
+            unbindBackend(key, wb, "released");
             try {
                 await wb.stop(opts);
             }
@@ -729,7 +859,7 @@ function createHostCore(deps) {
             if (typeof wb.detach === "function")
                 wb.detach();
             else {
-                windowBackends.delete(key);
+                unbindBackend(key, wb, "released");
                 try {
                     wb.stop();
                 }
@@ -862,11 +992,38 @@ function createHostCore(deps) {
     //                 without /proc): a doubt, and doubt never frees anything
     //   "doubt"     — the question could not be asked at all (no supervisor for the
     //                 slot's machine, a reclaim that errored)
+    //
+    // …and the FIRST answer is not about a window at all: when the record names a
+    // session this client is bound to, the lock is its own work ("ours", claim-owner.ts
+    // — a lookup of the record's `session` against this client's bindings). That
+    // branch must come first, because the pid below belongs to a DIFFERENT question:
+    // "is the window that wrote this record still there?" A session of mine that
+    // just restarted leaves a record naming a pid that is gone, and reclaiming that
+    // record would revoke a lock my own new session is about to take — the client
+    // knows whose it is, so it never has to guess from a process table.
+    function boundSessions() {
+        // what `windowBackends` knows about "my sessions": one entry per live slot
+        // binding. This store stays here — claim-owner never learns its shape, so a
+        // second bookkeeping of "which session is mine" cannot grow beside it.
+        const out = [];
+        for (const wb of windowBackends.values()) {
+            if (!wb || !wb.sessionId)
+                continue;
+            out.push({ session: wb.sessionId, slot: wb.slotId || "" });
+        }
+        return out;
+    }
     async function settleClaim(winId, slotId = "", project, owner) {
         const path = typeof project === "string" ? project : "";
         if (!path)
             return { verdict: "doubt", why: "no project named" };
         const rec = owner && typeof owner === "object" ? owner : null;
+        const whose = claimOwner(rec, boundSessions());
+        if (whose.holder === "mine") {
+            // this client's own session holds the file: not an orphan, and not a
+            // stranger. Nothing to reclaim and nothing to warn about.
+            return { verdict: "ours", session: whose.session, slot: whose.slot };
+        }
         const host = rec && typeof rec.claim_host === "string" ? rec.claim_host : "";
         const pid = rec && Number.isInteger(rec.claim_pid) ? rec.claim_pid : 0;
         if (!host || pid <= 0) {
@@ -951,6 +1108,14 @@ function createHostCore(deps) {
         const wb = windowBackends.get(slotKey(winId, slotId));
         return !!(wb && wb.remote);
     }
+    // The session this slot is bound to ("" when it holds none): the name the
+    // `lock` author has to put on a claim it takes. A claim about a lock that
+    // names no session cannot be written at all (journal.ts REQUIRED), and that is
+    // the property that makes "whose run is this" answerable instead of argued.
+    function sessionIdFor(winId, slotId = "") {
+        const wb = windowBackends.get(slotKey(winId, slotId));
+        return wb && wb.sessionId ? String(wb.sessionId) : "";
+    }
     // What the renderer needs to know about one slot without claiming it: whether
     // a session exists (a page reload re-attaches instead of spawning a second
     // one), which machine it runs on, where it is, and — for a tab that has to
@@ -984,6 +1149,11 @@ function createHostCore(deps) {
         claimsOnTunnel,
         backendExecutor,
         backendRemote,
+        // the window's facts (journal.ts): one document per slot, the seam every
+        // author writes through, and the session id a claim has to name
+        journalFor,
+        journalsOnHop,
+        sessionIdFor,
         slotStatus,
         // how many live claims this host holds (diagnostics and tests)
         backendCount: () => windowBackends.size,

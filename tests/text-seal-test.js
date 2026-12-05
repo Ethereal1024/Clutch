@@ -91,10 +91,8 @@ global.highlightCode = () => {};
 global.typesetMath = () => {};
 global.autoScroll = () => {};
 global.renderEvent = () => null; // nothing outside the streaming layer is under test
-global.clearRetryNote = undefined; // the real one, loaded below
 global.flushThinkingRender = () => {}; // the reasoning path is not under test here
 // everything the branches this runner never enters would reach for
-global.setRetryNote = () => {};
 global.closePerm = () => {};
 global.forgetAnsweredPerm = () => {};
 global.pendingPerm = null;
@@ -143,7 +141,6 @@ const streamText = fs.readFileSync(path.join(__dirname, "..", "ui", "src", "rend
 const textSlice = slicer(streamText);
 (0, eval)(runnableSnippet(textSlice.fnBody("createAgentTextBlock")));
 (0, eval)(runnableSnippet(streamText.slice(streamText.indexOf("export let textRenderLast"), streamText.indexOf("export function flushThinkingRender"))));
-(0, eval)(runnableSnippet(fnBody("clearRetryNote")));
 (0, eval)(runnableSnippet(fnBody("dropScaffold")));
 (0, eval)(runnableSnippet(fnBody("discardLivePartial")));
 // the closed-block ledger (stream-events.ts): a cut KEEPS the block it closed and
@@ -182,7 +179,6 @@ function freshPane() {
   state.lastRecordEl = null; // the block the newest durable record drew
   state.lastRecordText = "";
   state.textRenderRaf = 0;
-  state.retryNoteEl = null;
   state.runSettled = false;
   state.sseRunLostPending = false;
   global.catchUp = false; // the replay bracket (stream-view.ts)

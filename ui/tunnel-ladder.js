@@ -1,25 +1,27 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-ladder.ts and run `npm run build:host`.
-// source sha256: ba574495d9161a61fe00c39e7a168cdc999664687137470fd78290a4b99ef25f
+// source sha256: 73783710c75d3d3f019d49858911996ceb73b41f0f9599c1d65004bf85c85c62
 
 "use strict";
 // The engine-side reconnect ladder: the half of an outage that has to outlive
 // the page.
 //
-// The report is "the automatic reconnect waits until I bring the app back to the
-// foreground". It does — by design, and in the one half of the app the platform
-// freezes. The redial ladder lives in the renderer (ui/js/conn-lost.js):
-// connLostArm refuses to arm on a hidden page ("a window nobody is looking at has
-// nothing to reconnect FOR yet"), and a hidden page's timers are not running
-// anyway, so a hop that dies while the phone is in another app stays dead until
-// somebody looks at it. The engine — the process the foreground service protects
+// The report was "the automatic reconnect waits until I bring the app back to the
+// foreground". It did — by design, and in the one half of the app the platform
+// freezes. The redial ladder used to live in the renderer, where it refused to
+// arm on a hidden page ("a window nobody is looking at has nothing to reconnect
+// FOR yet"), and a hidden page's timers are not running anyway, so a hop that
+// died while the phone was in another app stayed dead until somebody looked at
+// it. The engine — the process the foreground service protects
 // (android/app/src/main/java/io/clutch/mobile/TunnelService.kt) — only ever TOLD
 // the page (`tunnel:ended`) and never dialled anything itself.
 //
-// That split is the whole bug: the policy sat in the frozen half while the
+// That split was the whole bug: the policy sat in the frozen half while the
 // capability sat in the surviving one. What the surviving half needs is exactly
 // what the shops' background downloads have — the entity that outlives the
 // screen owns the retry — so this is the SAME ladder, moved to the side that
-// survives:
+// survives; the page's copy is gone (conn-lost.ts, deleted with its modal), and
+// the page no longer redials at all — it only follows the hop's mirror
+// (`onBaseChanged`):
 //   * one attempt at a time, on a growing backoff that never gives up;
 //   * the credential the engine ALREADY holds, and never a prompt: a prompt in a
 //     pocket is not an answer. So a PASSWORD host with nothing cached is left to
@@ -45,8 +47,9 @@
 // every hop, and re-binding it correctly is host-core's three-way verdict, not a
 // thing to re-invent here.
 Object.defineProperty(exports, "__esModule", { value: true });
-// the page's own ladder, one for one (ui/js/conn-lost.js CONN_LOST_BACKOFF_MS):
-// doubling to a steady 128s, no end of its own. The number that matters is that
+// The ONE ladder: it used to mirror the page's own table (conn-lost.ts, since
+// deleted), and now nothing on the page redials at all. Doubling to a steady
+// 128s, no end of its own. The number that matters is that
 // the first attempt is cheap and the last one is not a storm: a phone that comes
 // back into signal has to reconnect with nobody touching anything, and a host
 // that is down for an hour must not cost an attempt a second.
@@ -205,8 +208,8 @@ function createTunnelLadder({ connect, status, secretFor = () => "", onUp = () =
         if (!armed || !intent || inFlight)
             return;
         if (isUp()) {
-            // somebody else brought it back (the page's own redial, a second window's
-            // connect, the picker's retry): dialling a second client over a live hop
+            // somebody else brought it back (a second window's connect, the picker's
+            // retry): dialling a second client over a live hop
             // is how a working tunnel gets reset under its user
             log("[ladder] hop is up already; standing down");
             standDown();
@@ -259,7 +262,8 @@ function createTunnelLadder({ connect, status, secretFor = () => "", onUp = () =
     // renderer hears as `tunnel:ended`). This is the ONLY thing that ever arms a
     // dial: nothing here dials a host nobody was on in this process life — the
     // page's boot reconciliation already refuses to dial a stale leftover
-    // (ui/js/backend-lifecycle.js "nothing here dials it behind their back"), and
+    // (ui/src/renderer/backend-lifecycle.ts "nothing here dials it behind their
+    // back"), and
     // a background process has even less business doing it.
     function hopLost() {
         if (!armed || !intent)

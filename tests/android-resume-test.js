@@ -43,8 +43,8 @@ check(/reconnectSSE\(\)/.test(fnBody("sseResume")),
   "the return reconnects: that is how a gap is closed, however it was announced");
 check(!/sseDegrade|setStatus|notice\(/.test(fnBody("sseResume")),
   "returning from the background announces nothing and resets nothing");
-check(/sseDegrade\(/.test(fnBody("sseWatchdogTick")),
-  "and the watchdog still REPORTS a stream that goes silent under a watching page");
+check(!/sseDegrade|connectionLost\s*\(|setStatus|notice\(/.test(fnBody("sseWatchdogTick")),
+  "a stream silent under a watching page is HEALED, never judged: silence is about the pipe");
 check(/qs\.set\("since", String\(state\.streamHighOffset\)\)/.test(fnBody("openStream")),
   "every connect says how far this window has read");
 const SSE_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "sse-stream.ts"), "utf8");
@@ -66,9 +66,8 @@ check(/window\.addEventListener\("pagehide", sseSuspend\)/.test(src) &&
 // ---- stub environment ----
 const notices = [];
 const statuses = [];
-// the one funnel for a detected disconnect (js/conn-lost.js): a lost stream is
-// announced there, not by a toast, and its dialog is closed by proof of life
-// (the stream's own onopen)
+// nothing in this file may reach a dialog or a toast: the page owns no verdict
+// about the session, so these two funnels are asserted to stay empty throughout
 const losses = [];
 let resolved = 0;
 let reconnects = 0;
@@ -114,18 +113,17 @@ global.busy = false;
 // visible to an indirect eval of one function at a time, so the runner owns
 // the storage here (the source checks above assert the declarations exist)
 global.sseLastFrameAt = 0;
-global.sseErrorsSince = 0;
-global.sseSilentWindows = 0;
 global.sseSuspended = false;
 global.sseWatchdog = null;
 global.SSE_KEEPALIVE_MS = 15000;
 global.SSE_STALE_MS = 45000;
-global.SSE_ERROR_WINDOW_MS = 30000;
 global.setStatus = (s) => {
   statuses.push(s);
   global.busy = s === "running" || s === "waiting";
 };
 global.notice = (m) => notices.push(m);
+// the two funnels a page-side verdict would go through. They exist so that a
+// silent re-introduction of one fails a check instead of throwing.
 global.connectionLost = (m) => losses.push(m);
 global.resolveConnectionLost = () => {
   resolved++;
@@ -140,7 +138,6 @@ global.dropOrphanLive = () => {};
 // tests/catch-up-paint-test.js's subject, so the bracket's move is stubbed here
 // and the real settleCatchUp (in the eval list below) still runs.
 global.endCatchUp = () => {};
-global.clearRetryNote = () => {};
 global.cancelAnimationFrame = () => {};
 global.state.textRenderRaf = 0;
 global.state.lastTextEl = null;
@@ -152,7 +149,7 @@ global.state.toolGroupEl = null;
 global.document = { hidden: false };
 
 // ---- load the real code ----
-for (const name of ["sseFrame", "sseDegrade", "sseWatchdogTick", "startSseWatchdog",
+for (const name of ["sseFrame", "sseWatchdogTick", "startSseWatchdog",
   "connectSSE", "closeSocket", "openStream", "settleCatchUp", "reconnectSSE", "sseSuspend", "sseResume"]) {
   (0, eval)(runnableSnippet(fnBody(name)));
 }
@@ -172,8 +169,8 @@ check(!/[?&]since=/.test(es1.url),
   "painted nothing yet: the first read asks for the log, not for an offset");
 check(!/replay/.test(es1.url), "and carries no replay flag at all");
 es1.fireOpen();
-check(resolved === 1,
-  "a live session closes the disconnect dialog: the open is the proof, not the URL");
+check(resolved === 0 && losses.length === 0,
+  "an open proves the pipe and claims nothing else: no dialog to close, no loss to report");
 setStatus("running");
 check(global.busy === true, "a live run has the button on Stop");
 
@@ -243,12 +240,13 @@ timers.length = 0;
 es2.firePing();
 check(timers.length === 0, "the keepalive the server queued behind the freeze is just a frame now");
 
-// ---- 5) a stream that goes silent under a WATCHING page is still reported ----
-// (the fix forgives the background, it does not blind the watchdog) — but a
-// single quiet window is HEALED first: a keepalive can be held up behind a
+// ---- 5) a stream that goes silent under a WATCHING page is HEALED ----
+// (the fix forgives the background, it does not blind the watchdog) — and a
+// quiet window is healed, not announced: a keepalive can be held up behind a
 // backlog, or behind a forward re-armed under this window's feet, while the
 // reconnect that fixes it is already running. Announcing that window was the
-// phone's dialog raised over an outage it then outlived.
+// phone's dialog raised over an outage it then outlived, so every silent window
+// gets the same answer: close the socket, re-read the log from the watermark.
 const statusesBeforeLoss = statuses.length;
 global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
 sseWatchdogTick();
@@ -256,10 +254,8 @@ check(losses.length === 0 && reconnects === r0 + 2,
   "the first silent window heals the stream and announces nothing");
 global.sseLastFrameAt = Date.now() - global.SSE_STALE_MS - 1;
 sseWatchdogTick();
-check(losses.length === 1 && /lost the live stream/.test(losses[0]),
-  "a pipe silent through a fresh socket and a re-read is reported, not painted over");
-check(notices.length === 0,
-  "and it is the disconnect dialog that says so: no toast competes with it");
+check(losses.length === 0 && notices.length === 0,
+  "a second silent window says nothing either: only the host can call a session gone");
 check(reconnects === r0 + 3, "with a replace: the base may have been re-claimed under us");
 check(statuses.length === statusesBeforeLoss && global.busy === true,
   "the badge is left for the host's own status frame once a session answers");

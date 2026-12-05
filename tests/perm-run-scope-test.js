@@ -132,7 +132,6 @@ global.thinkingContent = "";
 global.textRenderRaf = 0;
 global.thinkingRenderRaf = 0;
 global.compactionEl = null;
-global.retryNoteEl = null;
 global.busy = false; // a run drawing into this pane (stream-view.ts)
 global.catchUp = false;
 global.followTail = true;
@@ -157,7 +156,6 @@ global.clearStreamPreviews = () => {};
 global.markAbortedCalls = () => {};
 global.noteCallRow = () => {};
 global.settleCallRow = () => {};
-global.clearRetryNote = () => {};
 global.refreshTree = () => {};
 global.announceRunLost = () => {};
 // the two things the real `final` branch hands off to, both defined by the

@@ -747,7 +747,7 @@ async function main() {
   // The healer's last resort ends the tunnel, and the renderer turns that into a
   // dialog plus a whole reconnect. A round that never suspected the far host
   // ("this client's own forward is dead") is asked once more first, one step of
-  // the ladder later (HEAL_RETRY_MS = the first step of conn-lost's backoff), so
+  // the ladder later (HEAL_RETRY_MS = the first step of the hop's own ladder), so
   // a phone that lost its radio for a moment gets its session back with nobody
   // touching anything. The channel below is dead for the first attempts of round
   // ONE and works afterwards — by CALL COUNT, never by wall clock, so the check
@@ -1115,11 +1115,12 @@ async function main() {
     "the tar is fetched only after the connect has announced an install, under its own stage"
   );
 
-  // the healer's retry is the first step of the SAME ladder the dialog redials
-  // on (ui/src/renderer/conn-lost.ts): two ends of a blinking link have to mean the same
-  // thing by "a first retry", and a hand-picked number here would drift
-  const CONN_LOST_SRC = fs.readFileSync(path.join(UI_DIR, "src", "renderer", "conn-lost.ts"), "utf8");
-  const step1 = Number(/const CONN_LOST_BACKOFF_MS = \[(\d+)/.exec(CONN_LOST_SRC)[1]);
+  // the healer's retry is the first step of the SAME ladder that redials the hop
+  // (ui/src/host/tunnel-ladder.ts, the one ladder left now that the page owns
+  // none): two ends of a blinking link have to mean the same thing by "a first
+  // retry", and a hand-picked number here would drift
+  const LADDER_SRC = fs.readFileSync(path.join(UI_DIR, "src", "host", "tunnel-ladder.ts"), "utf8");
+  const step1 = Number(/const DEFAULT_DELAYS_MS = \[(\d+)/.exec(LADDER_SRC)[1]);
   const healStep = Number(/const HEAL_RETRY_MS = (\d+);/.exec(LIFECYCLE_SRC)[1]);
   check(
     healStep === step1 && healStep > 0,

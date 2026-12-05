@@ -1,10 +1,9 @@
 // Two dials on one tunnel: who owns the wire when they collide.
 //
 // The engine's reconnect ladder (ui/tunnel-ladder.js) dials from the process the
-// foreground service protects, and the page's own ladder still dials while the
-// page is visible (ui/src/renderer/conn-lost.ts) — both start their first attempt one
-// backoff step (1000ms) after the same `tunnel:ended`, so a hop that dies with
-// the app in the foreground can be asked for twice at once. connectTunnel has
+// foreground service protects, and a SECOND dialer is the user (a picker retry, a
+// second window's connect) — either can land while the ladder's attempt is still
+// in flight, so a hop that dies can be asked for twice at once. connectTunnel has
 // always handled the second arrival by RESETTING the first ("existing tunnel is
 // dead or still starting" — state.sshClient is installed before the handshake
 // answers, so an in-flight dial looks exactly like a dead one), and that is

@@ -99,7 +99,6 @@ global.thinkingContent = "";
 global.textRenderRaf = 0;
 global.thinkingRenderRaf = 0;
 global.compactionEl = null;
-global.retryNoteEl = null;
 global.cancelAnimationFrame = () => {};
 global.setOlderPill = (n) => pill.push(n);
 global.flushTextRender = () => {};

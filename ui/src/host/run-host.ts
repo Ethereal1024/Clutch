@@ -243,6 +243,9 @@ function createRunHost(ports) {
     // when this turn must end, as the session itself chose it (P4-3): validated
     // and defaulted by run.js, because it is the loop's rule to keep
     limits: ports.limits,
+    // the `turn` author's document (journal.ts): the loop says what the durable
+    // lines said, through the same per-slot journal the host holds
+    journalFor: ports.journalFor,
     // what the page is told after each step, in the words it already paints
     observe: (result) => {
       if (result.did === "idle") return status("idle");

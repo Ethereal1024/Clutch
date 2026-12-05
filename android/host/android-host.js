@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 37b010488c27a27326554c51880b7bdcec12c18cb6a6d806ee354d4919e0c20d
+// source sha256: f856c09d927d248f7aa2d1b9a23f48654e2d657b3178d67bf60a6e866af3a568
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -390,6 +390,14 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                 writeRunMarker(busySlots.size > 0);
             },
             warn: (msg) => log(`[run] slot ${slotKey(slotId)}: ${msg}`),
+            // The three things the other authors need from the host core: the slot's own
+            // journal (the `loop` and `lock` authors write through it), the session id a
+            // binding is identified by, and the slot itself. Injected like the desktop
+            // shell does — `run-session.js` must never require host-core, which is the
+            // journal's home and would be a cycle.
+            journalFor: () => hostCore.journalFor(window, slotId),
+            session: () => hostCore.sessionIdFor(window.id, slotId),
+            slot: slotId,
         });
         runInsts.set(slotId, { run, base, mode, project, rev, driving: false });
         return { run };
@@ -493,6 +501,40 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                 catch (err) {
                     return { verdict: "doubt", why: String((err && err.message) || err) };
                 }
+            },
+            // The page's own fact (journal.ts's `viewer`): the desktop's `page:fact`,
+            // one for one over the bridge. Whether a page is watching is something only
+            // the page knows — on the phone this is the screen going dark, the WebView
+            // being frozen, the app being unloaded — and the host used to infer it from
+            // a silent stream, which is how "the user put the phone down" became
+            // "connection lost". The cause comes from the page because the page is the
+            // only thing that can name it; a value or cause outside the frozen
+            // vocabulary is REFUSED by the journal (thrown here, logged, never guessed),
+            // so a typo cannot widen the words a fact is allowed to use.
+            reportViewer: async (slotId, value, cause) => {
+                const slot = typeof slotId === "string" ? slotId : "";
+                try {
+                    const journal = hostCore.journalFor(window, slot);
+                    if (!journal)
+                        return { ok: false, error: "no journal for this slot" };
+                    journal.writer("page").emit(String(value || ""), {
+                        cause: cause == null || cause === "" ? null : String(cause),
+                    });
+                    return { ok: true };
+                }
+                catch (err) {
+                    log(`[journal] page fact refused for slot ${slotKey(slot)}: ${(err && err.message) || err}`);
+                    return { ok: false, error: String((err && err.message) || err) };
+                }
+            },
+            // the document as it stands now, for a page that has just attached — the
+            // desktop's `journal:now`, one for one: a push only exists once a fact
+            // happens, and a reloaded tab must not paint "not heard" over facts the
+            // host already knows
+            foldOf: async (slotId) => {
+                const slot = typeof slotId === "string" ? slotId : "";
+                const journal = hostCore.journalFor(window, slot);
+                return journal ? journal.fold() : null;
             },
         },
         clutchSettings: {
@@ -864,10 +906,9 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
         // the listener stays (a reconnect re-uses it) but the far-side port does not
         pluginLink.hopLost();
         // the page hears about it (whenever it is running again) and the ENGINE acts
-        // on it: while the app is in the background the renderer is frozen — its
-        // redial ladder is parked on purpose (ui/js/conn-lost.js connLostArm) — so
-        // this notification alone used to leave the hop dead until the user came
-        // back and looked at it
+        // on it: while the app is in the background the renderer is frozen, so this
+        // notification alone used to leave the hop dead until the user came back and
+        // looked at it — the ladder below is the half that survives the freeze
         ladder.hopLost();
         const slots = affected.filter((s) => s.winId === window.id);
         lostSlots = slots;
@@ -879,6 +920,13 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
     // from tunnel:ended on purpose — an end is a loss with claims to drop, and a hop
     // reaching `up` is the answer somebody was waiting for.
     tunnel.onHopChanged((hop) => bus.broadcast("tunnel:hop", hop));
+    // …and the tunnel gets its journals the way it gets everything else it cannot
+    // look up for itself (ui/main.ts wires the same thing on the desktop): one
+    // socket serves many slots, so the `tunnel` author speaks to every journal
+    // whose hop is the URL it just dialled, lost or closed. Written here, before
+    // `start()` can hand the page a way to dial, so no hop can come up before
+    // anyone is listening for it.
+    tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
     async function start() {
         // kill a STALE ready marker BEFORE binding: the Kotlin shell polls this
         // file every 150ms, and a marker left by a previous process life would be

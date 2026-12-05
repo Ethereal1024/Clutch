@@ -13,7 +13,6 @@ import { IS_ANDROID } from "./env";
 import {
   dropStaleBackend, refreshBrowsedMachine, switchBackendResolved,
 } from "./backend-lifecycle";
-import { connLostExitClear, connLostNeedsUser } from "./conn-lost";
 import {
   connBusy, connNewHost, connNewPort, connNewUser, connOnValue, connSelect,
   connStatus, connTarget, passInput, passLabel, passModal,
@@ -55,10 +54,6 @@ export function showPasswordPrompt(label) {
 export function closePasswordPrompt() {
   // resolve immediately (the connect flow is waiting); only the visual close animates
   closeModal(passModal);
-  // A declined password is not "keep trying": the user answered the one question
-  // the reconnect had, so the disconnect dialog stops retrying behind them and
-  // waits for the button (see connLostNeedsUser in conn-lost.ts)
-  connLostNeedsUser();
   if (state.passResolve) state.passResolve(null);
   state.passResolve = null;
 }
@@ -247,7 +242,7 @@ export function updateConnProgress(update) {
   // the same stage arithmetic as the picker's bars, reported as the hop's own
   // fraction — the pane turns it into its share of the bar (one load, one bar)
   if (pane) reportHopStage(pct, label);
-  for (const bar of [$("#conn-progress"), $("#conn-new-progress"), $("#conn-lost-progress")]) {
+  for (const bar of [$("#conn-progress"), $("#conn-new-progress")]) {
     if (bar.classList.contains("hidden")) continue;
     const fill = bar.querySelector(".conn-progress-fill");
     if (s) {
@@ -272,43 +267,28 @@ export function connBarWaiting(bar) {
 }
 
 // An attempt reports to the status element of the door that started it: the picker's
-// own line (#conn-status), the new-connection popup's (#conn-new-status), or the
-// disconnect dialog's (#conn-lost-why). The three carry different chrome, and each
-// door owns its own: the popup has its status line, its progress bar, its Connect to
-// press again; the disconnect dialog has its line, its bar, and the Reconnect that
-// conn-lost.ts renders from the attempt itself. So the bar underneath is not the
-// actor in a popup attempt, nor in the dialog's own reconnect — and an attempt of
-// theirs is not the bar's: it takes no fold from it, no progress bar, no
-// Retry/Cancel, and leaves the folded bar's Connect where the fold put it. Reading an
-// attempt as one thing is what left a failed popup attempt with Retry/Cancel on the
-// folded bar behind the modal, pointing at the popup's status element: closing the
-// popup then showed a bar whose Retry painted the next attempt into a closed popup,
-// with no Connect door back.
+// own line (#conn-status) or the new-connection popup's (#conn-new-status). The two
+// carry different chrome, and each door owns its own: the popup has its status line,
+// its progress bar, its Connect to press again. So the bar underneath is not the
+// actor in a popup attempt — and an attempt of a popup's is not the bar's: it takes
+// no fold from it, no progress bar, no Retry/Cancel, and leaves the folded bar's
+// Connect where the fold put it. Reading an attempt as one thing is what left a
+// failed popup attempt with Retry/Cancel on the folded bar behind the modal,
+// pointing at the popup's status element: closing the popup then showed a bar whose
+// Retry painted the next attempt into a closed popup, with no Connect door back.
 //
 // WHICH door it is, is a fact of the call and not of the element the call happens to
 // write into: the door that starts an attempt NAMES itself at that moment — "bar" for
-// the picker's list and its Retry, "popup" for the new-connection popup, "lost" for
-// the disconnect dialog's reconnect (conn-lost.ts), "load" for a tab's own hop
-// (connectTabMachine below) — and the functions below act for the name they were
-// handed. It used to be read back out of the status element's id (`conn-new-status` →
-// popup, `conn-lost-why` → dialog), which made the element's identity stand in for
-// the caller's; the door the DOM could not spell at all is the tab's load, whose
-// surface is the pane's state (pane.ts) and no element here.
+// the picker's list and its Retry, "popup" for the new-connection popup, "load" for a
+// tab's own hop (connectTabMachine below) — and the functions below act for the name
+// they were handed. It used to be read back out of the status element's id
+// (`conn-new-status` → popup), which made the element's identity stand in for the
+// caller's; the door the DOM could not spell at all is the tab's load, whose surface
+// is the pane's state (pane.ts) and no element here.
 
 export function setFsConnecting(host, statusEl, door) {
   activeConnStatus = statusEl;
   activeDoor = door;
-  if (door === "lost") {
-    // The disconnect dialog is its own chrome, and it is already the whole UI: its
-    // line says "Reconnecting…", the host it is going back to is on the line above
-    // it, and its bar and button come from the attempt itself (connLostChrome,
-    // conn-lost.ts) — so what the flow adds here is the stage it reaches
-    // (updateConnProgress paints it into this line), not a second "connecting to
-    // <host>" and not a second bar. The picker's own door still stands down: an
-    // attempt is in flight, whichever door it came from.
-    syncConnConnect();
-    return;
-  }
   if (door === "load") {
     // the tab's loading card is the whole chrome here: its NOTE is the pane's
     // state (pane.ts), so even this first sentence is a report (and the bar under
@@ -341,14 +321,6 @@ export function setFsConnectError(msg, statusEl, door) {
     // the bar underneath keeps whatever it was already offering, and keeps it once
     // the popup closes
     $("#conn-new-progress").classList.add("hidden");
-    return;
-  }
-  if (door === "lost") {
-    // the verdict is the dialog's own line, and the dialog renders the rest of
-    // itself (its bar goes down and its Reconnect comes back the moment this attempt
-    // returns — connLostChrome). Retry/Cancel belong to the picker's bar, which this
-    // attempt never took: leaving them there would be a second door onto a second
-    // attempt, behind a dialog that is still up.
     return;
   }
   if (door === "load") {
@@ -495,10 +467,6 @@ async function slotRefusal() {
 // that crossed the process boundary as prose, so rewording a verdict in the host
 // could silently stop the page from ever asking for a password again.
 export async function handleSshConnect(host, user, port, statusEl, door, opts: any = {}) {
-  // same door as connConnect, reached from the picker's New-connection popup, the
-  // bar's Retry and the outage redial (conn-lost.ts): every one of them is an
-  // attempt to BE on a host, so the exit's note is spent before it is made
-  connLostExitClear();
   // WHICH call into the shell makes the attempt. The default is a plain connect
   // (`tunnel:connect`), which on a window that already has a hop is a MOVE the
   // shell pays for before it dials. A shell that can prove the new hop first
@@ -785,11 +753,6 @@ export async function connSwitch(host, user, port, statusEl, door) {
 // press away (connTarget() in conn-store.ts). connOnValue is the backend this
 // window is already on, so a choice that does not move the window is not a dial.
 export async function connConnect(v) {
-  // The user's own Connect: a session is what they just asked for, so the exit's
-  // note (conn-lost.ts) is spent — this is the door that pays it. Cleared before
-  // the guards below on purpose: the note is about what the NEXT boot may claim, and
-  // no press of this button is a boot nobody asked for.
-  connLostExitClear();
   if (!v) return;
   if (v === connOnValue) {
     // The ✓ is the picker's memory of a connect; the tunnel's own target is the

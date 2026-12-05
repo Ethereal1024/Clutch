@@ -164,7 +164,20 @@ async function main() {
     const { core, sessions } = makeCore();
     const w = fakeWin(2);
     const url = await core.ensureSlotBackend(w, "", true);
-    assert.deepStrictEqual(w.sent, [["backend:base-changed", url]], "local claim notifies");
+    // TWO pushes, two facts, one author each: the session says which session
+    // this slot is bound to (its fold), and the shell says where the page should
+    // talk to it. Neither is derived from the other.
+    const folds = w.sent.filter(([ch]) => ch === "journal:fold");
+    assert.strictEqual(folds.length, 1, "one accepted fact, one push");
+    assert.deepStrictEqual(folds[0][1].fold.binding.ident, { session: "s1", where: LOCAL_ID },
+      "the binding names the session the supervisor handed back and the machine it runs on");
+    assert.deepStrictEqual(folds[0][1].fold.unheard, ["viewer", "hop", "turn", "claim"],
+      "the channels nobody has spoken about are unheard, not false");
+    assert.deepStrictEqual(
+      w.sent.filter(([ch]) => ch !== "journal:fold"),
+      [["backend:base-changed", url]],
+      "local claim notifies"
+    );
     assert.strictEqual(url, "http://127.0.0.1:30001",
       "a local session needs no forward: the port it listens on IS the URL");
   }
@@ -652,13 +665,20 @@ async function main() {
     assert.strictEqual(localStarts().length, 2, "each claim spawned its own child");
     assert.strictEqual(core.backendCount(), 2, "the window holds both");
     assert.deepStrictEqual(
-      w.sent,
+      w.sent.filter(([ch]) => ch !== "journal:fold"),
       [
         ["backend:base-changed", { slotId: "tab-a", url: a }],
         ["backend:base-changed", { slotId: "tab-b", url: b }],
       ],
       "a named slot's notification names the slot (a bare URL stays the default slot's shape)",
     );
+    // ...and each slot has its OWN document: a fact about tab-a must never be
+    // painted in tab-b (that is the tab-activation bug this registry prevents)
+    const foldFor = (slotId) =>
+      w.sent.filter(([ch, p]) => ch === "journal:fold" && p.slotId === slotId).pop();
+    assert.ok(foldFor("tab-a") && foldFor("tab-b"), "each tab got its own fold");
+    assert.notStrictEqual(foldFor("tab-a")[1].fold.binding.ident.session,
+      foldFor("tab-b")[1].fold.binding.ident.session, "two tabs, two sessions");
     assert.deepStrictEqual(core.slotStatus(w.id, "tab-a"), {
       claimed: true, executor: LOCAL_ID, remote: false, url: a, target: null, why: "",
     }, "a claim on this machine names the reserved local executor and no machine record");
@@ -905,6 +925,42 @@ async function main() {
     assert.strictEqual(core.supervisorBaseFor(w.id, "tab-a"), FAR_BASE,
       "the base a claim was opened through is the host to ask about that project's lock");
     const owner = { claim_host: os.hostname(), claim_pid: 4242, claim_start: "111" };
+
+    // THE FIRST ANSWER IS NOT ABOUT A WINDOW AT ALL: the record names a session
+    // this client is bound to (claim-owner), so the lock is this client's own
+    // work — not an orphan, not a stranger, nothing to reclaim. This branch
+    // outranks every kernel question below, or a session of mine that restarts
+    // under the same id would have its own fresh lock reclaimed as an orphan.
+    const mine = await core.settleClaim(w.id, "tab-a", project, {
+      session: "s1",
+      claim_host: "some-other-machine", // where it runs is not who it is
+      claim_pid: 4242,
+      claim_start: "111",
+    });
+    assert.strictEqual(mine.verdict, "ours", "my own session's claim is mine, before any machine is asked");
+    assert.strictEqual(mine.session, "s1");
+    assert.strictEqual(mine.slot, "tab-a", "and it names which of my tabs");
+    assert.strictEqual(sessions.calls.reclaims.length, 0, "a client's own session is no orphan: nothing is reclaimed");
+    // …even when the record's process is plainly alive here: the lookup decides,
+    // not the process table
+    assert.strictEqual(
+      (await core.settleClaim(w.id, "tab-a", project, {
+        session: "s1",
+        claim_host: os.hostname(),
+        claim_pid: process.pid,
+        claim_start: procstat.starttime(process.pid),
+      })).verdict,
+      "ours",
+    );
+    // …and a name this client does NOT hold falls through to the kernel path: a
+    // session it stopped watching is not "mine" on the strength of a guess
+    assert.strictEqual(
+      (await core.settleClaim(w.id, "tab-a", project, { session: "s-nope", claim_host: "some-other-machine", claim_pid: 4242 }))
+        .verdict,
+      "elsewhere",
+      "an unknown name is no shortcut past the machine that can answer",
+    );
+    assert.strictEqual(sessions.calls.reclaims.length, 0);
 
     // another machine's window: this one cannot see that process table, and a
     // guess here is how a live window loses its work
