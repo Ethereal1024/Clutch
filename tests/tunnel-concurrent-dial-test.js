@@ -58,7 +58,7 @@ class FakeClient extends EventEmitter {
   connect(opts) {
     this.opts = opts;
     if (FakeClient.behavior === "auth-fail") {
-      process.nextTick(() => this.emit("error", new Error("All configured authentication methods failed")));
+      process.nextTick(() => this.emit("error", Object.assign(new Error("All configured authentication methods failed"), { level: "client-authentication" })));
     }
     // "hang": no ready, no error — a handshake still in progress
   }

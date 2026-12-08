@@ -52,7 +52,14 @@ class FakeClient extends EventEmitter {
     this.opts = opts;
     if (FakeClient.behavior === "auth-fail") {
       process.nextTick(() =>
-        this.emit("error", new Error("All configured authentication methods failed"))
+        // ssh2 labels this one itself (lib/client.js :855-861); the connect reads
+        // the label, not the sentence, so the fake carries it
+        this.emit(
+          "error",
+          Object.assign(new Error("All configured authentication methods failed"), {
+            level: "client-authentication",
+          })
+        )
       );
     }
     // "hang": no ready, no error — a handshake still in progress

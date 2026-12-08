@@ -57,7 +57,15 @@ class FakeClient extends EventEmitter {
     const behavior = FakeClient.behavior;
     if (behavior === "auth-fail" || (behavior === "reset-once" && this.index > 1)) {
       process.nextTick(() =>
-        this.emit("error", new Error("All configured authentication methods failed"))
+        // ssh2 labels its own "we ran out of methods" answer (lib/client.js
+        // :855-861) — the fake has to carry the label too, because the connect
+        // reads the level and never the sentence.
+        this.emit(
+          "error",
+          Object.assign(new Error("All configured authentication methods failed"), {
+            level: "client-authentication",
+          })
+        )
       );
       return;
     }

@@ -90,7 +90,7 @@ class FakeClient extends EventEmitter {
     FakeClient.lastOpts = opts;
     process.nextTick(() => {
       if (FakeClient.behavior === "auth-fail") {
-        this.emit("error", new Error("All configured authentication methods failed"));
+        this.emit("error", Object.assign(new Error("All configured authentication methods failed"), { level: "client-authentication" }));
       } else if (FakeClient.behavior === "key-no-pass") {
         this.emit("error", new Error("Cannot parse privateKey: Encrypted private OpenSSH key detected, but no passphrase given"));
       } else {
@@ -113,10 +113,10 @@ require.cache[ssh2Path] = fakeMod;
 
 const { connectTunnel, stopTunnel } = require("../ui/ssh-tunnel");
 
-function kbdAnswer() {
+function kbdAnswer(prompts = ["Password: "]) {
   const h = FakeClient.last.listeners("keyboard-interactive")[0];
   let ans = null;
-  h("", [], [], [], (a) => (ans = a));
+  h("", [], [], prompts, (a) => (ans = a));
   return ans;
 }
 
@@ -143,11 +143,18 @@ function kbdAnswer() {
   check(/authentication/i.test(res3.error || ""), "the error is auth-class (the renderer's prompt gate)");
   check(getSshSecret("box.example", "alice", 22) === "", "a stale cached secret is forgotten");
 
-  // 4. nothing cached, nothing typed: the attempt is key/agent only
+  // 4. nothing cached, nothing typed: the attempt is key/agent only — and with no
+  //    secret there is no answer to give, so keyboard-interactive is neither
+  //    offered nor listened for (answering nothing is not an attempt; it is one
+  //    of the far side's tries spent for nothing)
   FakeClient.behavior = "auth-fail";
   await connectTunnel({ host: "bare.example", user: "alice", port: 22 });
   check(FakeClient.lastOpts.password === undefined, "no secret anywhere: no password is offered");
-  check(kbdAnswer().length === 0, "keyboard-interactive answers empty");
+  check(FakeClient.lastOpts.tryKeyboard === false, "…and keyboard-interactive is not switched on");
+  check(
+    FakeClient.last.listeners("keyboard-interactive").length === 0,
+    "…because nothing is listening to answer it"
+  );
 
   // 5. an encrypted key without a passphrase is auth-class too (so the prompt —
   //    and this cache — covers key passphrases, not just passwords)

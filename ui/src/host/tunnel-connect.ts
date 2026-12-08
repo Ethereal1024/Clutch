@@ -14,6 +14,7 @@ const { Client } = require("ssh2");
 const { tunnelLog, tunnelId, held, name, adoptPrimary, REMOTE_API_PORT, CONNECT_TIMEOUT_MS, channelFor } = require("./tunnel-core");
 const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock } = require("./tunnel-net");
 const { getSshSecret, saveSshSecret, forgetSshSecret } = require("./settings-mirror");
+const sshAuth = require("./ssh-auth");
 
 // ---- the instance ----
 // One bound tunnel's dial. Everything that is per-hop is read from `ctx` at
@@ -117,33 +118,31 @@ function resetBeforeHandshake(e) {
 // looking at the same decision, and rewording the sentence can no longer change a
 // behaviour silently.
 //
-// The facts are read in the order ssh2 gives them: its own `err.level` says what
-// KIND of failure it was (`client-authentication` / `client-timeout` /
-// `client-socket` — node_modules/ssh2/lib/client.js :604-865), and only the one
-// case it does not label (a key it could not parse, thrown out of connect()
-// itself) is left to the message. A socket reset still needs its own test: ssh2
-// keeps the socket's error object but a reset that arrives BEFORE the handshake is
-// a fact about the path, which is what `answered` splits.
-const PASS_TEXT = /Cannot parse privateKey|bad passphrase|Encrypted (private )?OpenSSH key/i;
-
+// The facts are read in the order ssh2 gives them, and every one of them is a
+// value the library or the wire handed over — never a sentence:
+//
+//   * `err.level` says what KIND of failure ssh2 saw (`client-authentication` /
+//     `client-timeout` / `client-socket` — node_modules/ssh2/lib/client.js
+//     :604-865);
+//   * a socket reset keeps the socket's own errno, and `phase.ident` says whether
+//     sshd had spoken before the cut (the path, or the key exchange);
+//   * the credential question is ssh-auth's to answer, from the phase it happened
+//     in and from what this attempt offered: `err.level`, or the far side ENDING
+//     the exchange — a DISCONNECT, which ssh2 labels with the RFC's numeric reason
+//     and no level at all. That last shape is the one that used to fall through to
+//     `unknown` (a spent try budget, sshd's "Too many authentication failures"),
+//     so it is answered before the message tests below — because it is not one.
+//
 // Codes: pinned | auth | auth-passphrase | reset-path | reset-handshake | timeout
 //        | unreachable | exec | unknown | probe | bootstrap | health | shape
 //        | superseded-newer | superseded-wire | superseded-stopped
-function failureCode(e, answered) {
+function failureCode(e, phase) {
   const m = String((e && e.message) || e);
   const level = String((e && e.level) || "");
-  if (resetBeforeHandshake(e)) return answered ? "reset-handshake" : "reset-path";
-  if (level === "client-authentication") return PASS_TEXT.test(m) ? "auth-passphrase" : "auth";
+  if (resetBeforeHandshake(e)) return phase.ident ? "reset-handshake" : "reset-path";
   if (level === "client-timeout") return "timeout";
-  // an encrypted key with no passphrase: ssh2 refuses to parse it and throws with
-  // no level, so this one stays a message test — a credential question like any
-  // other, which is why it shares the auth code family
-  if (PASS_TEXT.test(m)) return "auth-passphrase";
-  // ssh2 writes this sentence and sets `level`, so it is normally the branch
-  // above; a wrapper that rethrows without the level (or a test double) must not
-  // turn "wrong password" into "unknown" — that would silently stop the page from
-  // asking and stop the stale cached secret from being dropped.
-  if (m.includes("All configured authentication methods failed")) return "auth";
+  const credential = sshAuth.why(e, phase);
+  if (credential) return credential;
   if (m.includes("Timed out while waiting for handshake")) return "timeout";
   if (m.includes("ECONNREFUSED") || m.includes("ENETUNREACH") || m.includes("EHOSTUNREACH")) return "unreachable";
   if (m.includes("Unable to exec")) return "exec";
@@ -163,7 +162,7 @@ function isAuthCode(code) {
 // for "other hosts" is the only way to tell a banned address from a broken path.
 // The code is an argument, not something re-derived: the sentence is a RENDERING
 // of the classifier's answer, never a second opinion about it.
-function friendlyError(e, target, tries, answered, code = failureCode(e, answered)) {
+function friendlyError(e, target, tries, phase, code = failureCode(e, phase)) {
   const m = String((e && e.message) || e);
   const at = target ? `${target.host}:${target.port}` : "the SSH host";
   const port = (target && target.port) || 22;
@@ -187,7 +186,33 @@ function friendlyError(e, target, tries, answered, code = failureCode(e, answere
       "another SSH port (many carriers and offices reset port 22)."
     );
   }
-  if (code === "auth") return "authentication failed (wrong password or no matching SSH key)";
+  if (code === "auth") {
+    // Two endings wear this code and the difference is worth a sentence: ssh2 said
+    // no to each credential we offered ("all configured methods failed"), or the
+    // far side hung up in the middle of the exchange — its try budget spent on
+    // keys before a secret could be offered, which is how a password host stopped
+    // asking for the password. The second is ssh-auth's `cut`, and the count is
+    // this attempt's own (`phase.offered`), not a reconstruction from prose.
+    if (sshAuth.cut(e, phase)) {
+      const n = phase.offered.length;
+      const asked = phase.offered.join(" → ");
+      // Did the exchange already see a secret? It decided itself: the queue we
+      // offered is `phase.offered`, so "we never got to a password" is read off
+      // our own record instead of inferred from the far side's words.
+      const triedSecret =
+        phase.offered.indexOf("password") !== -1 || phase.offered.indexOf("keyboard-interactive") !== -1;
+      return (
+        `authentication failed: ${at} ended the exchange after ${n} attempt${n === 1 ? "" : "s"}` +
+        (n ? ` of ours (${asked})` : "") +
+        ` — its try limit (sshd's MaxAuthTries) was spent and it hung up mid-exchange, ` +
+        (triedSecret
+          ? "the secret having already been refused. "
+          : "before it would take a secret at all. ") +
+        "The next attempt asks for a password, and offering it before the keys is what gets it tried"
+      );
+    }
+    return "authentication failed (wrong password or no matching SSH key)";
+  }
   if (code === "auth-passphrase") return "authentication failed (the SSH key needs its passphrase)";
   if (code === "timeout") return `SSH handshake timed out (${at})`;
   if (code === "unreachable") {
@@ -389,6 +414,16 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
   // settings mirror (typed once per host, reused on reconnect/restart)
   const cached = password ? "" : getSshSecret(host, user, port);
   const secret = password || cached;
+  // …and WHAT THIS MACHINE CAN PUT ON THE TABLE, as values it holds and booleans
+  // for the queue built out of them (ssh-auth's `plan`). Counting them once,
+  // here, is what makes "we have no password to offer" a fact instead of a
+  // condition re-tested at each offer — and what keeps ssh2's config and the
+  // plan from disagreeing: ssh2 only lets a method through when its config
+  // carries the material (`authsAllowed`, lib/client.js :836-846), so the
+  // branches below set exactly the fields the plan will ask for.
+  const key = defaultKey();
+  const agentSock = process.env.SSH_AUTH_SOCK || "";
+  const can = { secret: Boolean(secret), key: Boolean(key), agent: Boolean(agentSock) };
   state.sftpUnavailable = false; // SFTP capability is per connection/host
   state.wireLost = null; // this attempt's wire, not the last one's
   // never log the secret itself — only whether one is being offered
@@ -401,11 +436,28 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
   // how many times the dial was asked (outside the try for the same reason: the
   // verdict says "asked twice" when a reset earned the one more ask)
   let tries = 0;
-  // whether sshd ever spoke on the CURRENT dial: its ident is the first thing it
-  // sends (RFC 4253 §4.2), and ssh2 reports the reset as its own socket error
-  // and nothing else, so this is the only witness there is to where the cut
-  // happened. Reset per dial: "asked twice" must still name which ask answered.
-  let banner = false;
+  // Where the CURRENT dial stands, as facts the wire and ssh2 handed over —
+  // never as a sentence read back later:
+  //
+  //   * `ident`    — sshd spoke at all (its version string is the first thing it
+  //                  sends, RFC 4253 §4.2; ssh2 logs it as "Remote ident:" on the
+  //                  debug stream). It is the only witness to whether a socket
+  //                  reset came from the path or from sshd. ssh2 reports the reset
+  //                  as its own socket error and nothing else.
+  //   * `handshook`— the transport handshake completed (ssh2's "handshake" event),
+  //                  and `authed` that authentication then succeeded ("ready").
+  //                  Between the two is the credential exchange, which is what
+  //                  makes "the far side hung up" a credential answer at all.
+  //   * `offered`  — what this ask put on the table, in order. The verdict counts
+  //                  them and the log prints them.
+  //
+  // Reset per dial: "asked twice" must still name which ask answered.
+  const phase: { ident: boolean; handshook: boolean; authed: boolean; offered: string[] } = {
+    ident: false,
+    handshook: false,
+    authed: false,
+    offered: [],
+  };
   // this attempt's place in the queue of attempts (see dialSeq)
   const myDial = ++dialSeq;
   try {
@@ -416,7 +468,19 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
       host,
       port: port || 22,
       username: user,
-      tryKeyboard: true,
+      // keyboard-interactive is password by another name (the listener below
+      // answers it with the same secret), so it is only offered — and only
+      // listened for — when there IS a secret to answer with.
+      tryKeyboard: can.secret,
+      // The credential queue, written down instead of inherited: ssh2's own
+      // default (none → password? → publickey → agent → keyboard-interactive,
+      // lib/client.js :836-846) walks every agent identity to the end and lets
+      // sshd spend its try budget on keys nobody here chose. ssh-auth's `plan`
+      // states what we hold, and its handler prunes that with the far side's
+      // own "methods that can continue" list and stops when it is spent — so
+      // "we offered more than it takes" is a decision made here, not an event
+      // reported by a disconnect after the fact.
+      authHandler: sshAuth.handler(sshAuth.plan(can), phase, (line) => tunnelLog("[auth] " + line)),
       readyTimeout: CONNECT_TIMEOUT_MS,
       // The keepalive is this side's only witness that the far side is gone: a
       // phone's radio can be dropped without a FIN, so no 'end' ever arrives and
@@ -445,26 +509,31 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
       // really gone stops acking, and 45 s later this says so.
       keepaliveInterval: 15000,
       keepaliveCountMax: 3,
-      agent: process.env.SSH_AUTH_SOCK,
+      // the material each offer needs, present only when it is there to offer
+      // (see `can`): an unused field is a method ssh2 would allow and the plan
+      // would never name, and a missing one is a method it would refuse
+      password: can.secret ? secret : undefined,
+      passphrase: can.secret ? secret : undefined,
+      privateKey: can.key ? key : undefined,
+      agent: can.agent ? agentSock : undefined,
       debug: (m) => {
-        if (/Remote ident:/.test(m)) banner = true;
+        // sshd's version string, the first byte of it — ssh2 logs the line, and
+        // this is the fact behind "did the far side answer at all?"
+        if (/Remote ident:/.test(m)) phase.ident = true;
         tunnelLog("ssh2: " + m);
       },
     };
-    // the same value covers both password auth and an encrypted-key passphrase
-    if (secret) {
-      opts.password = secret;
-      opts.passphrase = secret;
-    }
-    const key = defaultKey();
-    if (key) opts.privateKey = key;
 
     let client = null;
     const dialOnce = () =>
-      new Promise((resolve, reject) => {
+      new Promise<void>((resolve, reject) => {
         const c = new Client();
         tries += 1;
-        banner = false; // this ask's own answer, not the previous one's
+        // this ask's own answers, never the previous ask's
+        phase.ident = false;
+        phase.handshook = false;
+        phase.authed = false;
+        phase.offered.length = 0;
         client = c;
         dialling = c;
         state.sshClient = c;
@@ -478,9 +547,25 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
         // until a gate passes, and a page waiting on it (hopLandedFor) now waits on
         // the fact instead of sampling for it
         announceHop();
-        c.on("ready", resolve);
+        c.on("ready", () => {
+          phase.authed = true;
+          resolve();
+        });
         c.on("error", reject);
-        c.on("keyboard-interactive", (_n, _i, _l, _p, finish) => finish(secret ? [secret] : []));
+        // the transport handshake completed: from here to "ready" the far side
+        // is judging our credentials, which is what makes a disconnect in
+        // between an answer about them (ssh-auth's `cut`)
+        c.on("handshake", () => {
+          phase.handshook = true;
+        });
+        // only when there is a secret to answer with: with none, this method is
+        // not in the plan, so a listener could only ever lie (an empty answer is
+        // not an attempt, it is one of the far side's tries spent for nothing)
+        if (can.secret) {
+          c.on("keyboard-interactive", (_n, _i, _l, prompts, finish) =>
+            finish(prompts.map(() => secret))
+          );
+        }
         c.connect(opts);
       });
     if (progress) progress("auth");
@@ -515,7 +600,7 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
       // rule ui/tunnel-ladder.js states for its backoff).
       tunnelLog(
         `[connect] ${host}:${target.port} reset the connection before the handshake (${(e && e.message) || e}); ` +
-          `${banner ? "sshd's banner had already arrived" : "no banner from sshd"}; asking once more`
+          `${phase.ident ? "sshd's banner had already arrived" : "no banner from sshd"}; asking once more`
       );
       if (state.sshClient === dialling) state.sshClient = null; // a dead dial owns nothing
       dialling = null;
@@ -682,7 +767,7 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
     // reset another dial (or a teardown) caused, so reporting those words would
     // put a host's name next to a failure the host had nothing to do with
     const code =
-      verdict && verdict.superseded ? "superseded-" + verdict.supersededBy : failureCode(e, banner);
+      verdict && verdict.superseded ? "superseded-" + verdict.supersededBy : failureCode(e, phase);
     const friendly = verdict && verdict.superseded
       ? verdict.supersededBy === "wire"
         ? // the far side (or the path to it) cut us off mid-attempt: nothing here
@@ -692,7 +777,7 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
         : verdict.supersededBy === "stopped"
           ? `the tunnel was stopped while this attempt was still connecting (${raw})`
           : `a newer connection attempt took the tunnel over while this one was still connecting; this one was stopped (${raw})`
-      : friendlyError(e, target, tries || 1, banner, code);
+      : friendlyError(e, target, tries || 1, phase, code);
     tunnelLog(`[error] connect failed: ${raw} -> ${friendly}`);
     // a cached secret that no longer authenticates is worse than none: drop it
     // so this path prompts again (and a typed one can take its place). Like the
