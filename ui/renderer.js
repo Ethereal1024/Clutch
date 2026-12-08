@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 673cef62a922776ebc1823e53be86dd6a5fa46a9df7673e5234e0a5ae4242187
+// sources sha256: ccd87b4292a26abcf02d76dedc8b0e0737d78d36ffaa3747a83de4f7f3833a93
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -4234,6 +4234,7 @@
       if (ev.offset > 0) state.oldestOffset = state.oldestOffset === null ? ev.offset : Math.min(state.oldestOffset, ev.offset);
       ev = ev.event;
     }
+    if (ev && ev.type === "user_message") noteUserMessage(ev.content);
     if (ev && ev.type === "user_message" && !loopNoteKind(ev, ev.content)) {
       if (state.sseRunLostPending) announceRunLost();
       state.runSettled = false;
@@ -4246,7 +4247,6 @@
         awaiting.length = 0;
       }
       forgetAnsweredPerm();
-      noteUserMessage(ev.content);
     } else if (ev && ev.type === "final") {
       state.runSettled = true;
     }
@@ -5942,6 +5942,7 @@
       pendingTask = "";
       if (e && e.code === "run_active") {
         console.info("[run] already driving this turn:", msg);
+        notice("a step was already in flight \u2014 your message is still in the box; press Run again");
         setStatus("running");
         if (typeof setTabRunning === "function") setTabRunning(slotId, true);
         return;

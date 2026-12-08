@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run.ts and run `npm run build:host`.
-// source sha256: 7f293de19a40a60ff4cee86e108d512b31e3d5f6d09360d93b749f3291da8b23
+// source sha256: 598ff3950c70a060da73202e67e70270177edf79c0188a7bd0d43f905efe7e19
 
 "use strict";
 // The run: the doing that the fold only describes.
@@ -241,6 +241,7 @@ function createRun(ports) {
         if (!journalFor)
             return;
         const type = written && written.type;
+        const wasOpen = turnOpen;
         if (type === "user_message")
             turnOpen = true;
         if (type === "final")
@@ -256,8 +257,15 @@ function createRun(ports) {
             return;
         try {
             const writer = journal.writer("loop");
-            if (type === "user_message")
-                writer.emit("opened", { cause: "user_message" });
+            if (type === "user_message") {
+                // The line that OPENS a turn says so. A message the reader types into a
+                // turn that is already open (run()'s join, above) is that turn being
+                // STEPPED: the fold reads it as part of the turn, and a second
+                // `turn:opened` would tell the status strip a new turn began where none
+                // did — the same word for two different facts (journal.ts CAUSES, which
+                // already gives `user_message` as a cause of `stepped`).
+                writer.emit(wasOpen ? "stepped" : "opened", { cause: "user_message" });
+            }
             else if (type === "final") {
                 const status = String(written.status || "");
                 if (TURN_STATUS.indexOf(status) < 0)
@@ -497,9 +505,10 @@ function createRun(ports) {
         return { did: "tool", calls: ran };
     }
     // ---- the entry points ----
-    // Open a turn. Only from idle: a second task would join a turn that is still
-    // open, which is two runs in one turn. A process that crashed mid-turn resumes
-    // by driving, never by starting something new (P2-3).
+    // Open a turn. Only from idle: opening one on top of an open turn is two runs
+    // in one turn. A message typed while a turn is open is not a second turn — it
+    // joins that one, and `run()` below is where that happens. A process that
+    // crashed mid-turn resumes by driving, never by starting something new (P2-3).
     async function start(task) {
         if (typeof task !== "string" || !task.trim()) {
             throw new TypeError("run.start: a task is required");
@@ -516,16 +525,43 @@ function createRun(ports) {
     // This is the ONE entry point for user-initiated actions — no distinction
     // between "new task" and "resume after interruption" at the caller's level.
     // The fold answers what to do; this function does it.
+    //
+    // A TYPED MESSAGE IS NEVER DISCARDED. `run(task)` on a log that still holds an
+    // open turn used to drop `task` and drive the turn it found: the words reached
+    // nothing, no `user_message` line was ever written, and the page's composer —
+    // which empties only when the log HAS the row (render-events.ts's outbox) —
+    // kept them forever. That is the field report "ui 发不出用户消息，agent 还在
+    // 动，输入框的文字也不消失". A dangling open turn belongs to the session's own
+    // .clc (a run that failed, an app killed mid-turn, a tab nobody came back to),
+    // which is why it looked like a per-session bug and the session being looked at
+    // was fine.
+    //
+    // A message typed into an open turn JOINS it: one `user_message` line, which is
+    // exactly what the fold already reads as part of the turn (run-state.ts: the
+    // turn's first user message is the task, a later one is part of it) and what the
+    // page already knows how to draw mid-run (stream-events.ts addEvent's
+    // "a task queued INTO a run that is still drawing"). So one line both hands the
+    // words to the model and empties the box, and no ending is invented for a turn
+    // the reader did not close.
     async function run(task) {
+        const asked = typeof task === "string" ? task.trim() : "";
         const current = await state();
         if (current.phase === "idle") {
             // No turn open: validate and open one, then fall through to drive.
-            if (typeof task !== "string" || !task.trim()) {
+            if (!asked) {
                 throw new TypeError("run.run: a task is required when no turn is open");
             }
-            await start(task);
+            await start(asked);
         }
-        // Drive to completion: covers both "just opened" and "already open" cases.
+        else if (asked) {
+            // The open turn stays open and this line is its next input. A typed message
+            // is also a new intent: a Stop that never got its step must not eat it
+            // (start()'s rule, inside one turn instead of between two).
+            stopped = false;
+            await put({ type: "user_message", content: asked });
+        }
+        // Drive to completion: covers "just opened", "already open" and "the open
+        // turn just got the reader's message" alike.
         return await drive();
     }
     // Ask the open turn to stop. Only the intent is recorded here; the turn closes

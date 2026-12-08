@@ -397,7 +397,14 @@ export async function run() {
       // beat the click, or a second click on a button the host had not yet
       // answered with `running`). Not a failure — the run the user asked for IS
       // the one running — so no "run failed" line: just stay on it.
+      //
+      // The message did NOT join that drive, though: the host refused before the
+      // loop, so no `user_message` row is coming and the text is still in the
+      // box. Saying so is the whole difference between a message queued and a
+      // message swallowed — the box holding it is the recovery, and this sentence
+      // is what makes it a recovery instead of a mystery.
       console.info("[run] already driving this turn:", msg);
+      notice("a step was already in flight — your message is still in the box; press Run again");
       setStatus("running");
       if (typeof setTabRunning === "function") setTabRunning(slotId, true);
       return;

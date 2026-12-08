@@ -162,8 +162,10 @@ function foldRun(events) {
   for (const ev of region) {
     tail = ev.type;
     if (ev.type === "user_message") {
-      // the turn's first user message is the task; any later one is the loop
-      // talking to itself (an empty reply, a truncation) and stays part of it
+      // the turn's first user message is the task; a later one is part of the
+      // turn — the loop talking to itself (an empty reply, a truncation), or a
+      // message the reader typed into a turn that was still open (run.js run()'s
+      // join) — and it changes no boundary of it.
       if (!taskSet) {
         task = String(ev.content || "");
         taskSet = true;

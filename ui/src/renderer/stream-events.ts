@@ -298,9 +298,18 @@ export function addEvent(ev) {
   // the ledger behind announceRunLost, above: a task opens a run, a final closes
   // it — whichever way the record arrived. A note the loop wrote to the model is
   // a durable user_message too (loop-notes.ts): the model reads it, the user
-  // never typed it, so it opens nothing — the run it lands in keeps its ledger,
-  // the pane keeps its pointers, and the composer's outbox keeps the task this
-  // window actually sent.
+  // never typed it, so it opens nothing — the run it lands in keeps its ledger
+  // and the pane keeps its pointers.
+  //
+  // The composer's outbox (render-events.ts) is answered by the RECORD, not by
+  // the way the row is painted: it empties here, before the note/task split,
+  // because `noteUserMessage` matches the exact text this window sent and the
+  // loop's own notes can never match it. Leaving the call inside the task branch
+  // made the box's fate depend on how the log's last line happened to be read —
+  // a task whose text opened like one of the loop's own notes (the legacy prose
+  // in loop-notes.ts is matched by TEXT, for .clc files written before the field
+  // existed) was drawn as a note and left in the box forever.
+  if (ev && ev.type === "user_message") noteUserMessage(ev.content);
   if (ev && ev.type === "user_message" && !loopNoteKind(ev, ev.content)) {
     // A task the user starts now closes the question a released run left open
     // (the session never served the window the log that would have answered it):
@@ -339,10 +348,6 @@ export function addEvent(ev) {
     }
     // ...and every ask id the run before it handed out is dead
     forgetAnsweredPerm();
-    // The composer's outbox (render-events.ts): the row this window's own send
-    // became is in the pane now, so the message leaves the box — here, and never
-    // on the click, which is what made a send over a tunnel look like it vanished.
-    noteUserMessage(ev.content);
   } else if (ev && ev.type === "final") {
     state.runSettled = true;
   }

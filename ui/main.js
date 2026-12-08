@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: b6d44139e9f63022200de2bbbb4bce3703523bb1c45baa7a47580394bbe2313e
+// source sha256: ff63f15a9ebda536de3e76f04157d25e49413b44d5a1b18e636d5877de4f5160
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1182,8 +1182,11 @@ else {
         // for user-initiated actions — when the user types "继续" and presses Run,
         // this handles both the "new task" and "resume" cases transparently.
         //
-        // The payload is the same as run:start: {task, mode, project}. If the turn
-        // is open, the task is ignored and the log's own user_message is honored.
+        // The payload is the same as run:start: {task, mode, project}. A task sent
+        // while the turn is open JOINS that turn — the loop writes it as the turn's
+        // next `user_message` and drives (ui/run.js run()) — so a message typed into
+        // a session whose last turn never closed is neither lost nor silently
+        // replaced by "continue the old task".
         ipcMain.handle("run:run", async (e, first, second) => {
             const { slotId, payload } = slotArgs(first, second);
             const task = String((payload && payload.task) || "");

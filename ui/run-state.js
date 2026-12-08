@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-state.ts and run `npm run build:host`.
-// source sha256: 4c8ec4ce021a74cdf5f04382036398dbb9068d75f086dc718e375eba01042096
+// source sha256: 325be9ebc5ea4ad1d56e03554a333e9c7b2fad659fd0933b7b81771eb75a6279
 
 "use strict";
 // The run's state, READ from the log instead of remembered.
@@ -160,8 +160,10 @@ function foldRun(events) {
     for (const ev of region) {
         tail = ev.type;
         if (ev.type === "user_message") {
-            // the turn's first user message is the task; any later one is the loop
-            // talking to itself (an empty reply, a truncation) and stays part of it
+            // the turn's first user message is the task; a later one is part of the
+            // turn — the loop talking to itself (an empty reply, a truncation), or a
+            // message the reader typed into a turn that was still open (run.js run()'s
+            // join) — and it changes no boundary of it.
             if (!taskSet) {
                 task = String(ev.content || "");
                 taskSet = true;
