@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/llm-client.ts and run `npm run build:host`.
-// source sha256: 01146180e33efd357742cadb32c254de1c72323663b7abe1aa0cd5c1d837116f
+// source sha256: 6a676a0c46190956b2f0487fe81487d2ac20dc5e93c5688b1d9fd59e1bb724a9
 
 "use strict";
 // The model client — what agent/llm/ was, now on the side that actually has a
@@ -55,12 +55,20 @@ const { joinUpstream, getAgent } = require("./llm-proxy");
 // the OS trust store, for a runtime that has no global install (see system-ca):
 // empty in the normal case, the merged CA list when this Node needs it per request
 const { trustOptions } = require("./system-ca");
+// whether this process was RUNNING during the silence a deadline just measured —
+// the one fact a timer cannot report (see loop-watch)
+const loopWatch = require("./loop-watch");
 const READ_TIMEOUT_MS = 240000; // chunk-gap budget (was llm_read_timeout)
 const STALL_PROBE_MS = 20000; // the dead-path probe: silence this long starts asking
 const PROBE_TIMEOUT_MS = 6000; // the probe's own budget (one HEAD-ish round trip)
 const CONNECT_TIMEOUT_MS = 15000; // fail fast on a dead route; reads get the budget above
 const MAX_BACKOFF_MS = 60000; // D12: the ladder stops doubling here
 const GUARD_POLL_MS = 250; // how often the silence clock is read while an attempt runs
+// A silence is the platform's, not the provider's, when the span the host spent
+// not running covers all of it but this much: the heartbeat's own granularity
+// plus the beat that was in flight when the freeze landed. Anything smaller and
+// the provider is still the party that went quiet.
+const SUSPENSION_SLACK_MS = 3000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 // One failure, in the shape the loop acts on. `retryable` is the ONLY thing the
 // ladder reads; `code` is what the loop (and the UI) says happened.
@@ -255,7 +263,7 @@ function probeAlive(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
 // tool_call_delta / finish). Yields parsed provider objects; `close()` kills the
 // attempt from the outside (the watchdog, Stop) — the only lever a parked body
 // cannot ignore.
-async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, probe, midStreamRetry }) {
+async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, probe, midStreamRetry, loop, note }) {
     if (signal && signal.aborted)
         throw cancelled();
     const target = new URL(url);
@@ -277,9 +285,25 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
             req.destroy(e);
     };
     const onAbort = () => kill(cancelled());
-    const connectTimer = setTimeout(() => {
-        kill(new LlmError("timeout", "Connect timed out: no route to the API endpoint (network to the provider, a proxy, or the base_url).", true));
-    }, CONNECT_TIMEOUT_MS);
+    // The connect budget is the same statement about the same party: "the route got
+    // 15s to answer". A freeze eats that 15s without the route being tried, so an
+    // expiry that a loop-watch span covers re-arms the deadline instead of killing
+    // the attempt (and saying "no route to the API" about a phone that was asleep).
+    let connectTimer = null;
+    const connectDeadline = () => {
+        connectTimer = setTimeout(() => {
+            const held = loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
+            if (held > 0 && held >= CONNECT_TIMEOUT_MS - SUSPENSION_SLACK_MS) {
+                if (typeof note === "function") {
+                    note(`the app was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
+                }
+                connectDeadline();
+                return;
+            }
+            kill(new LlmError("timeout", "Connect timed out: no route to the API endpoint (network to the provider, a proxy, or the base_url).", true));
+        }, CONNECT_TIMEOUT_MS);
+    };
+    connectDeadline();
     // The watchdog answers the one question the clock cannot: while this attempt
     // has delivered nothing for stallMs, is its path still there? A provider
     // thinking is left alone; a path that went away is killed now, because waiting
@@ -290,6 +314,12 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
         if (probe === null || probing)
             return;
         if (Date.now() - lastActivity < stallMs)
+            return;
+        // A silence the host spent NOT RUNNING is not a path that went away. Probing
+        // from a just-unfrozen process answers about a network nobody was using: on a
+        // plane the probe fails and the turn dies "connection lost" a millisecond
+        // before the read budget would have been re-armed for the right reason.
+        if (loop && typeof loop.suspendedSince === "function" && loop.suspendedSince(lastActivity) > 0)
             return;
         if (delivered && !midStreamRetry)
             return; // a retry would duplicate what the caller keeps
@@ -346,7 +376,27 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
         // The read budget is for chunk gaps, and it is measured per read: every byte
         // restarts it. A provider that keeps sending is never cut off, however long
         // the answer is; one that goes quiet for 240s is retried.
+        //
+        // It is a statement about the PROVIDER, so it may only be spent while this
+        // process is running. A phone the system froze for twelve minutes comes back
+        // with the socket holding an answer nobody read, and the expired timer fires
+        // before the readable does — the client would throw a delivered answer away
+        // and report a provider stall. So the first question on expiry is whose
+        // silence it was: a loop-watch span that covers it means the budget was not
+        // the provider's to spend, and it re-arms instead of charging. A frozen loop
+        // cannot spin here (it is not running), so this cannot loop on its own.
         res.setTimeout(readTimeoutMs, () => {
+            const silence = Date.now() - lastActivity;
+            const held = loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
+            if (held > 0 && held >= silence - SUSPENSION_SLACK_MS) {
+                if (typeof note === "function") {
+                    note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                        `${loopWatch.describe(silence)}: the read budget was not the provider's to spend, listening again`);
+                }
+                lastActivity = Date.now();
+                res.setTimeout(readTimeoutMs);
+                return;
+            }
             res.destroy(Object.assign(new Error("Read timed out: the API sent no data for a long stretch (provider stall or a buffering relay)."), {
                 llm: new LlmError("timeout", "Read timed out: the API sent no data for a long stretch (provider stall or a buffering relay).", true),
             }));
@@ -814,6 +864,13 @@ function createLlmClient(options) {
     // answers apart without a network that can be half-killed
     const probe = opts.probe === undefined ? () => probeAlive(baseUrl, probeTimeoutMs) : opts.probe;
     const midStreamRetry = opts.midStreamRetry === undefined ? true : Boolean(opts.midStreamRetry);
+    // The host's own watcher unless the caller brought one; `null` turns the
+    // suspension question off, which is what a caller with no loop of its own
+    // (a test harness, a one-shot script) honestly has.
+    const loop = opts.loop === undefined ? loopWatch.shared() : opts.loop;
+    // Where a sentence about this turn goes when it is not an event: the caller's
+    // own log channel (`say` on a run), never a console write.
+    const note = typeof opts.note === "function" ? opts.note : null;
     const url = joinUpstream(baseUrl, wire.path);
     const headers = () => ({
         "Content-Type": "application/json",
@@ -845,6 +902,8 @@ function createLlmClient(options) {
                     stallMs,
                     probe,
                     midStreamRetry,
+                    loop,
+                    note,
                 })) {
                     for (const ev of wire.translate(obj, state)) {
                         delivered = true;

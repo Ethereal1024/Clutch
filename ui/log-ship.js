@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/log-ship.ts and run `npm run build:host`.
-// source sha256: b09f2216ef36745d6d844320f1042d466c5173488a365d1c26fd4260171375e1
+// source sha256: aa2766d8852be1cc5ebe5b516ea89a81272eecaf3c5c3870a0cc0298da4a44ac
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -28,9 +28,55 @@ Object.defineProperty(exports, "__esModule", { value: true });
 // The hop is the only precondition (`tunnelStatus().active`, the same gate the
 // ladder reads): no hop means nothing to ship over, and the offsets stay put so
 // the outage's lines leave on the first ship after the hop is back.
+const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+// The name the far side's file carries. `os.hostname()` was the obvious answer
+// and it is the wrong one on the device this patch exists for: Android's libnode
+// answers "localhost" for every phone, so a reader holding two phones' logs (or a
+// phone's beside a laptop's) cannot tell which life wrote which file, and the
+// acceptance run's whole question is "what did THAT phone do".
+//
+// The order is deliberate:
+//   * CLUTCH_DEVICE — an acceptance run may want to name the life itself;
+//   * a real hostname — on a laptop that IS the name a reader wants;
+//   * `~/.clutch/device-id` — assigned on the first life and kept, the only one
+//     of the three that survives a relaunch;
+//   * and nothing else: a name that could not be written down is still this
+//     life's name, so a ship never depends on a writable file.
+function cleanName(value) {
+    return String(value || "")
+        .trim()
+        .replace(/[^A-Za-z0-9._-]/g, "-")
+        .replace(/^[-.]+|[-.]+$/g, "");
+}
+function deviceName({ env = process.env, hostname = os.hostname(), home = os.homedir(), } = {}) {
+    const given = cleanName(env && env.CLUTCH_DEVICE);
+    if (given)
+        return given;
+    const host = cleanName(hostname);
+    if (host && host.toLowerCase() !== "localhost")
+        return host;
+    const file = path.join(home, ".clutch", "device-id");
+    try {
+        const held = cleanName(fs.readFileSync(file, "utf8"));
+        if (held)
+            return held;
+    }
+    catch (e) {
+        /* first life on this device */
+    }
+    const fresh = "phone-" + crypto.randomBytes(3).toString("hex");
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, fresh + "\n");
+    }
+    catch (e) {
+        /* a name that cannot be kept is still this life's name */
+    }
+    return fresh;
+}
 // The files, in the order a reader wants them (the tunnel log is the narrative).
 // `diag.log` is the Kotlin shell's, and it is A DIFFERENT WRITER on purpose: the
 // wake-lock lines ("CPU held", "engine exited") live only there, and the whole
@@ -48,11 +94,11 @@ const REMOTE_DIR = "$HOME/.clutch/phone-logs";
 // link whose whole job is to stay up. A busy minute is well under this.
 const MAX_BYTES = 256 * 1024;
 const INTERVAL_MS = 60 * 1000;
-function createLogShip({ tunnel, log = () => { }, home = os.homedir(), remoteDir = REMOTE_DIR, intervalMs = INTERVAL_MS, maxBytes = MAX_BYTES, now = () => new Date(), setTimer = setInterval, clearTimer = clearInterval, }) {
+function createLogShip({ tunnel, log = () => { }, home = os.homedir(), remoteDir = REMOTE_DIR, intervalMs = INTERVAL_MS, maxBytes = MAX_BYTES, device: deviceOverride = "", now = () => new Date(), setTimer = setInterval, clearTimer = clearInterval, }) {
     // the far file is per app life: an ISO stamp with the characters a shell and a
     // laptop's `ls` both like (no colons)
     const stamp = now().toISOString().replace(/[:.]/g, "-");
-    const device = String(os.hostname() || "phone").replace(/[^A-Za-z0-9._-]/g, "-");
+    const device = cleanName(deviceOverride) || deviceName({ home });
     const remoteFile = `${device}-${stamp}.log`;
     // how much of each file the far side already has. In memory, deliberately: a
     // new life is a new remote file, so there is nothing to carry over and nothing
@@ -257,4 +303,4 @@ function createLogShip({ tunnel, log = () => { }, home = os.homedir(), remoteDir
         state: () => ({ remoteFile, remoteDir, ships, shippedBytes, lastError, running: Boolean(timer) }),
     };
 }
-module.exports = { createLogShip, sources, REMOTE_DIR };
+module.exports = { createLogShip, sources, deviceName, REMOTE_DIR };

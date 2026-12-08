@@ -49,6 +49,22 @@ function tunnelLog(...args) {
   tunnel.tunnelLog(...args);
 }
 
+// Whether this process was RUNNING, written down where a reader can see it. A
+// suspended machine (a phone the system froze, a laptop lid shut) resumes with
+// every timer expired at once, and each of them reports the only thing it can
+// see — a wall clock that moved: "the API sent no data", "connection refused".
+// The twelve minutes then get charged to the provider or the wire, and the one
+// fact that explains all of them (the host was not running) is a hole in the log
+// with nothing in it. This puts the span in the log, and the model client reads
+// the same watcher before it charges a silence to the provider.
+const loopWatch = require("./loop-watch");
+loopWatch.shared().onGap((gap: { from: number; to: number; ms: number }) =>
+  tunnelLog(
+    `[loop] the engine was not running for ${loopWatch.describe(gap.ms)} ` +
+      `(${new Date(gap.from).toISOString()} → ${new Date(gap.to).toISOString()})`
+  )
+);
+
 // The stage a dial is IN, in the same log its failure would be read from.
 // `~/.clutch/tunnel.log` already records ssh2's handshake step-by-step and every
 // connect's verdict, but not the page's stage — and a stall had to be guessed at
@@ -594,6 +610,15 @@ if (!app.requestSingleInstanceLock()) {
         journal.writer("page").emit(String(value || ""), {
           cause: cause == null || cause === "" ? null : String(cause),
         });
+        // The report reaches the LOG, not only the journal: a journal lives in
+        // memory (no file keeps it), so "the screen went dark at 10:04" would
+        // otherwise be the one fact a report after the fact cannot check — and it
+        // is the fact that separates "the user put the phone down" from a wire
+        // that died, side by side with the loop watch above.
+        tunnelLog(
+          `[viewer] slot ${slotKey(e.sender.id, slot)}: ${String(value || "")}` +
+            (cause == null || cause === "" ? "" : ` (${cause})`)
+        );
       } catch (err) {
         tunnelLog(`[journal] page fact refused for slot ${slotKey(e.sender.id, slot)}: ${(err && err.message) || err}`);
       }

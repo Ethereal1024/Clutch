@@ -11,7 +11,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { check, summary } = require("./harness.js");
-const { createLogShip, sources } = require("../ui/log-ship.js");
+const { createLogShip, sources, deviceName } = require("../ui/log-ship.js");
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "clutch-logship-"));
 
@@ -265,6 +265,40 @@ async function main() {
     const ship = createLogShip({ tunnel: { tunnelStatus: () => ({ active: true }) }, home: h, log: () => {} });
     const r = await ship.ship();
     check(r.ok === false && /no remote exec/.test(r.reason), "no remote exec: a reason, not a crash");
+  }
+
+  // ---- 12. the far file is named after THIS device, not "localhost" ----
+  //
+  // Android's libnode answers `os.hostname()` with "localhost" for every phone,
+  // so two devices' logs landed under names a reader cannot tell apart — and the
+  // acceptance run's question is what THAT phone did.
+  {
+    const h = home("device");
+    const local = deviceName({ env: {}, hostname: "localhost", home: h });
+    check(/^phone-[0-9a-f]{6}$/.test(local), `a nameless host gets a phone-<6hex> id (${local})`);
+    check(deviceName({ env: {}, hostname: "localhost", home: h }) === local, "…and the SAME id next time: it is written down, not re-invented per life");
+    check(
+      fs.readFileSync(path.join(h, ".clutch", "device-id"), "utf8").trim() === local,
+      "…in ~/.clutch/device-id, the one place that survives a relaunch"
+    );
+    check(deviceName({ env: {}, hostname: "pixel-7", home: h }) === "pixel-7", "a real hostname IS the name a reader wants");
+    check(
+      deviceName({ env: { CLUTCH_DEVICE: "lab phone 2" }, hostname: "pixel-7", home: h }) === "lab-phone-2",
+      "CLUTCH_DEVICE wins (and is made safe for a filename) when a run wants to name the life itself"
+    );
+    // the name reaches the file the ship writes to
+    write(path.join(h, ".clutch", "tunnel.log"), "named\n");
+    const t = fakeTunnel();
+    const ship = createLogShip({
+      tunnel: t,
+      home: h,
+      device: local, // what deviceName answered above is what createLogShip resolves on the phone
+      log: () => {},
+      now: () => new Date("2026-03-04T05:06:07.000Z"),
+    });
+    await ship.ship();
+    check(String(t.calls[0].cmd).includes(`${local}-2026-03-04T05-06-07-000Z.log`), "the remote file carries that name and the life's start");
+    check(String(t.calls[0].stdin).includes(`device: ${local}`), "…and the payload says which device wrote it");
   }
 
   fs.rmSync(root, { recursive: true, force: true });

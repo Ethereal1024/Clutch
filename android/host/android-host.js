@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: a15f831ad7667f25ce20a32c77eaddb4a0cf6163175c413efe4c69e11366d3a9
+// source sha256: 73eb0130ecce34814165daf8af8ccb0dd16431584c47443f3aba24233b40885f
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -535,6 +535,13 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                     journal.writer("page").emit(String(value || ""), {
                         cause: cause == null || cause === "" ? null : String(cause),
                     });
+                    // The report reaches the LOG, not only the journal: the journal is
+                    // memory, so "the screen went dark at 10:04" would otherwise be the one
+                    // fact a report from the field cannot check — and on this device it is
+                    // the fact that separates "the user put the phone down" from a frozen
+                    // app or a wire that died, beside the loop watch's span.
+                    log(`[viewer] slot ${slotKey(slot)}: ${String(value || "")}` +
+                        (cause == null || cause === "" ? "" : ` (${cause})`));
                     return { ok: true };
                 }
                 catch (err) {
@@ -998,18 +1005,53 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
 function main() {
     // boot forensics: every step lands in $HOME/boot-trace.log with fs sync
     // writes that bypass tunnelLog's swallow-errors contract — a silent death
-    // must still leave a trace (the "app dies at tap" bug hunt, M3.5)
+    // must still leave a trace (the "app dies at tap" bug hunt, M3.5).
+    //
+    // Two things a reader needs from this file, and the device run showed it had
+    // neither: 84 KB of accumulated trace, 125 engine starts and 121 [fatal]
+    // blocks, not one of them placeable in time because no line carried a stamp.
+    //
+    //   * WHEN — every line carries the wall clock, so it can be read beside
+    //     tunnel.log's and diag.log's, which both have one;
+    //   * WHERE A LIFE BEGINS — `engine start` is written once per process. It is
+    //     also the only honest record of a crash loop: the marker repeats and the
+    //     stamps say how fast.
+    //
+    // The file is NOT truncated per process: a crash loop's proof is the previous
+    // process's trace. It is capped instead, keeping the newest tail — the same
+    // shape as diag.log's roll on the Kotlin side.
+    const TRACE_CAP = 512 * 1024;
+    const TRACE_KEEP = 256 * 1024;
+    const traceFile = path.join(os.homedir(), "boot-trace.log");
     const trace = (m) => {
         try {
-            fs.appendFileSync(path.join(os.homedir(), "boot-trace.log"), `[boot] ${m}\n`);
+            try {
+                if (fs.statSync(traceFile).size > TRACE_CAP) {
+                    const bytes = fs.readFileSync(traceFile);
+                    fs.writeFileSync(traceFile, bytes.subarray(bytes.length - TRACE_KEEP));
+                }
+            }
+            catch (e) {
+                /* no file yet, or a roll that failed: the append below is what matters */
+            }
+            fs.appendFileSync(traceFile, `[${new Date().toISOString()}] [boot] ${m}\n`);
         }
         catch (e) {
             /* even tracing must not throw */
         }
     };
-    trace("main entered, node " + process.version);
+    trace(`engine start (pid ${process.pid}), node ${process.version}`);
     const tunnel = useUI("ssh-tunnel.js");
     trace("ssh-tunnel loaded");
+    // The phone's loop, watched from inside it: when the system freezes the app,
+    // every deadline that expires on resume tells the wrong story (the provider
+    // stalled, the far side went away) because none of them can see that the host
+    // was not running. This puts the span on the shipped timeline, and the model
+    // client reads the same watcher before it charges a silence to the provider.
+    const loopWatch = useUI("loop-watch.js");
+    loopWatch.shared().onGap((gap) => tunnel.tunnelLog(`[loop] the engine was not running for ${loopWatch.describe(gap.ms)} ` +
+        `(${new Date(gap.from).toISOString()} → ${new Date(gap.to).toISOString()})`));
+    trace("loop watch started");
     process.on("uncaughtException", (e) => {
         tunnel.tunnelLog("[fatal] uncaughtException: " + ((e && e.stack) || e));
         trace("uncaughtException: " + ((e && e.stack) || e));

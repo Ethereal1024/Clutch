@@ -209,6 +209,11 @@ async function createSessionRun({
     model:           settings.model || "",
     protocol:        settings.api_protocol || "chat",
     reasoningEffort: settings.reasoning_effort || undefined,
+    // A sentence about this turn that is not an event — a suspension that ate a
+    // budget, a deadline re-armed because the process was not running — goes
+    // where every other run line goes, so it lands on the same log timeline as
+    // the turn it explains.
+    note: (line) => say(`llm: ${line}`),
   });
 
   // Log and tool clients: one base URL, the mode from the resolved session.
