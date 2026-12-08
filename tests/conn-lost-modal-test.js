@@ -191,7 +191,14 @@ global.setTimeout = (fn, ms) => {
   timers.push(t);
   return t;
 };
-global.clearTimeout = () => {};
+global.clearTimeout = (t) => {
+  // a cleared timer is GONE, not merely ignored: the dialog's own flow clears and
+  // re-arms its ladder constantly, and connLostAttempt's bound (connLostBounded)
+  // clears its clock the moment the attempt answers — leaving either behind in the
+  // list would make every "one timer, this many ms" assertion read a ghost
+  const i = t ? timers.indexOf(t) : -1;
+  if (i >= 0) timers.splice(i, 1);
+};
 
 const focuses = [];
 function fakeEl(id) {
@@ -302,6 +309,10 @@ global.CONN_LOST_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 1280
 global.CONN_LOST_NOTICE_MS = 8000;
 global.CONN_LOST_WAITING = "Waiting for you";
 global.CONN_LOST_EXIT_MS = 2000;
+// the bound on ONE recovery attempt (connLostBounded): an attempt whose redial
+// never answers is not waited on forever — that is the field wedge one level down
+// ("nothing reconnects until the app is restarted")
+global.CONN_LOST_ATTEMPT_MS = 180000;
 // the exit's note and the successor's own bound on the teardown it finishes
 global.CONN_LOST_EXIT_KEY = "clutch_conn_lost_exit";
 global.CONN_LOST_EXIT_BOOT_MS = 1500;
@@ -317,7 +328,7 @@ global.connBarWaiting = (bar) => {
 for (const name of [
   "connLostTargetText", "connLostPaint", "connLostChrome", "connectionLost",
   "resolveConnectionLost", "connLostCancel", "connLostNeedsUser", "connLostArm",
-  "connLostAttempt", "connLostRecover", "connLostAskHost", "connLostRemoteIntent",
+  "connLostAttempt", "connLostBounded", "connLostRecover", "connLostAskHost", "connLostRemoteIntent",
   "connLostTunnelUp", "connLostRedial", "connLostAwaitAnswer", "connLostQuit",
   "connLostExitMark", "connLostExitClear", "connLostExitPending",
   "connLostExitBootTeardown", "boundedDisconnect",
@@ -832,10 +843,10 @@ async function main() {
   await flush();
   check(global.connLost === false && closes === closesBefore2 + 1 && reloads === reloadsBefore2 + 1,
   "the press lands mid-attempt: the outage ends and the page reloads, with no gap to wait for");
-  const timersAfterExit = timers.length;
+  const timersAfterExit = timers.slice(); // the ones the exit left armed
   releaseAttempt(false); // the attempt's own door answers at last: too late
   await flush();
-  check(global.connLostAttempting === false && timers.length === timersAfterExit,
+  check(global.connLostAttempting === false && timers.every((t) => timersAfterExit.includes(t)),
   "and the attempt that comes back late arms no redial behind the exit");
   check(connLostStatusEl.textContent === "" && connLostModal.classList.contains("hidden"),
   "nor writes its verdict into a dialog that is gone: the user left, and this attempt has nothing to say");

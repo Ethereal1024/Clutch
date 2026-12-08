@@ -204,6 +204,34 @@ async function main() {
   check(/if \(!state\.sshClient\) return sock.destroy\(\);/.test(fwdBody),
     "a stale local forward fails its socket instead of throwing in the main process");
 
+  // 9. a connect that ALWAYS answers. Every door upstream reads "the shell
+  // answered" as "the attempt is over" (the page gives its door back, the ladder
+  // clears its inFlight), so an attempt whose promise never settles does not
+  // merely fail — it takes the door with it and nothing in the process can give
+  // it back. That is the field report (「一次断连之后，后续重连全部失效，无法连接任何
+  // 远程主机，重启后又可以」): one disconnect left an attempt awaiting an answer
+  // that was never coming. The wrapper below is the rule, in the one place it
+  // can be stated, and these checks are the rule staying there.
+  const wrapperBody = fnBody("connectTunnel");
+  check(/Promise\.race\(/.test(wrapperBody) && /connectAttempt\(cfg, report, wire\)/.test(wrapperBody),
+    "the connect races its own body against a clock, so an attempt that never answers still gives one");
+  check(/res\.__clock/.test(wrapperBody) && /abandonConnect\(cfg, res\.__clock, wire\)/.test(wrapperBody),
+    "an expired attempt answers with a verdict instead of its dead promise");
+  check(/clock\.stop\(\)/.test(wrapperBody), "…and the clock is disarmed whatever the answer is");
+  check(/const report = \(update\) => \{\s*clock\.touch\(\);/.test(wrapperBody),
+    "a moving attempt is not a stalled one: progress pushes the clock back (a 78 MB upload is never killed)");
+  const abandonBody = fnBody("abandonConnect");
+  check(/state\.sshClient === client/.test(abandonBody),
+    "a give-up releases only the wire it owns — never a newer dial's");
+  check(/wire\.abandoned = true/.test(abandonBody),
+    "…and marks the abandoned body, so it cannot install anything later");
+  const attemptBody2 = fnBody("connectAttempt");
+  check(/if \(wire\) wire\.client = c;/.test(attemptBody2),
+    "the attempt keeps the handle of its OWN wire (that is what a give-up releases)");
+  check(attemptBody2.indexOf("wire.abandoned") > 0 &&
+    attemptBody2.indexOf("wire.abandoned") < attemptBody2.indexOf("return await establishForwardAndHealth"),
+    "a body given up on BEFORE the forward opens no listener of its own");
+
   fs.rmSync(SCRATCH_HOME, { recursive: true, force: true });
   summary("ssh-tunnel");
 }

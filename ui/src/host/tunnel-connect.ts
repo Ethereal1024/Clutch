@@ -12,7 +12,7 @@ const path = require("path");
 const fs = require("fs");
 const { Client } = require("ssh2");
 const { tunnelLog, tunnelId, held, name, adoptPrimary, REMOTE_API_PORT, CONNECT_TIMEOUT_MS, channelFor } = require("./tunnel-core");
-const { freePort, listen, waitForServer, probeServer, probeSupervisorShape } = require("./tunnel-net");
+const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock } = require("./tunnel-net");
 const { getSshSecret, saveSshSecret, forgetSshSecret } = require("./settings-mirror");
 
 // ---- the instance ----
@@ -199,7 +199,79 @@ function friendlyError(e, target, tries, answered, code = failureCode(e, answere
   return m;
 }
 
-async function connectTunnel({ host, user, port, password }, progress) {
+// ---- a connect that ALWAYS answers ------------------------------------------
+//
+// Every door upstream reads "the shell answered" as "the attempt is over": the
+// page gives its door back (conn-flow.ts), the ladder clears its inFlight. So an
+// attempt that never answers does not merely fail — it takes the door with it,
+// and nothing in the process can give it back. That is the field report
+// (「一次断连之后，后续重连全部失效，无法连接任何远程主机，重启后又可以」): one
+// disconnect left an attempt awaiting a promise that was never going to settle,
+// and every press after it queued behind that attempt.
+//
+// The clocks below are the answer, and this is the only place that rule lives:
+// an attempt is over when it has heard nothing for CONNECT_STALL_MS (no stage, no
+// upload chunk, no gate) or when it has lived CONNECT_CEILING_MS whatever it
+// hears. The stall clock is poked by the same `progress` the page paints, so a
+// slow-but-moving transfer — 78 MB on a phone's link is minutes of chunks — never
+// trips it. On expiry the attempt is GIVEN UP ON: its own wire is released (so a
+// later attempt does not inherit a half-open hop) and the caller gets a verdict
+// in the same shape as any other failure. The abandoned body may still be out
+// there; the identity guard it already carries (`state.sshClient === client`)
+// keeps it from touching a newer dial's tunnel, and `wire.abandoned` keeps it
+// from opening a listener of its own.
+const CONNECT_STALL_MS = 120000; // two minutes of silence from every part of the attempt
+const CONNECT_CEILING_MS = 90 * 60000; // and its absolute life, however chatty
+
+function abandonConnect({ host, user, port }, why, wire) {
+  const where = `${user}@${host}:${Number(port) || 22}`;
+  const stalled = why !== "timeout";
+  const error = stalled
+    ? `${where} stopped answering while this attempt was connecting (nothing for ` +
+      `${Math.round(CONNECT_STALL_MS / 1000)} s) — the attempt was given up on and nothing on the far side was replaced; connect again`
+    : `connecting to ${where} ran past ${Math.round(CONNECT_CEILING_MS / 60000)} minutes and was given up on; ` +
+      "nothing on the far side was replaced — connect again";
+  tunnelLog(`[error] connect gave up (${why}): ${error}`);
+  if (wire) wire.abandoned = true;
+  const client = wire && wire.client;
+  if (client && state.sshClient === client) {
+    // this attempt's own wire is the one that stopped answering: nothing of it may
+    // keep carrying a forward, and the next attempt starts from a hop that is not
+    // the confused one. Not awaited: a teardown that itself stalls must not hold
+    // the verdict this attempt owes its caller.
+    state.wireLost = stalled ? "the attempt stopped answering" : "the attempt ran past its ceiling";
+    try {
+      const done = stopTunnel();
+      if (done && typeof done.catch === "function") done.catch(() => {});
+    } catch (e) {
+      tunnelLog("[error] releasing a stalled attempt failed: " + ((e && e.message) || e));
+    }
+  } else if (client) {
+    tunnelLog("[error] a newer dial owns the tunnel now; leaving it alone");
+  }
+  return { ok: false, code: stalled ? "stalled" : "timeout", error };
+}
+
+async function connectTunnel(cfg, progress) {
+  const wire = { client: null, abandoned: false };
+  const clock = settleClock(CONNECT_STALL_MS, CONNECT_CEILING_MS);
+  const report = (update) => {
+    clock.touch(); // a moving attempt is not a stalled one
+    if (progress) progress(update);
+  };
+  try {
+    const res = await Promise.race([
+      connectAttempt(cfg, report, wire),
+      clock.expired.then((why) => ({ __clock: why })),
+    ]);
+    if (res && res.__clock) return abandonConnect(cfg, res.__clock, wire);
+    return res;
+  } finally {
+    clock.stop();
+  }
+}
+
+async function connectAttempt({ host, user, port, password }, progress, wire) {
   // The host this request is FOR. One tunnel belongs to one host, and the reuse
   // below is a reuse of THIS target or it is a lie: a live hop to A answering a
   // request for B reported success for B while every byte still went to A — the
@@ -396,6 +468,9 @@ async function connectTunnel({ host, user, port, password }, progress) {
         client = c;
         dialling = c;
         state.sshClient = c;
+        // …and the attempt's own handle on it, so a give-up upstream can release
+        // exactly this wire and no newer one (connectTunnel/abandonConnect)
+        if (wire) wire.client = c;
         // the host this client is for: installed with the client, so the reuse gate
         // reads the two facts together (a client with no target is not reused)
         state.target = target;
@@ -578,6 +653,17 @@ async function connectTunnel({ host, user, port, password }, progress) {
       return failConnect(client, "[bootstrap] rejected: " + boot.error, boot.error, "bootstrap");
     }
     if (progress) progress("forward");
+
+    // The attempt may have been given up on while the bootstrap ran: its caller
+    // already has a verdict and its wire is already being released, so this body
+    // owes it nothing — least of all a listener on a loopback port nobody will
+    // ever dial, kept for the life of a session that has no owner.
+    if (wire && wire.abandoned) {
+      throw Object.assign(new Error("the attempt was given up on before its forward"), {
+        superseded: true,
+        supersededBy: "wire",
+      });
+    }
 
     return await establishForwardAndHealth(localPort, client, secret);
   } catch (e) {

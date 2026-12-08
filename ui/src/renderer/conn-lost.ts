@@ -395,6 +395,24 @@ export function connLostArm() {
   }, CONN_LOST_BACKOFF_MS[idx]);
 }
 
+// ---- the attempt's own bound ------------------------------------------------
+//
+// Every layer above this dialog has a clock on "how long may one attempt hold
+// the door" (conn-flow.ts CONN_STALL_MS, tunnel-connect.ts's settle clock), and
+// this is the dialog's: wider than either, so it never fires for an attempt that
+// is still being waited on, and narrow enough that a promise nobody is going to
+// settle cannot leave an outage with no way to retry it.
+export const CONN_LOST_ATTEMPT_MS = 180000;
+function connLostBounded(p, ms = CONN_LOST_ATTEMPT_MS) {
+  let timer = null;
+  const expiry = new Promise((resolve) => {
+    timer = setTimeout(() => resolve("expired"), ms);
+  });
+  return Promise.race([p, expiry]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export async function connLostAttempt() {
   if (!connLost || connLostAttempting) return;
   connLostAttempting = true;
@@ -407,7 +425,14 @@ export async function connLostAttempt() {
   if (connLostTries > 1) connLostPaint(`Reconnecting (attempt ${connLostTries})…`);
   let verdict = "";
   try {
-    if (await connLostRecover()) {
+    // An attempt that is never answered must not hold the dialog's own door
+    // either. The flow's door opens on its clock (conn-flow.ts CONN_STALL_MS);
+    // this bound is wider than that one, so reaching it means the attempt was
+    // already given up on upstream — what it adds is the WORD to this dialog and
+    // its Reconnect button coming back, instead of an outage that can never be
+    // retried because the one attempt it is waiting for never returns.
+    const back = await connLostBounded(connLostRecover());
+    if (back === true) {
       // The door reported success, and that verdict can only come from
       // connLostAwaitAnswer — which waits for connLost to go false, i.e. for a
       // session to answer. That answer already took the dialog down (the only
@@ -416,7 +441,7 @@ export async function connLostAttempt() {
       // still goes to the same host.
       return;
     }
-    verdict = "Not back yet";
+    verdict = back === "expired" ? "No answer" : "Not back yet";
   } catch (e) {
     verdict = "reconnect failed: " + ((e && e.message) || e);
   } finally {

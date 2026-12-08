@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-net.ts and run `npm run build:host`.
-// source sha256: 784568b10c949bb48e000a5b4a8ac9a271de01aaa4f4d7f40ee6d4905d473722
+// source sha256: 2e64823767ceae556dd695cc695c44329246734a8cb0dda40e1d54552d6d53fd
 
 "use strict";
 // loopback plumbing — free ports, listening sockets, health polls
@@ -116,10 +116,77 @@ async function probeSupervisorShape(base) {
         return "down";
     }
 }
+// ---- a clock that lets a caller stop WAITING without failing the work --------
+//
+// The hop's own gates all carry clocks of their own (waitForServer, the reverse
+// forward's bind, tunnel-remote's exec budget), and together they were read as
+// "a connect always answers". It is not true, because the awaits are not all of
+// that kind: they are promises from modules that do not all take a deadline —
+// a channel open on a wire that is going away, a claim behind the hop, a
+// listener that never reports. An attempt waiting on one of those does not fail;
+// it just never returns, and everything upstream of it is written as if it will
+// (the page's "connecting…", the ladder's inFlight).
+//
+// So the whole attempt gets a clock, and this is it: `touch()` on every sign of
+// life (a stage, an upload chunk, a gate that passed), and `expired` resolves
+// exactly once with the reason when a stretch of silence — or the attempt's
+// absolute ceiling — runs out. The caller decides what an expired attempt MEANS
+// (tunnel-connect.ts gives up on it and releases its wire); the clock only
+// counts.
+//
+// Node timers are unref'd: a ceiling that is hours away must not be the reason a
+// host process refuses to exit.
+function settleClock(stallMs, ceilingMs) {
+    let timer = null;
+    let ceiling = null;
+    let why = "";
+    let resolve = null;
+    const expired = new Promise((r) => (resolve = r));
+    const park = (t) => {
+        if (t && typeof t.unref === "function")
+            t.unref();
+        return t;
+    };
+    const fire = (w) => {
+        if (why)
+            return;
+        why = w;
+        if (timer)
+            clearTimeout(timer);
+        if (ceiling)
+            clearTimeout(ceiling);
+        timer = null;
+        ceiling = null;
+        resolve(w);
+    };
+    const touch = () => {
+        if (why)
+            return;
+        if (timer)
+            clearTimeout(timer);
+        timer = park(setTimeout(() => fire("stalled"), stallMs));
+    };
+    ceiling = park(setTimeout(() => fire("timeout"), ceilingMs));
+    touch();
+    return {
+        expired,
+        touch,
+        stop: () => {
+            if (timer)
+                clearTimeout(timer);
+            if (ceiling)
+                clearTimeout(ceiling);
+            timer = null;
+            ceiling = null;
+        },
+        why: () => why,
+    };
+}
 module.exports = {
     freePort,
     listen,
     waitForServer,
     probeServer,
     probeSupervisorShape,
+    settleClock,
 };

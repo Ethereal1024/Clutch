@@ -209,6 +209,10 @@ export function fmtEta(secs) {
 // stage is nothing to paint. bps/eta are the transfer's own (see tunnel-remote):
 // they are shown next to the percent and never turn the stage into an error.
 export function updateConnProgress(update) {
+  // a stage (or an upload chunk's fraction) is the attempt saying it is alive:
+  // the door's clock starts again — an attempt is given up on for SILENCE, never
+  // for taking a long time (a 78 MB upload on a phone's link is minutes of news)
+  touchConnDoor();
   const stage = typeof update === "string" ? update : update && update.stage;
   const frac =
     update && typeof update === "object" && typeof update.frac === "number"
@@ -486,6 +490,128 @@ async function slotRefusal() {
   }
 }
 
+// ---- the door: ONE attempt holds it, and never for longer than its cause ------
+//
+// `connBusy` (conn-store.ts) is what keeps two dials from fighting over the
+// shell: both doors below answer a press with "connecting…" while it is set. It
+// is module state, so nothing outside the attempt that set it can ever give it
+// back — which makes every way an attempt can end WITHOUT running its own
+// `finally` a permanent wedge: the page then answers every press, on every
+// machine, with "connecting…" and never dials again, until the app is restarted.
+// That is the field report, twice over
+// (「此后进行任何连接都失败，除非把软件退出重进」 / 「一次断连之后，后续重连全部
+// 失效，无法连接任何远程主机，重启后又可以」).
+//
+// Three ways it happened, all of them closed here:
+//   * the chrome call before the `try` (`setFsConnecting`) threw, so the attempt
+//     never reached its own `finally`. The setup is inside the `try` now.
+//   * `connectTabMachine`'s `finally` ran `paneHopSettled(up)` FIRST — the pane's
+//     own code, run exactly while a disconnect was tearing that pane down — and a
+//     throw there never reached the `setConnBusy(false)` after it. The release is
+//     first now, and the pane's report cannot escape.
+//   * the shell never answered the dial (a promise that never settles: a socket
+//     going away mid-step, a claim behind it that never came back). There was no
+//     `finally` left to run at all. That is the CLOCK below: the door is held for
+//     as long as the attempt is MAKING PROGRESS, not for as long as its promise
+//     happens to live.
+//
+// The door also carries a TOKEN: only the attempt that took it may give it back,
+// so a late answer from an attempt already given up on can neither release a
+// newer attempt's door nor hide one behind it.
+const CONN_STALL_MS = 120000; // no stage, no chunk, no gate: the attempt is not coming back
+
+let connAttempts = 0; // how many attempts have taken the door
+let connDoor = 0; // which one holds it now (0 = nobody)
+let connStallTimer = null;
+let connStallSay = null; // what to say when the clock runs out (this attempt's own door)
+let connDoorPaused = false; // a question the USER is answering is not a stalled attempt
+
+function armConnDoor(mine, say) {
+  if (connStallTimer) clearTimeout(connStallTimer);
+  connStallSay = typeof say === "function" ? say : null;
+  if (connDoorPaused) {
+    connStallTimer = null;
+    return;
+  }
+  connStallTimer = setTimeout(() => connDoorExpired(mine), CONN_STALL_MS);
+}
+
+function takeConnDoor(say) {
+  const mine = ++connAttempts;
+  connDoor = mine;
+  connDoorPaused = false;
+  setConnBusy(true); // no second attempt can start while this one is in flight
+  armConnDoor(mine, say);
+  return mine;
+}
+
+// a stage is news — the attempt is alive, so its clock starts again
+function touchConnDoor() {
+  if (!connDoor || connDoorPaused) return;
+  armConnDoor(connDoor, connStallSay);
+}
+
+function pauseConnDoor() {
+  connDoorPaused = true;
+  if (connStallTimer) clearTimeout(connStallTimer);
+  connStallTimer = null;
+}
+
+function resumeConnDoor() {
+  connDoorPaused = false;
+  touchConnDoor();
+}
+
+// Give the door back. FALSE when a newer attempt owns it: an older attempt's
+// `finally` (a dial that finally answered, an exception that finally surfaced)
+// must not shut a door somebody else is using.
+function freeConnDoor(mine) {
+  if (connDoor !== mine) return false;
+  if (connStallTimer) clearTimeout(connStallTimer);
+  connStallTimer = null;
+  connStallSay = null;
+  connDoorPaused = false;
+  connDoor = 0;
+  setConnBusy(false);
+  return true;
+}
+
+// The clock ran out: this page is not waiting for that attempt any more. Its own
+// promise may still be out there (the token keeps whatever it does later from
+// touching anything newer), but the door is the page's, and the page opens it:
+// the whole point of the report is that a stuck attempt must not outlive itself.
+function connDoorExpired(mine) {
+  connStallTimer = null;
+  if (connDoor !== mine) return;
+  const say = connStallSay;
+  connStallSay = null;
+  connDoor = 0;
+  connDoorPaused = false;
+  setConnBusy(false);
+  if (say) {
+    try {
+      say();
+    } catch (e) {
+      /* the door is the point; the sentence is a courtesy */
+    }
+  }
+  syncConnConnect();
+}
+
+// What the page says when an attempt stops hearing from the shell. Not a verdict
+// on the machine — the attempt may still be out there — but the truth about THIS
+// page: it is not waiting any more, and its doors are its own again.
+function giveUpSentence(host, statusEl, door) {
+  // the tab's own card is where a load's verdict belongs, and it is not this
+  // page's to draw: the pane keeps the bar it has, and the door is back
+  if (door === "load") return;
+  setFsConnectError(
+    `connection failed: nothing came back from ${host} and this attempt was given up on; connect again`,
+    statusEl,
+    door
+  );
+}
+
 // Does this failure mean "ask for a secret"? The shell's connect answers with a
 // `code` (ui/src/host/tunnel-connect.ts failureCode), and the two codes a user can
 // answer by TYPING something are the auth family — tested here, inline, because
@@ -525,14 +651,23 @@ export async function handleSshConnect(host, user, port, statusEl, door, opts: a
   // The DIAL travels with it: a Retry of a make-before-break move must be the same
   // move (proved first), not the drop-first one it replaced.
   if (door === "bar") lastConn = { host, user, port, statusEl, dial };
-  setConnBusy(true); // no second attempt can start while this one is in flight
-  setFsConnecting(host, statusEl, door); // status text + progress bar, on that door's chrome
+  // the door, and its clock (see the note above): taken here so that everything
+  // below — the chrome included — is the attempt's, and given back even when this
+  // attempt never hears another word from the shell
+  const mine = takeConnDoor(() => giveUpSentence(host, statusEl, door));
   try {
+    // the chrome belongs INSIDE the attempt: a throw here used to leave the door
+    // shut for the life of the process (no finally was ever reached)
+    setFsConnecting(host, statusEl, door); // status text + progress bar, on that door's chrome
     // try keys/agent first (plus any secret the tunnel has cached for this
     // host); only prompt when auth still fails
     let res = await dial({ host, user, port: Number(port) });
     if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
+      // a question the USER answers is not a stalled attempt: the clock stops
+      // while the prompt is up, and starts again when it is answered
+      pauseConnDoor();
       const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
+      resumeConnDoor();
       if (!pw) {
         setFsConnectError("connection cancelled", statusEl, door);
         return;
@@ -601,7 +736,11 @@ export async function handleSshConnect(host, user, port, statusEl, door, opts: a
   } catch (e) {
     setFsConnectError("connection failed: " + e.message, statusEl, door);
   } finally {
-    setConnBusy(false);
+    // the door comes back FIRST. Everything below is chrome of the attempt's
+    // own and must not be able to keep the window's door shut: that ordering is
+    // the field report (a `finally` whose first statement threw left the page
+    // answering "connecting…" to every press until the app was restarted).
+    freeConnDoor(mine);
     syncConnConnect(); // the attempt is over, either door: no longer in flight, so the
     // folded bar reads its fold again — and a listing still outstanding (fsListing) keeps
     // that a WAIT rather than the welcome state, which is what kept the door from
@@ -644,10 +783,13 @@ export async function connectTabMachine(machine): Promise<string> {
     return "this shell cannot open an SSH tunnel";
   }
   if (connBusy) return "another connection is already in progress";
-  setConnBusy(true);
-  setFsConnecting(host, null, "load");
+  // the tab's own card carries a load's verdict, so this attempt takes the door
+  // with no sentence of its own (giveUpSentence)
+  const mine = takeConnDoor(null);
   let up = false;
   try {
+    // inside the attempt, like the picker's: a throw here must reach the finally
+    setFsConnecting(host, null, "load");
     // `endpoint: true` — the shell names this hop after the machine, so a tab on
     // a second host gets the hop for THAT host instead of renaming the window's
     // own (tunnel-core: a pinned, named hop never renames — it is refused)
@@ -656,7 +798,10 @@ export async function connectTabMachine(machine): Promise<string> {
       // the cached secret did not authenticate (changed password, or none was ever
       // cached for this host): ask HERE, once, and let the host cache what wins so
       // the next boot needs no dialog at all
+      // a question the USER answers is not a stalled attempt (see pauseConnDoor)
+      pauseConnDoor();
       const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
+      resumeConnDoor();
       if (!pw) return "connection cancelled";
       res = await window.clutchTunnel.connect({ host, user, port, password: pw, endpoint: true });
     }
@@ -675,13 +820,25 @@ export async function connectTabMachine(machine): Promise<string> {
   } catch (e) {
     return "connection failed: " + ((e && e.message) || e);
   } finally {
+    // the door FIRST, and the pane's own report behind a guard: this finally runs
+    // exactly when a tab's machine is going away, and a throw out of the pane's
+    // code used to leave `connBusy` set for the life of the process — every later
+    // connect on every machine then answered "connecting…" and never dialled
+    const freed = freeConnDoor(mine);
     // Up: the bar keeps the hop's share and says what is happening now (the
     // session spawns, then the replay — project.ts continues the same bar). Down:
     // no bar at all, because the panel that carries the verdict takes the pane.
-    paneHopSettled(up);
-    activeConnStatus = null;
-    activeDoor = "";
-    setConnBusy(false);
+    try {
+      paneHopSettled(up);
+    } catch (e) {
+      /* the pane is somebody else's state, and it is not allowed to wedge the door */
+    }
+    // the attempt's chrome is cleared only while it is still this page's: a newer
+    // attempt's status element is not an older attempt's to blank
+    if (freed || activeConnStatus === null) {
+      activeConnStatus = null;
+      activeDoor = "";
+    }
     syncConnConnect();
   }
 }
