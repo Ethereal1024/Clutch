@@ -13,13 +13,22 @@
 //     the model client's read budget is exactly that question;
 //   * the span is recorded BEFORE the listeners run, so a listener that asks
 //     `suspendedSince` about the gap it is being told about sees it;
+//   * `suspensionHeld` — the one question every deadline in the host asks on
+//     expiry ("was this silence mine?") — charges only a silence a span covers
+//     all but the slack, and answers 0 for a caller with no watcher at all;
 //   * `stop()` really stops (a test process must be able to end), and the record
 //     is capped so an app frozen all day does not grow an audit trail.
 // Run: node tests/loop-watch.test.js
 "use strict";
 
 const { check, summary } = require("./harness.js");
-const { createLoopWatch, shared, describe } = require("../ui/loop-watch.js");
+const {
+  createLoopWatch,
+  shared,
+  describe,
+  suspensionHeld,
+  SUSPENSION_SLACK_MS,
+} = require("../ui/loop-watch.js");
 
 // a clock the test moves, and timers that only fire when it does
 function rig({ everyMs = 1000, thresholdMs = 2000, keep = 16, start = true } = {}) {
@@ -165,7 +174,43 @@ async function main() {
     check(r.watch.state().running === false, "…and the state says so");
   }
 
-  // ---- 9. the host's own watcher is one instance ----
+  // ---- 9. the one question every deadline in the host asks ----
+  //
+  // Four callers now expire a budget and then ask "was this silence mine?": the
+  // model client's read and connect budgets, the session's own HTTP budgets, and
+  // the run claim's. They ask in one place so they cannot drift apart.
+  {
+    const r = rig({ start: false });
+    r.advance(1000);
+    r.watch.beat(); // on time: nothing
+    r.advance(4000);
+    r.watch.beat(); // 4s late: the span is 2000 → 5000
+    const spans = r.watch.spans();
+    check(spans.length === 1 && spans[0].from === 2000 && spans[0].to === 5000, "the span under test is 2000 → 5000");
+    check(
+      suspensionHeld(r.watch, 2000, 3000) === 3000,
+      "a silence the span covers is the host's, in full: the caller must not charge it"
+    );
+    check(
+      suspensionHeld(r.watch, 2600, 1000) === 2400,
+      "a window that starts inside the span is charged only its overlap (the caller's own silence is not forgiven)"
+    );
+    check(suspensionHeld(r.watch, 5000, 1000) === 0, "a window that starts after the app came back is the caller's to charge");
+    check(
+      suspensionHeld(r.watch, 2000, 3000 + SUSPENSION_SLACK_MS) === 3000,
+      "the slack is allowed: a span covering all but the heartbeat's own granularity still counts"
+    );
+    check(
+      suspensionHeld(r.watch, 2000, 3000 + SUSPENSION_SLACK_MS + 1) === 0,
+      "…and one millisecond past it is a silence the platform does not explain"
+    );
+    check(
+      suspensionHeld(null, 0, 10000) === 0 && suspensionHeld({}, 0, 10000) === 0,
+      "no watcher — or one that cannot answer — is not evidence of a freeze (a real stall keeps its sentence)"
+    );
+  }
+
+  // ---- 10. the host's own watcher is one instance ----
   {
     const a = shared();
     const b = shared();

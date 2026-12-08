@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/log-client.ts and run `npm run build:host`.
-// source sha256: 494fac0cf8a6029f1f55bd70dfaa8631df9ebe9fc6a438dea970dbff59d495f7
+// source sha256: dc95024cb071230c9c551f77a1db8fe01e9acbcc9859d0514dbbd9e01fa6ee8a
 
 // The session machine's .clc, seen from here: ui/run.js's log ports over HTTP (P2).
 //
@@ -28,6 +28,9 @@
 // machine, and a hop to our own loopback is not one.
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+// whether this process was RUNNING during the silence a deadline just measured —
+// the one fact a timer cannot report (see loop-watch)
+const loopWatch = require("./loop-watch");
 // A read is the resident window (up to the model's context), a few hundred KB at
 // worst, over loopback or a tunnel. Long enough for a bad link, short enough that
 // a dead session does not hang a turn forever.
@@ -51,14 +54,42 @@ function sessionBase(base) {
  * refuses; that sentence is what the caller shows, and a bare status code would
  * leave the host guessing which refusal it got.
  *
+ * The budget is a statement about the SESSION, so it may only be spent while this
+ * process is running. A phone the system froze for six minutes comes back with
+ * the answer's bytes already in the tunnel's buffer, and the expired timer fires
+ * before the readable does — which is how a turn that had its answer in hand was
+ * failed with `GET …/api/log: no answer within 60000ms` (0.2.12, on the device).
+ * So the first question on expiry is whose silence it was: a loop-watch span that
+ * covers it re-arms the deadline and says so, and only a silence the session
+ * really kept becomes the error below.
+ *
  * @param {string} url
- * @param {{ method: string, body?: unknown, timeoutMs: number }} opts
+ * @param {{ method: string, body?: unknown, timeoutMs: number, loop?: any, note?: (line: string) => void }} opts
  * @returns {Promise<any>} the parsed answer (the endpoints' own shapes are
  *   checked by each port below, where the port's contract lives)
  */
-async function call(url, { method, body, timeoutMs }) {
+async function call(url, { method, body, timeoutMs, loop, note, }) {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    // the stamp the budget is measured from, and what every re-arm moves to "now"
+    let since = Date.now();
+    let timer = null;
+    const arm = () => {
+        timer = setTimeout(() => {
+            const silence = Date.now() - since;
+            const held = loopWatch.suspensionHeld(loop, since, silence);
+            if (held > 0) {
+                if (typeof note === "function") {
+                    note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                        `${loopWatch.describe(silence)}: the request's silence was not the session's, waiting again`);
+                }
+                since = Date.now();
+                arm();
+                return;
+            }
+            ctl.abort();
+        }, timeoutMs);
+    };
+    arm();
     let r;
     let text;
     try {
@@ -102,12 +133,17 @@ async function call(url, { method, body, timeoutMs }) {
 }
 /**
  * The loop's three ports, over that.
+ *
+ * `loop` is the host's own watcher unless a caller says otherwise: `undefined`
+ * asks `loopWatch.shared()`, and `null` turns the question off (a harness, a
+ * one-shot script — no evidence is not evidence of a freeze). `note` is where the
+ * one sentence about a re-armed budget goes.
  */
-function createLogClient({ base, timeoutMs = LOG_TIMEOUT_MS } = {}) {
+function createLogClient({ base, timeoutMs = LOG_TIMEOUT_MS, loop = loopWatch.shared(), note, } = {}) {
     const root = sessionBase(base);
     return {
         async read() {
-            const body = await call(`${root}/api/log`, { method: "GET", timeoutMs });
+            const body = await call(`${root}/api/log`, { method: "GET", timeoutMs, loop, note });
             if (!Array.isArray(body.items) || typeof body.windowBytes !== "number" || typeof body.cprStart !== "number") {
                 throw new TypeError("log-client: GET /api/log must answer {items, windowBytes, cprStart, lastCompaction}");
             }
@@ -117,7 +153,7 @@ function createLogClient({ base, timeoutMs = LOG_TIMEOUT_MS } = {}) {
             if (!event || typeof event !== "object" || typeof event.type !== "string") {
                 throw new TypeError("log-client: append needs an event with a type");
             }
-            const body = await call(`${root}/api/log`, { method: "POST", body: { event }, timeoutMs });
+            const body = await call(`${root}/api/log`, { method: "POST", body: { event }, timeoutMs, loop, note });
             if (!body.event || typeof body.event !== "object" || typeof body.offset !== "number") {
                 throw new TypeError("log-client: POST /api/log must answer {offset, event}");
             }
@@ -127,7 +163,7 @@ function createLogClient({ base, timeoutMs = LOG_TIMEOUT_MS } = {}) {
             if (typeof offset !== "number" || !Number.isFinite(offset)) {
                 throw new TypeError("log-client: slideWindow needs a byte offset");
             }
-            const body = await call(`${root}/api/log/window`, { method: "POST", body: { offset }, timeoutMs });
+            const body = await call(`${root}/api/log/window`, { method: "POST", body: { offset }, timeoutMs, loop, note });
             if (typeof body.cprStart !== "number" || typeof body.windowBytes !== "number") {
                 throw new TypeError("log-client: POST /api/log/window must answer {cprStart, windowBytes}");
             }

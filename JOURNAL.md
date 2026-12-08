@@ -205,3 +205,12 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
 - 页面（`ui/src/renderer/`）永远不构造 journal：它渲染 host 给的 fold。
 - 产物 `ui/journal.js` 是 GENERATED，改源不改编译物；`tests/host-built.test.js` 管新鲜度。
 - Python 侧只加字段，不动锁的语义（flock/LockFileEx 谁持有、谁能撤销仍归 `lock_reconcile.py`）。
+
+## 10. 冻结这条线上仍然欠的（0.2.13 之后）
+
+写在这里因为下一次真机测试的人不会重新推一遍，而这两条**都不是** 0.2.13 修的：
+那句 `run failed: GET …/api/log: no answer within 60000ms` 不再是"答案被丢掉"，因为 host 自己的 HTTP 预算现在也问 `loop-watch`（`log-client.ts` 的 `call()`、`run-session.ts` 的 `fetchJson` / `leasePost`，判定统一在 `loop-watch.suspensionHeld`）。仍未做的是：
+
+1. **远端按"最后报告"判 stale 回收 session（约 5 分钟）。** 冻结超过这个阈值时客户端无法报告、SSH 连接却还活着，所以 supervisor 必回收；客户端靠 `[backend] the supervisor no longer holds this session; re-establishing` 换一条 forward 续上。`/tmp/clutch-server.log` 里能读到回收记录（上次 `994ec49cea38` 02:32:23，本次同为 5m 量级）。要不要把 liveness 的依据换成"连接还活着 / 可 re-attach / 日志在盘上"是一个协议决定，未定案，别顺手改。
+2. **未捕获的 `EPIPE`（`Channel.ondata`）。** 恢复后往一条已死的 forward 通道写，只被全局 handler 记下；不崩，但会往 log 里撒一行噪声。修法是通道写失败时把这条通道标记为死、让 ladder 重拨，而不是在 `ondata` 里静默。
+3. 冻结这条线的真机复验只能由执行侧触发（后台 + 亮屏 + 其他 app 前台）：本机没有设备也没有 ADB，`~/.clutch/phone-logs/` 的日志是唯一的现场。

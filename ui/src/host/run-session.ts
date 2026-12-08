@@ -51,6 +51,9 @@ const { createToolClient } = require("./tool-client");
 const { createTools } = require("./tool-decl");
 const { createLlmClient } = require("./llm-client");
 const { getUpstream, getApiKey } = require("./llm-proxy");
+// whether this process was RUNNING during the silence a deadline just measured —
+// the one fact a timer cannot report (see loop-watch)
+const loopWatch = require("./loop-watch");
 
 // readSettingsFile is not a named export of llm-proxy.js but we need it for
 // model / api_protocol / reasoning_effort. Require it from settings-mirror,
@@ -60,16 +63,52 @@ const { readSettings } = require("./settings-mirror");
 // One JSON GET from the session — no body, plain fetch with a timeout.
 const FETCH_TIMEOUT_MS = 30_000;
 
-async function fetchJson(url) {
+/**
+ * The budget is a statement about the SESSION, so it may only be spent while this
+ * process is running. On a phone the system can freeze the app for minutes with
+ * the answer already in the tunnel's buffer; the expired timer then fires before
+ * the readable does, and a session that answered is reported as one that never
+ * did. So expiry first asks whether a loop-watch span covers the silence: if it
+ * does, the deadline re-arms and one sentence says why; only the silence the
+ * session really kept becomes the error.
+ *
+ * @param {string} url
+ * @param {{ timeoutMs: number, loop?: any, note?: (line: string) => void }} opts
+ */
+async function fetchJson(
+  url: string,
+  { timeoutMs, loop, note }: { timeoutMs: number; loop?: any; note?: (line: string) => void }
+) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+  // the stamp the budget is measured from, and what every re-arm moves to "now"
+  let since = Date.now();
+  let timer: any = null;
+  const arm = () => {
+    timer = setTimeout(() => {
+      const silence = Date.now() - since;
+      const held = loopWatch.suspensionHeld(loop, since, silence);
+      if (held > 0) {
+        if (typeof note === "function") {
+          note(
+            `the app was not running for ${loopWatch.describe(held)} of the last ` +
+              `${loopWatch.describe(silence)}: the request's silence was not the session's, waiting again`
+          );
+        }
+        since = Date.now();
+        arm();
+        return;
+      }
+      ctl.abort();
+    }, timeoutMs);
+  };
+  arm();
   let r;
   let text;
   try {
     r = await fetch(url, { signal: ctl.signal });
     text = await r.text();
   } catch (e) {
-    if (ctl.signal.aborted) throw new Error(`GET ${url}: no answer within ${FETCH_TIMEOUT_MS}ms`);
+    if (ctl.signal.aborted) throw new Error(`GET ${url}: no answer within ${timeoutMs}ms`);
     throw e;
   } finally {
     clearTimeout(timer);
@@ -100,7 +139,12 @@ function sessionBase(base) {
 }
 
 /**
- * @param {{ base?: string, mode?: string, project?: string, onEvent?: (ev: any) => void, warn?: (msg: string) => void, onBusy?: (busy: boolean) => void }} [opts]
+ * `loop` is the host's own watcher unless a caller says otherwise (see
+ * loop-watch): `undefined` asks `loopWatch.shared()`, `null` turns the question
+ * off. `fetchTimeoutMs` / `leaseTimeoutMs` exist because those two budgets are
+ * the numbers a test has to shrink to watch them expire at all.
+ *
+ * @param {{ base?: string, mode?: string, project?: string, onEvent?: (ev: any) => void, warn?: (msg: string) => void, onBusy?: (busy: boolean) => void, loop?: any, fetchTimeoutMs?: number, leaseTimeoutMs?: number }} [opts]
  */
 async function createSessionRun({
   base,
@@ -112,6 +156,9 @@ async function createSessionRun({
   journalFor,
   session,
   slot,
+  loop: watcher,
+  fetchTimeoutMs = FETCH_TIMEOUT_MS,
+  leaseTimeoutMs,
 }: {
   base?: string;
   mode?: string;
@@ -122,15 +169,24 @@ async function createSessionRun({
   journalFor?: () => any;
   session?: () => string;
   slot?: string;
+  loop?: any;
+  fetchTimeoutMs?: number;
+  leaseTimeoutMs?: number;
 } = {}) {
   const root = sessionBase(base);
+
+  // The one voice for everything this instance says about itself — warnings,
+  // a re-armed budget, lease trouble. Declared before the first request because
+  // a budget that re-arms has a sentence to say about it.
+  const say = typeof warn === "function" ? warn : () => {};
+  const watch = watcher === undefined ? loopWatch.shared() : watcher;
 
   // Fetch the two session endpoints in parallel — both are cheap GETs that
   // answer in milliseconds on loopback; nothing in the loop can proceed until
   // both arrive.
   const [declsData, sessionData] = await Promise.all([
-    fetchJson(`${root}/api/declarations`),
-    fetchJson(`${root}/api/session`),
+    fetchJson(`${root}/api/declarations`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
+    fetchJson(`${root}/api/session`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
   ]);
 
   // Validate the session response — these are the six keys the loop's ports
@@ -217,7 +273,9 @@ async function createSessionRun({
   });
 
   // Log and tool clients: one base URL, the mode from the resolved session.
-  const logClient  = createLogClient({ base: root });
+  // The log ports carry the watcher too: `GET /api/log` is the read that failed
+  // on the device, with its answer already in the tunnel's buffer.
+  const logClient  = createLogClient({ base: root, loop: watch, note: say });
   const toolClient = createToolClient({ base: root, mode: resolvedMode });
 
   // createRunHost is synchronous; all async work is above.
@@ -276,8 +334,9 @@ async function createSessionRun({
   const LEASE_MS = 120_000;
   const HEARTBEAT_MS = 20_000;
   const LEASE_TIMEOUT_MS = 10_000;
+  // the claim's POST gets LEASE_TIMEOUT_MS unless a caller (a test) shrank it
+  const leaseBudgetMs = typeof leaseTimeoutMs === "number" ? leaseTimeoutMs : LEASE_TIMEOUT_MS;
   const leaseProject = typeof project === "string" && project ? project : undefined;
-  const say = typeof warn === "function" ? warn : () => {};
   let leaseHeld = false;
   let leaseTimer = null;
   let leaseUnsupported = false; // the session has no /api/run/state (older build)
@@ -320,7 +379,29 @@ async function createSessionRun({
 
   async function leasePost(busy) {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), LEASE_TIMEOUT_MS);
+    // The claim's own budget, re-armed when the silence it measured was the
+    // host's and not the session's: a heartbeat that expired because the app was
+    // frozen did not lose the slot, and reporting "run state not reported" about
+    // it on resume would be a warning about the platform written as a fault.
+    let since = Date.now();
+    let timer: any = null;
+    const arm = () => {
+      timer = setTimeout(() => {
+        const silence = Date.now() - since;
+        const held = loopWatch.suspensionHeld(watch, since, silence);
+        if (held > 0) {
+          say(
+            `the app was not running for ${loopWatch.describe(held)} of the last ` +
+              `${loopWatch.describe(silence)}: the run claim gets its budget again`
+          );
+          since = Date.now();
+          arm();
+          return;
+        }
+        ctl.abort();
+      }, leaseBudgetMs);
+    };
+    arm();
     let r;
     let text;
     try {
@@ -337,7 +418,7 @@ async function createSessionRun({
       text = await r.text();
     } catch (e) {
       if (ctl.signal.aborted) {
-        throw new Error(`POST /api/run/state: no answer within ${LEASE_TIMEOUT_MS}ms`);
+        throw new Error(`POST /api/run/state: no answer within ${leaseBudgetMs}ms`);
       }
       throw e;
     } finally {

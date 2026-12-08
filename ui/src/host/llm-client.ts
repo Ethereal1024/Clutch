@@ -61,11 +61,6 @@ const PROBE_TIMEOUT_MS = 6000; // the probe's own budget (one HEAD-ish round tri
 const CONNECT_TIMEOUT_MS = 15000; // fail fast on a dead route; reads get the budget above
 const MAX_BACKOFF_MS = 60000; // D12: the ladder stops doubling here
 const GUARD_POLL_MS = 250; // how often the silence clock is read while an attempt runs
-// A silence is the platform's, not the provider's, when the span the host spent
-// not running covers all of it but this much: the heartbeat's own granularity
-// plus the beat that was in flight when the freeze landed. Anything smaller and
-// the provider is still the party that went quiet.
-const SUSPENSION_SLACK_MS = 3000;
 
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
@@ -306,8 +301,8 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
   let connectTimer: any = null;
   const connectDeadline = () => {
     connectTimer = setTimeout(() => {
-      const held = loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
-      if (held > 0 && held >= CONNECT_TIMEOUT_MS - SUSPENSION_SLACK_MS) {
+      const held = loopWatch.suspensionHeld(loop, lastActivity, CONNECT_TIMEOUT_MS);
+      if (held > 0) {
         if (typeof note === "function") {
           note(`the app was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
         }
@@ -394,9 +389,8 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
     // cannot spin here (it is not running), so this cannot loop on its own.
     res.setTimeout(readTimeoutMs, () => {
       const silence = Date.now() - lastActivity;
-      const held =
-        loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
-      if (held > 0 && held >= silence - SUSPENSION_SLACK_MS) {
+      const held = loopWatch.suspensionHeld(loop, lastActivity, silence);
+      if (held > 0) {
         if (typeof note === "function") {
           note(
             `the app was not running for ${loopWatch.describe(held)} of the last ` +

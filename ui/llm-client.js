@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/llm-client.ts and run `npm run build:host`.
-// source sha256: 6a676a0c46190956b2f0487fe81487d2ac20dc5e93c5688b1d9fd59e1bb724a9
+// source sha256: 41853fb382ab4c25e1b5924826401721fbba55f75e4859cfe46a8774a844a688
 
 "use strict";
 // The model client — what agent/llm/ was, now on the side that actually has a
@@ -64,11 +64,6 @@ const PROBE_TIMEOUT_MS = 6000; // the probe's own budget (one HEAD-ish round tri
 const CONNECT_TIMEOUT_MS = 15000; // fail fast on a dead route; reads get the budget above
 const MAX_BACKOFF_MS = 60000; // D12: the ladder stops doubling here
 const GUARD_POLL_MS = 250; // how often the silence clock is read while an attempt runs
-// A silence is the platform's, not the provider's, when the span the host spent
-// not running covers all of it but this much: the heartbeat's own granularity
-// plus the beat that was in flight when the freeze landed. Anything smaller and
-// the provider is still the party that went quiet.
-const SUSPENSION_SLACK_MS = 3000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 // One failure, in the shape the loop acts on. `retryable` is the ONLY thing the
 // ladder reads; `code` is what the loop (and the UI) says happened.
@@ -292,8 +287,8 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
     let connectTimer = null;
     const connectDeadline = () => {
         connectTimer = setTimeout(() => {
-            const held = loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
-            if (held > 0 && held >= CONNECT_TIMEOUT_MS - SUSPENSION_SLACK_MS) {
+            const held = loopWatch.suspensionHeld(loop, lastActivity, CONNECT_TIMEOUT_MS);
+            if (held > 0) {
                 if (typeof note === "function") {
                     note(`the app was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
                 }
@@ -387,8 +382,8 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
         // cannot spin here (it is not running), so this cannot loop on its own.
         res.setTimeout(readTimeoutMs, () => {
             const silence = Date.now() - lastActivity;
-            const held = loop && typeof loop.suspendedSince === "function" ? loop.suspendedSince(lastActivity) : 0;
-            if (held > 0 && held >= silence - SUSPENSION_SLACK_MS) {
+            const held = loopWatch.suspensionHeld(loop, lastActivity, silence);
+            if (held > 0) {
                 if (typeof note === "function") {
                     note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
                         `${loopWatch.describe(silence)}: the read budget was not the provider's to spend, listening again`);

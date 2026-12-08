@@ -29,6 +29,11 @@ function fakeSession() {
   const requests = [];
   let answer = () => ({ status: 200, body: {} });
   let hang = false;
+  // Answers a test is holding open (see hold()/release()): the freeze, made
+  // small — the request is out and its answer exists, but nobody is running to
+  // read it.
+  let holdAnswers = false;
+  const parked = [];
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (c) => chunks.push(c));
@@ -42,9 +47,17 @@ function fakeSession() {
       }
       requests.push({ method: req.method, url: req.url, body, headers: req.headers });
       if (hang) return; // a dead session: no answer, no close
-      const a = answer(req, body) || {};
-      res.writeHead(a.status || 200, { "Content-Type": "application/json" });
-      res.end(a.raw !== undefined ? a.raw : JSON.stringify(a.body === undefined ? {} : a.body));
+      const respond = () => {
+        if (res.destroyed) return;
+        const a = answer(req, body) || {};
+        res.writeHead(a.status || 200, { "Content-Type": "application/json" });
+        res.end(a.raw !== undefined ? a.raw : JSON.stringify(a.body === undefined ? {} : a.body));
+      };
+      if (holdAnswers) {
+        parked.push(respond);
+        return;
+      }
+      respond();
     });
   });
   return {
@@ -56,6 +69,13 @@ function fakeSession() {
     setHang(v) {
       hang = v;
     },
+    hold(v) {
+      holdAnswers = v;
+    },
+    release() {
+      holdAnswers = false;
+      for (const respond of parked.splice(0)) respond();
+    },
   };
 }
 
@@ -65,6 +85,23 @@ async function listen(fake) {
 }
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// A watcher whose record holds one span, the shape loop-watch keeps on a device:
+// the process was not running from just after the last beat until
+// `endedAfterMs` later. A stamp after the end of the span is 0, which is what
+// makes a SECOND expiry charge the session instead of re-arming forever.
+function frozeFor(endedAfterMs) {
+  const started = Date.now();
+  const ended = started + endedAfterMs;
+  return {
+    suspendedSince(stamp) {
+      const from = typeof stamp === "number" && isFinite(stamp) ? stamp : -Infinity;
+      return Math.max(0, ended - Math.max(from, started));
+    },
+  };
+}
 
 async function rejects(promise) {
   try {
@@ -177,7 +214,10 @@ async function main() {
   check(/base is required/.test(String(noBase && noBase.message)), "and there is no default address to fall back to");
 
   fake.setHang(true);
-  const slow = createLogClient({ base, timeoutMs: 150 });
+  // `loop: null` — no watcher to ask, so this is the control case: a session
+  // that really goes quiet must still spend its budget and say so (the section
+  // after this one is what a watcher that saw a freeze changes).
+  const slow = createLogClient({ base, timeoutMs: 150, loop: null });
   const dead = await rejects(slow.read());
   check(dead !== null, "a session that never answers is an error, not a hang");
   check(dead && /no answer within 150ms/.test(dead.message), "the error says what it waited for");
@@ -186,6 +226,42 @@ async function main() {
   fake.setAnswer(() => ({ status: 200, raw: "not json" }));
   const junk = await rejects(log.read());
   check(junk instanceof TypeError, "a 200 that is not the contract is refused, not half-used");
+
+  // ---- 5. whose silence was it --------------------------------------------
+  //
+  // The device bug (0.2.12): the system froze the app with the answer to
+  // `GET /api/log` already in the tunnel's buffer, the 60s budget expired while
+  // nobody was running, and on resume the timer fired before the readable — the
+  // turn was failed over an answer it was holding. A watcher that saw the freeze
+  // makes the deadline re-arm instead.
+  fake.setAnswer(() => ({ status: 200, body: SNAPSHOT }));
+  fake.hold(true);
+  const notes = [];
+  const patient = createLogClient({ base, timeoutMs: 120, loop: frozeFor(5000), note: (line) => notes.push(line) });
+  const reading = patient.read();
+  await sleep(180); // past the budget: the timer expired with the answer unread
+  fake.release(); // the bytes were there all along
+  const behindTheFreeze = await reading;
+  check(same(behindTheFreeze, SNAPSHOT), "an answer waiting behind a freeze still arrives, whole: the deadline was re-armed, not spent");
+  check(notes.length >= 1, "the re-armed budget is said out loud, not silently forgiven");
+  check(
+    notes.length >= 1 &&
+      notes.every((line) =>
+        /^the app was not running for \d+\.\ds of the last \d+\.\ds: the request's silence was not the session's, waiting again$/.test(
+          line
+        )
+      ),
+    "…in one sentence, with both spans, and without blaming the session"
+  );
+
+  // a watcher that saw no freeze cannot launder a real silence
+  fake.setHang(true);
+  const quiet = [];
+  const credulous = createLogClient({ base, timeoutMs: 120, loop: { suspendedSince: () => 0 }, note: (l) => quiet.push(l) });
+  const deadSilence = await rejects(credulous.read());
+  check(deadSilence && /no answer within 120ms/.test(deadSilence.message), "a watcher that saw nothing changes nothing: the sentence is unchanged");
+  check(quiet.length === 0, "…and no budget is claimed to have been the platform's");
+  fake.setHang(false);
 
   fake.server.close();
   summary("log-client");

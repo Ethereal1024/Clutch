@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/loop-watch.ts and run `npm run build:host`.
-// source sha256: 7e24ad15098e2cce5fdd72287e76c696a5752f0c72cfa0ff0532ddc9c43aaadc
+// source sha256: 999ca286e950d3aa2992fbea5327238e5502ea758ad0082ee3a02011ef27bb1b
 
 "use strict";
 // whether the host was RUNNING — the one fact a timer cannot report about itself
@@ -47,6 +47,11 @@ const DEFAULT_THRESHOLD_MS = 2000;
 // the newest spans are what a report needs; an app frozen all day does not need
 // an unbounded audit trail, it needs the last few
 const DEFAULT_KEEP = 16;
+// How much of a silence may be the host's own event loop (a beat, a GC pause, a
+// slow flush) before it counts as a suspension. The same slack for every owner of
+// a deadline: the question these deadlines ask is "was this silence mine?", and a
+// different answer per caller would be three dialects of one fact.
+const SUSPENSION_SLACK_MS = 3000;
 // "706.3s" / "11m 46s" — the same shape a reader of the log will want in every
 // sentence that carries a span
 function describe(ms) {
@@ -55,6 +60,33 @@ function describe(ms) {
         return `${seconds.toFixed(1)}s`;
     const minutes = Math.floor(seconds / 60);
     return `${minutes}m ${Math.round(seconds - minutes * 60)}s`;
+}
+/**
+ * Was this silence the host's? The one question every deadline in the host asks
+ * on expiry, answered in one place so the four of them cannot drift apart.
+ *
+ * `since` is the stamp the deadline was measured from (when the request was sent,
+ * when the last byte arrived — whatever the owner calls activity) and `silence`
+ * is how long it has been quiet. The answer is the span the host spent NOT
+ * RUNNING inside that window, or 0 when the silence is the other party's to
+ * charge. Absence of a watcher (`null`, a harness with no loop of its own) is 0
+ * too: no evidence is not evidence of a freeze, and a real stall must keep the
+ * sentence it always had.
+ *
+ * @param {any} loop
+ * @param {number} since
+ * @param {number} silence
+ * @returns {number} ms of `silence` the host was not running for
+ */
+function suspensionHeld(loop, since, silence) {
+    if (!loop || typeof loop.suspendedSince !== "function")
+        return 0;
+    const held = loop.suspendedSince(since);
+    if (!(held > 0))
+        return 0;
+    if (held < silence - SUSPENSION_SLACK_MS)
+        return 0;
+    return held;
 }
 function createLoopWatch({ everyMs = DEFAULT_EVERY_MS, thresholdMs = DEFAULT_THRESHOLD_MS, keep = DEFAULT_KEEP, now = () => Date.now(), setTimer = setInterval, clearTimer = clearInterval, } = {}) {
     const spans = [];
@@ -140,4 +172,12 @@ function shared() {
     }
     return one;
 }
-module.exports = { createLoopWatch, shared, describe, DEFAULT_EVERY_MS, DEFAULT_THRESHOLD_MS };
+module.exports = {
+    createLoopWatch,
+    shared,
+    describe,
+    suspensionHeld,
+    SUSPENSION_SLACK_MS,
+    DEFAULT_EVERY_MS,
+    DEFAULT_THRESHOLD_MS,
+};
