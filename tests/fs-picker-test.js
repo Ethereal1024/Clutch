@@ -563,9 +563,14 @@ async function main() {
   setConnBusy(false);
   check(connectBtn.disabled === false && newConnectBtn.disabled === false,
     "when the attempt is over both are back");
-  check(/setConnBusy\(true\);/.test(fnBody("handleSshConnect")) &&
-    /finally \{\s*setConnBusy\(false\);/.test(fnBody("handleSshConnect")),
-    "the one place that runs an attempt is what flags it, and clears it either way");
+  const popupBody = fnBody("handleSshConnect");
+  check(/const mine = takeConnDoor\(/.test(popupBody) &&
+    popupBody.indexOf("freeConnDoor(mine)") > popupBody.indexOf("finally {"),
+    "the one place that runs an attempt is what flags it, and gives the door back either way " +
+    "(the busy flag IS the door: conn-flow.ts holds it, with a clock)");
+  check(/setConnBusy\(true\);/.test(fnBody("takeConnDoor")) &&
+    /setConnBusy\(false\);/.test(fnBody("freeConnDoor")),
+    "…and the flag is set and cleared in exactly those two places");
 
   // ---- 7b) the standing intent follows the CLAIM, not the hop ----
   // `clutch_ssh_connected` was written as soon as the tunnel came up, before the
@@ -734,8 +739,8 @@ async function main() {
     "and opening the picker on a saved host says it is the load's own step, not the reader's attempt");
   check(fnBody("handleSshConnect").includes('if (door === "bar") lastConn = {'),
     "the bar's Retry keeps the last attempt made from the bar: a popup attempt does not steal that press");
-  check(fnBody("handleSshConnect").includes("setConnBusy(false);\n    syncConnConnect();"),
-    "with the attempt's end, either door, settling the bar's door again");
+  check(fnBody("handleSshConnect").includes("freeConnDoor(mine);\n    syncConnConnect();"),
+    "with the attempt's end, either door, the door comes back and then the bar's door is settled");
 
   // ---- 8d) the doors are the picker's own: no dialog stands in front of it ----
   // An attempt used to be startable from behind a "connection lost" dialog, which

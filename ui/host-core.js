@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 9f379f2ed2cba561ef725e98ade6fcc0940274ff2484508e2a37ff55f95dd84f
+// source sha256: ba44c0866de2218df4e6e12d582032b75c53242fab971195625fe65290414eef
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -18,6 +18,10 @@ Object.defineProperty(exports, "__esModule", { value: true });
 //   log(...args)          => sink (tunnelLog on desktop)
 //   sessions              => pure supervisor HTTP client (supervisor-client.js;
 //                            injectable so tests can run the machine hermetically)
+//   clocks                { forwardMs, claimMs } — the two deadlines this machine
+//                         puts on a claim (see forwardWithin / backendClaims).
+//                         Injectable ONLY so a test can prove the bound without
+//                         waiting out the field's 20 s and 4 min.
 const defaultSessions = require("./supervisor-client");
 const { LOCAL_ID } = require("./executors");
 const os = require("os");
@@ -28,7 +32,7 @@ const { createJournal } = require("./journal");
 // session overrides the boot placeholder via `backend:base-changed`
 const BASE_CHANGED = "backend:base-changed";
 function createHostCore(deps) {
-    const { executors, log = () => { }, sessions = defaultSessions } = deps;
+    const { executors, log = () => { }, sessions = defaultSessions, clocks = {} } = deps;
     // per-SLOT backend state:
     //   `${winId}::${slotId}` -> {executor, remote, target, sessionId, url, ...}
     //
@@ -489,6 +493,59 @@ function createHostCore(deps) {
         };
         return wb;
     }
+    // ---- a forward that ANSWERS -------------------------------------------------
+    //
+    // Every other step of a claim has a clock of its own: starting a supervisor
+    // session times out at 35 s, the re-claim's heartbeat at 2 s, a session's stop
+    // has its release budget. The FORWARD had none — it is a local listener opened
+    // through the hop, and the hop's own open is a promise nobody bounded. So the
+    // one step that waits on a hop was the one with no way out, and a hop that had
+    // just been disconnected was exactly the hop that stopped answering: the claim
+    // stayed in flight forever, `backendClaims` handed that same promise to every
+    // later api:base, and the window's connect door — which reads "no base yet" as
+    // "still connecting" — stayed held. That is the field report (「一次断连之后，
+    // 后续重连全部失效，无法连接任何远程主机，重启后又可以」): one disconnect wedged
+    // every later claim, on every host, for the life of the process.
+    //
+    // A forward is not a question worth waiting on indefinitely: either a listener
+    // is up within FORWARD_DEADLINE_MS, or this endpoint cannot carry the session
+    // right now — a verdict the claim can act on ("doubt"/no-forward for a session
+    // that proved it is alive, an error for a start). A forward that arrives AFTER
+    // the deadline serves nobody and is closed here instead of being leaked.
+    const FORWARD_DEADLINE_MS = Number(clocks.forwardMs) > 0 ? Number(clocks.forwardMs) : 20000;
+    async function forwardWithin(ex, port, ms = FORWARD_DEADLINE_MS) {
+        let timer = null;
+        let won = false;
+        const ask = Promise.resolve().then(() => ex.forward(port));
+        const deadline = new Promise((_res, reject) => {
+            timer = setTimeout(() => reject(new Error(`the forward had not opened within ${Math.round(ms / 1000)} s`)), ms);
+            if (timer && typeof timer.unref === "function")
+                timer.unref();
+        });
+        try {
+            const fwd = await Promise.race([ask, deadline]);
+            won = true;
+            return fwd;
+        }
+        finally {
+            if (timer)
+                clearTimeout(timer);
+            if (!won) {
+                // a listener that was already on its way: nobody will dial it now
+                ask.then((f) => {
+                    if (!f || typeof f.close !== "function")
+                        return;
+                    try {
+                        f.close();
+                    }
+                    catch (e) {
+                        /* the deadline already owns the verdict */
+                    }
+                }, () => { } // a rejection the race has already reported
+                );
+            }
+        }
+    }
     // Ask ONE endpoint for a session and hold what it hands back. This is the whole
     // of "claim a session": the endpoint knows whether a supervisor has to be woken
     // first or whether the far side starts its own, and how a port here reaches a
@@ -531,7 +588,7 @@ function createHostCore(deps) {
             return { error: res.error };
         let fwd;
         try {
-            fwd = await ex.forward(res.port);
+            fwd = await forwardWithin(ex, res.port);
         }
         catch (e) {
             log(`[backend] slot ${key} session ${res.sessionId} forward failed: ${(e && e.message) || e}`);
@@ -589,7 +646,7 @@ function createHostCore(deps) {
             return { verdict: "gone" };
         let fwd;
         try {
-            fwd = await ex.forward(existing.sessionPort);
+            fwd = await forwardWithin(ex, existing.sessionPort);
         }
         catch (e) {
             log(`[backend] session ${existing.sessionId} forward failed: ${(e && e.message) || e}`);
@@ -778,23 +835,64 @@ function createHostCore(deps) {
         return attempt.url;
     }
     // one in-flight claim per SLOT: overlapping api:base calls (renderer boot,
-    // retries) must share a single session claim, not spawn two session children
-    const backendClaims = new Map(); // slotKey -> Promise<url|null>
+    // retries) must share a single session claim, not spawn two session children.
+    //
+    // A shared promise is a trap when it never settles, and it did: a claim waiting
+    // on a hop that had just been disconnected answered nobody, so every later
+    // api:base for that slot — every reconnect after the disconnect, for ANY host,
+    // since they all land on the same window slot — waited on the same dead promise
+    // while the window showed "connecting". So the row carries an identity now:
+    // { id, promise }. Whoever waits on it is answered within CLAIM_DEADLINE_MS
+    // whatever the body does, and on expiry the row is dropped ONLY if it is still
+    // this claim's (`held.id === mine`) — a newer claim that already replaced it is
+    // not deleted behind its back. The body is not cancelled: it has its own
+    // bounded clocks now (the forward is bounded in forwardWithin), and if it does
+    // finish later, what it installs is this slot's claim anyway.
+    const backendClaims = new Map(); // slotKey -> { id, promise }
+    const CLAIM_DEADLINE_MS = Number(clocks.claimMs) > 0
+        ? Number(clocks.claimMs)
+        : 240000; // far above the body's own sum of clocks: 2×35 s starts + 2×20 s forwards
+    const CLAIM_EXPIRED = { expired: true };
+    let claimSeq = 0;
     function ensureSlotBackend(wc, slotId = "", notify = false) {
         const key = slotKey(wc.id, slotId);
         const inflight = backendClaims.get(key);
         if (inflight)
-            return inflight;
-        const p = (async () => {
+            return inflight.promise;
+        const mine = ++claimSeq;
+        const body = (async () => {
             try {
                 return await claimSlotBackend(wc, slotId, notify);
             }
             finally {
-                backendClaims.delete(key);
+                const held = backendClaims.get(key);
+                if (held && held.id === mine)
+                    backendClaims.delete(key); // done (or threw): this slot may claim again
             }
         })();
-        backendClaims.set(key, p);
-        return p;
+        let timer = null;
+        const deadline = new Promise((resolve) => {
+            timer = setTimeout(() => {
+                const held = backendClaims.get(key);
+                if (held && held.id === mine)
+                    backendClaims.delete(key); // a wedged claim is not this slot's only future
+                resolve(CLAIM_EXPIRED);
+            }, CLAIM_DEADLINE_MS);
+            if (timer && typeof timer.unref === "function")
+                timer.unref();
+        });
+        const promise = Promise.race([body, deadline]).then((res) => {
+            if (timer)
+                clearTimeout(timer);
+            if (res !== CLAIM_EXPIRED)
+                return res;
+            log(`[backend] slot ${key} claim did not answer within ${Math.round(CLAIM_DEADLINE_MS / 1000)} s; ` +
+                "the slot is free to ask again");
+            return refuse(key, `claiming a session there did not answer within ${Math.round(CLAIM_DEADLINE_MS / 1000)} s; ` +
+                "the next attempt starts a new claim");
+        });
+        backendClaims.set(key, { id: mine, promise });
+        return promise;
     }
     // Every window's claim at once, WITHOUT asking any supervisor to exit (the
     // machine may still serve other windows — their sessions keep running on it).

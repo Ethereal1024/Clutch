@@ -593,6 +593,15 @@ const farTab = (machine) => ({ id: "tab-fix", path: "/w/fix-train.clc", name: "f
       localStorage: storage(),
       document: { dispatchEvent: () => true },
       setConnBusy: () => {},
+      // the attempt's DOOR (conn-flow.ts). Its own behaviour — the stall clock,
+      // the token, who may give it back — is driven for real by
+      // tests/conn-door-latch-test.js; here it is only the seam between this
+      // attempt and the page, so the stub is the whole of what this test needs.
+      takeConnDoor: () => 1,
+      freeConnDoor: () => true,
+      touchConnDoor: () => {},
+      pauseConnDoor: () => {},
+      resumeConnDoor: () => {},
       // the two surfaces a hop reports to: the door it names where it starts, and
       // the pane's own verdict when it is over (pane.ts is the bar's only writer)
       setFsConnecting: (...a) => calls.connecting.push(a),

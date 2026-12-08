@@ -127,7 +127,7 @@ function makeCore({ tunnel = { active: false, url: null }, over = {} } = {}) {
 
   const executors =
     over.executors || createExecutors({ tunnel: tunnelModule, local, log });
-  const core = createHostCore({ executors, log, sessions });
+  const core = createHostCore({ executors, log, sessions, clocks: over.clocks });
 
   // "a session was started on THIS machine": the base the supervisor client was
   // handed is the one and only tell — a local session is an ordinary session on
@@ -1116,6 +1116,74 @@ async function main() {
       "the far session was asked about through the hop that is up now",
     );
     assert.strictEqual(core.strandedCount(), 1, "the second machine's claim took its place, parked aside");
+  }
+
+  // 30. "one disconnect and NOTHING reconnects until the app is restarted" — the
+  //     field report, one level down. The hop that was just disconnected is a hop
+  //     that never answers, and the claim's FORWARD was the one step with no clock
+  //     of its own. Two things followed. The forward's promise never settled, so
+  //     the claim never answered; and `backendClaims` shared that dead promise with
+  //     every later api:base on the same slot — every reconnect after the
+  //     disconnect, on ANY host, since they all land on that slot — while the
+  //     window showed "connecting". The clocks below are the fix: the forward is
+  //     a bounded question (a verdict the claim can act on), and even a body
+  //     wedged anywhere else answers its caller and gives the slot back.
+  {
+    const forwardsSeen = [];
+    const openSessionForward = () => {
+      forwardsSeen.push("hung");
+      return new Promise(() => {}); // the hop that stopped answering: never settles
+    };
+    // (a) the forward's own clock: a hop that cannot open a listener is refused
+    const pinnedSessions = fakeSessions();
+    const a = makeCore({
+      tunnel: { active: true, url: FAR_BASE },
+      over: { sessions: pinnedSessions, openSessionForward, clocks: { forwardMs: 30 } },
+    });
+    const wa = fakeWin(30);
+    a.core.setSlotTarget(wa.id, "tab", { kind: "executor", target: FAR });
+    assert.strictEqual(
+      await Promise.race([a.core.ensureSlotBackend(wa, "tab"), sleep(3000).then(() => "HUNG")]),
+      null,
+      "a forward that never opens is refused, not awaited forever",
+    );
+    assert(
+      /forward/.test(a.core.slotStatus(wa.id, "tab").why),
+      "the refusal names the forward: " + a.core.slotStatus(wa.id, "tab").why,
+    );
+    assert(
+      a.state.logs.some((l) => /forward failed/.test(l) && /had not opened/.test(l)),
+      "the deadline is on the record: " + JSON.stringify(a.state.logs),
+    );
+
+    // (b) the claim's own clock: whatever wedges the body, the caller is answered
+    //     and the row is dropped, so the NEXT claim starts a new attempt instead
+    //     of joining a dead one forever
+    const b = makeCore({
+      tunnel: { active: true, url: FAR_BASE },
+      over: { openSessionForward, clocks: { forwardMs: 60, claimMs: 20 } },
+    });
+    const wb = fakeWin(31);
+    b.core.setSlotTarget(wb.id, "tab", { kind: "executor", target: FAR });
+    const before = forwardsSeen.length;
+    assert.strictEqual(
+      await Promise.race([b.core.ensureSlotBackend(wb, "tab"), sleep(3000).then(() => "HUNG")]),
+      null,
+      "a claim whose body is wedged still answers its caller",
+    );
+    assert(
+      b.state.logs.some((l) => /claim did not answer within/.test(l)),
+      "the give-up is on the record: " + JSON.stringify(b.state.logs),
+    );
+    assert.strictEqual(
+      await Promise.race([b.core.ensureSlotBackend(wb, "tab"), sleep(3000).then(() => "HUNG")]),
+      null,
+      "and the next attempt also answers",
+    );
+    assert(
+      forwardsSeen.length > before + 1,
+      "the next claim started a NEW attempt instead of joining the dead one: " + forwardsSeen.length,
+    );
   }
 
   console.log("host-core: all checks passed");

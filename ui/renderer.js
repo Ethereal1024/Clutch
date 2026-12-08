@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: ccd87b4292a26abcf02d76dedc8b0e0737d78d36ffaa3747a83de4f7f3833a93
+// sources sha256: 36cb230cff35e2ca224b54b425d2a86e3d3461dbd738c5d0b4de04614d44f667
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -5240,6 +5240,7 @@
     return s + " s";
   }
   function updateConnProgress(update) {
+    touchConnDoor();
     const stage = typeof update === "string" ? update : update && update.stage;
     const frac = update && typeof update === "object" && typeof update.frac === "number" ? Math.max(0, Math.min(1, update.frac)) : null;
     const bps = update && typeof update === "object" && typeof update.bps === "number" && update.bps > 0 ? update.bps : null;
@@ -5375,6 +5376,76 @@
       return "";
     }
   }
+  var CONN_STALL_MS = 12e4;
+  var connAttempts = 0;
+  var connDoor = 0;
+  var connStallTimer = null;
+  var connStallSay = null;
+  var connDoorPaused = false;
+  function armConnDoor(mine, say) {
+    if (connStallTimer) clearTimeout(connStallTimer);
+    connStallSay = typeof say === "function" ? say : null;
+    if (connDoorPaused) {
+      connStallTimer = null;
+      return;
+    }
+    connStallTimer = setTimeout(() => connDoorExpired(mine), CONN_STALL_MS);
+  }
+  function takeConnDoor(say) {
+    const mine = ++connAttempts;
+    connDoor = mine;
+    connDoorPaused = false;
+    setConnBusy(true);
+    armConnDoor(mine, say);
+    return mine;
+  }
+  function touchConnDoor() {
+    if (!connDoor || connDoorPaused) return;
+    armConnDoor(connDoor, connStallSay);
+  }
+  function pauseConnDoor() {
+    connDoorPaused = true;
+    if (connStallTimer) clearTimeout(connStallTimer);
+    connStallTimer = null;
+  }
+  function resumeConnDoor() {
+    connDoorPaused = false;
+    touchConnDoor();
+  }
+  function freeConnDoor(mine) {
+    if (connDoor !== mine) return false;
+    if (connStallTimer) clearTimeout(connStallTimer);
+    connStallTimer = null;
+    connStallSay = null;
+    connDoorPaused = false;
+    connDoor = 0;
+    setConnBusy(false);
+    return true;
+  }
+  function connDoorExpired(mine) {
+    connStallTimer = null;
+    if (connDoor !== mine) return;
+    const say = connStallSay;
+    connStallSay = null;
+    connDoor = 0;
+    connDoorPaused = false;
+    setConnBusy(false);
+    if (say) {
+      try {
+        say();
+      } catch (e) {
+      }
+    }
+    syncConnConnect();
+  }
+  function giveUpSentence(host, statusEl, door) {
+    if (door === "load") return;
+    setFsConnectError(
+      `connection failed: nothing came back from ${host} and this attempt was given up on; connect again`,
+      statusEl,
+      door
+    );
+  }
   async function handleSshConnect(host, user, port, statusEl, door, opts = {}) {
     const dial = typeof opts.dial === "function" ? opts.dial : (cfg) => window.clutchTunnel.connect(cfg);
     if (!window.clutchTunnel) {
@@ -5390,12 +5461,14 @@
       return;
     }
     if (door === "bar") lastConn = { host, user, port, statusEl, dial };
-    setConnBusy(true);
-    setFsConnecting(host, statusEl, door);
+    const mine = takeConnDoor(() => giveUpSentence(host, statusEl, door));
     try {
+      setFsConnecting(host, statusEl, door);
       let res = await dial({ host, user, port: Number(port) });
       if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
+        pauseConnDoor();
         const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
+        resumeConnDoor();
         if (!pw) {
           setFsConnectError("connection cancelled", statusEl, door);
           return;
@@ -5430,7 +5503,7 @@
     } catch (e) {
       setFsConnectError("connection failed: " + e.message, statusEl, door);
     } finally {
-      setConnBusy(false);
+      freeConnDoor(mine);
       syncConnConnect();
     }
   }
@@ -5443,13 +5516,15 @@
       return "this shell cannot open an SSH tunnel";
     }
     if (connBusy) return "another connection is already in progress";
-    setConnBusy(true);
-    setFsConnecting(host, null, "load");
+    const mine = takeConnDoor(null);
     let up = false;
     try {
+      setFsConnecting(host, null, "load");
       let res = await window.clutchTunnel.connect({ host, user, port, endpoint: true });
       if (!res.ok && (res.code === "auth" || res.code === "auth-passphrase")) {
+        pauseConnDoor();
         const pw = await showPasswordPrompt("Password / key passphrase for " + user + "@" + host);
+        resumeConnDoor();
         if (!pw) return "connection cancelled";
         res = await window.clutchTunnel.connect({ host, user, port, password: pw, endpoint: true });
       }
@@ -5464,10 +5539,15 @@
     } catch (e) {
       return "connection failed: " + (e && e.message || e);
     } finally {
-      paneHopSettled(up);
-      activeConnStatus = null;
-      activeDoor = "";
-      setConnBusy(false);
+      const freed = freeConnDoor(mine);
+      try {
+        paneHopSettled(up);
+      } catch (e) {
+      }
+      if (freed || activeConnStatus === null) {
+        activeConnStatus = null;
+        activeDoor = "";
+      }
       syncConnConnect();
     }
   }
