@@ -247,7 +247,7 @@ async function main() {
   check(
     notes.length >= 1 &&
       notes.every((line) =>
-        /^the app was not running for \d+\.\ds of the last \d+\.\ds: the request's silence was not the session's, waiting again$/.test(
+        /^the engine was not running for \d+\.\ds of the last \d+\.\ds: the request's silence was not the session's, waiting again$/.test(
           line
         )
       ),

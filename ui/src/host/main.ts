@@ -158,6 +158,21 @@ function runFailure(err, where?): { ok: false; error: string; code: string | nul
   return { ok: false, error, code: (err && err.code) || null, owner: (err && err.owner) || null };
 }
 
+// What to do with the turn once its session has been re-bound after an outage.
+//
+// The loop's two entry points are not interchangeable on an open turn: `run(task)`
+// writes the task as the turn's NEXT user_message (ui/src/host/run.ts run()), so
+// re-asking after a mid-turn outage would put the reader's sentence on the log a
+// second time. `drive()` continues whatever the log holds open, and is exactly the
+// move the page already makes by hand ("继续"). The fold is the authority on which
+// one applies: `state()` answers the phase, and any phase that is not "idle" is a
+// turn that is still open on the log.
+function resumeMove(state): "run" | "drive" | null {
+  const phase = state && state.phase;
+  if (typeof phase !== "string") return null; // no answer is not an answer
+  return phase === "idle" ? "run" : "drive";
+}
+
 // Tell the session a window is on what THIS client runs (ui/plugin-link.js).
 //
 // Only a session that runs on ANOTHER machine is told. A plugin runs where the
@@ -1187,6 +1202,78 @@ if (!app.requestSingleInstanceLock()) {
     // already has a wheel on the turn — never "another window runs the
     // project", which is the session's own refusal and arrives as
     // `run_elsewhere` (ui/src/host/run-session.ts hold()).
+    // ---- a turn whose session went away while the engine was not running ----
+    //
+    // Field report, 0.2.13 on a real phone: two platform freezes (8m 57s and
+    // 6m 37s) with a turn open, and both came back as `run failed: fetch failed`.
+    // Nothing was wrong with the model: the far session's lease lapsed while no
+    // beat could be sent (120 s), the supervisor reaped it at its own 300 s
+    // window, and the first request after the freeze met a forward whose far side
+    // was gone. Node says only "fetch failed", the loop's turn died of it, and the
+    // user's only recovery was to close the app.
+    //
+    // 0.2.13 re-armed a DEADLINE that expired inside a freeze (loop-watch). This
+    // failure has no deadline to re-arm — a refused connection is answered at
+    // once, so there is no silence to charge to the platform. What it has instead
+    // is a recovery the host already knows how to perform: the same one
+    // `ensureRunInstance` performs when the FIRST request of a turn cannot reach
+    // the session — drop the dead forward, re-bind the claim to a live session,
+    // ask for the base again. The difference is that here the turn is already
+    // open, so it is DRIVEN (resumeMove) rather than opened a second time.
+    //
+    // One attempt, and only for a transport failure: an answer carrying a status
+    // is the session's verdict about the turn (run_elsewhere, project_mismatch),
+    // and re-driving that would put a second wheel on somebody else's work.
+    const RECENT_SPAN_MS = 120_000; // a span this fresh is the outage being recovered from
+    async function redriveAfterOutage(wc, slotId, payload, inst, err) {
+      if (!unreachableSession(err)) return null;
+      const key = slotKey(wc.id, slotId);
+      // name the platform when the watcher can: a sentence that says "the app was
+      // not running for 6m 37s" is the difference between a mystery and a fact
+      let why = `the session answered nothing (${(err && err.message) || err})`;
+      try {
+        const spans = loopWatch.shared().spans();
+        const last = spans.length ? spans[spans.length - 1] : null;
+        if (last && Date.now() - last.to <= RECENT_SPAN_MS) {
+          why = `the engine was not running for ${loopWatch.describe(last.ms)}: the session it was using was reaped`;
+        }
+      } catch (e) {
+        /* a watcher that cannot answer changes the wording, not the recovery */
+      }
+      tunnelLog(`[run] slot ${key}: ${why}; re-binding and resuming the turn`);
+      // The old instance must not look like a live driver to the builder: it is
+      // driving a session that is gone, and ensureRunInstance REUSES a driving
+      // instance instead of rebuilding it on the new base.
+      inst.driving = false;
+      hostCore.dropSlotForward(wc.id, slotId);
+      let base;
+      try {
+        base = await hostCore.ensureSlotBackend(wc, slotId);
+      } catch (e) {
+        return null;
+      }
+      if (!base) return null;
+      const got = await ensureRunInstance(wc, slotId, payload);
+      if (got.error || !got.inst) return null;
+      const fresh = got.inst;
+      fresh.driving = true;
+      try {
+        const move = resumeMove(await fresh.run.state());
+        const asked = String((payload && payload.task) || "");
+        // a turn that is gone from the log has nothing to drive, and re-asking is
+        // only this caller's move when it has the words to ask with
+        if (!move || (move === "run" && !asked)) return null;
+        const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
+        tunnelLog(`[run] slot ${key}: the turn was resumed after the outage`);
+        return { ok: true, result };
+      } catch (e) {
+        tunnelLog(`[run] slot ${key}: the turn could not be resumed (${(e && e.message) || e})`);
+        return null;
+      } finally {
+        fresh.driving = false;
+      }
+    }
+
     const refuseIfDriving = (inst) =>
       inst && inst.driving
         ? { ok: false, error: "this window is already driving this turn", code: "run_active" }
@@ -1258,8 +1345,22 @@ if (!app.requestSingleInstanceLock()) {
       if (taken) return taken;
       try {
         inst.driving = true;
-        const result = await inst.run.drive();
-        return { ok: true, result };
+        try {
+          const result = await inst.run.drive();
+          return { ok: true, result };
+        } catch (err) {
+          // the session went away under a platform freeze: resume the open turn
+          // rather than charge the outage to the turn (see redriveAfterOutage)
+          const resumed = await redriveAfterOutage(
+            e.sender,
+            slotId,
+            { mode: inst.mode, project: inst.project },
+            inst,
+            err
+          );
+          if (resumed) return resumed;
+          throw err;
+        }
       } catch (err) {
         return runFailure(err, { winId: e.sender.id, slotId });
       } finally {
@@ -1288,8 +1389,22 @@ if (!app.requestSingleInstanceLock()) {
       if (taken) return taken;
       try {
         got.inst.driving = true;
-        const result = await got.inst.run.run(task);
-        return { ok: true, result };
+        try {
+          const result = await got.inst.run.run(task);
+          return { ok: true, result };
+        } catch (err) {
+          // the same outage rule as run:drive — the message the user pressed Run
+          // with is already on the log, so the turn is driven, not re-asked
+          const resumed = await redriveAfterOutage(
+            e.sender,
+            slotId,
+            { mode: (payload && payload.mode) || got.inst.mode, project: (payload && payload.project) || got.inst.project, task },
+            got.inst,
+            err
+          );
+          if (resumed) return resumed;
+          throw err;
+        }
       } catch (err) {
         return runFailure(err, { winId: e.sender.id, slotId });
       } finally {

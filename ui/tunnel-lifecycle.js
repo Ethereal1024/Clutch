@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: b00930e41241e746ad1b03046ac549076f8cc6b879f52549e798c73834a5ab8f
+// source sha256: f80d90dd0137279168d0a83e70e9c364a1ef0e11ce646c972477bab209e20706
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -18,7 +18,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 const net = require("net");
 const { tunnelLog, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
-const { freePort, listen, waitForServer, probeServer } = require("./tunnel-net");
+const { freePort, listen, waitForServer, probeServer, joinSocket } = require("./tunnel-net");
 // ---- the instance ----
 // One bound tunnel's teardown, session forwards and healing. The state, the wire
 // and the far side's bootstrap all come from `ctx`, and the exec bridge is this
@@ -222,7 +222,9 @@ function attach(ctx) {
                     // the far side answered THROUGH this hop: the freshest evidence there is
                     // that the wire is alive and the port behind it serves
                     noteOk("the far side answered through a forwarded port");
-                    sock.pipe(stream).pipe(sock);
+                    // one end dies, both die — a reaped session answers EPIPE on the next
+                    // write as an event on the stream, which must not reach the process
+                    joinSocket(sock, stream);
                 });
             }
             catch (e) {

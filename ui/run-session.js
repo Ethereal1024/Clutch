@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-session.ts and run `npm run build:host`.
-// source sha256: 42143b1fadcecfd27d715fd4f32fbfc5cc85cc906e52aa78a63e78e658fb8704
+// source sha256: cfca34781d4bd7c2a32ba4ef5e5a01de7fbc11383e595c5bcec8a487d190334e
 
 // Composition root for one session's run loop (P3-2 wiring).
 //
@@ -85,7 +85,7 @@ async function fetchJson(url, { timeoutMs, loop, note }) {
             const held = loopWatch.suspensionHeld(loop, since, silence);
             if (held > 0) {
                 if (typeof note === "function") {
-                    note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                    note(`the engine was not running for ${loopWatch.describe(held)} of the last ` +
                         `${loopWatch.describe(silence)}: the request's silence was not the session's, waiting again`);
                 }
                 since = Date.now();
@@ -348,7 +348,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
                 const silence = Date.now() - since;
                 const held = loopWatch.suspensionHeld(watch, since, silence);
                 if (held > 0) {
-                    say(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                    say(`the engine was not running for ${loopWatch.describe(held)} of the last ` +
                         `${loopWatch.describe(silence)}: the run claim gets its budget again`);
                     since = Date.now();
                     arm();

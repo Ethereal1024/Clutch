@@ -187,4 +187,69 @@ api.runFailure(new TypeError("fetch failed"), { winId: 7, slotId: 12 });
 check(drops.length === 2 && drops[0][1] === "" && drops[1][1] === "",
   "a slot id that is not a string IS the window's default slot: one rule, in the one place that knows it");
 
+// ---- 3. a turn whose session was REAPED mid-flight: resume it, don't bury it ----
+//
+// Field report, 0.2.13 on a real phone: two platform freezes (8m 57s, 6m 37s) with
+// a turn open. The far session's 120 s lease lapsed while no beat could be sent,
+// the supervisor reaped it, and the first request after the freeze met a forward
+// whose far side was gone — "fetch failed", answered at once, so there was no
+// silence to charge to the platform (loop-watch had nothing to re-arm). The turn
+// died with a sentence about the socket, and the user's only recovery was to close
+// the app.
+//
+// The recovery the host already knew is now applied to an OPEN turn: drop the dead
+// forward, re-bind the claim, and continue the turn instead of re-opening it.
+const REPAIR = slicer(MAIN).fnBody("redriveAfterOutage");
+check(/async function redriveAfterOutage\(/.test(REPAIR) && /if \(!unreachableSession\(err\)\)\s*return null;/.test(REPAIR),
+  "the outage repair exists and is gated on the classifier: only a transport failure is an outage — an answer carrying a status is the session's verdict about the turn");
+const order = [
+  "inst.driving = false", // before the builder: it REUSES a driving instance
+  "hostCore.dropSlotForward(wc.id, slotId)", // the forward whose far side was reaped
+  "hostCore.ensureSlotBackend(wc, slotId)", // re-bind the claim to a live session
+  "ensureRunInstance(wc, slotId, payload)", // an instance on THAT base
+  "fresh.driving = true",
+  "resumeMove(await fresh.run.state())", // the log decides: drive or ask again
+].map((s) => REPAIR.indexOf(s));
+check(order.every((i) => i >= 0) && order.every((i, n) => n === 0 || i > order[n - 1]),
+  "…and it performs the recovery in the only order that works: clear the driving flag, drop the forward, re-bind, rebuild — because ensureRunInstance reuses a driving instance instead of rebuilding it on the new base");
+check((REPAIR.match(/dropSlotForward/g) || []).length === 1 && (REPAIR.match(/ensureSlotBackend/g) || []).length === 1,
+  "one attempt, not a loop: a repair that retried would keep a turn waiting on a device that may not come back at all");
+check(/the session it was using was reaped/.test(REPAIR) && /the engine was not running for/.test(REPAIR),
+  "and the tunnel log names what happened — the platform's silence (loop-watch's span) and the reaping — instead of a bare 'fetch failed'");
+
+// The turn is RESUMED, never re-asked: run(task) appends the task as the turn's
+// next user_message (ui/src/host/run.ts), so re-asking after a mid-turn outage
+// would put the reader's sentence on the log twice. drive() continues what the log
+// holds open — the same move the page makes by hand ("继续"). resumeMove is the
+// whole rule, sliced from the real source.
+const RESUME_MOVE = slicer(MAIN_SRC).fnBody("resumeMove");
+check(/phase === "idle" \? "run" : "drive"/.test(RESUME_MOVE),
+  "resumeMove's rule is one line: an idle log has nothing open to continue, anything else does");
+const resumeMove = (0, eval)(runnableSnippet("(function () {" + RESUME_MOVE + "\nreturn resumeMove;\n})()"));
+check(typeof resumeMove === "function", "the rule itself was sliced out of ui/src/host/main.ts and is what runs below");
+check(resumeMove({ phase: "idle" }) === "run",
+  "an idle fold means the turn is over (or never opened): this caller has to ask again, and only it has the words");
+for (const phase of ["driving", "waiting", "reading", "paused"]) {
+  check(resumeMove({ phase }) === "drive", `a fold in "${phase}" is a turn still open on the log: it is DRIVEN, never re-asked`);
+}
+for (const state of [null, undefined, {}, { phase: null }, { phase: 7 }, "driving"]) {
+  check(resumeMove(state) === null, `${JSON.stringify(state)} is no answer about the turn — and no answer is not an answer`);
+}
+check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAIR),
+  "a turn that is gone from the log is left to fail on its own error, and re-asking happens only when the caller brought the words");
+
+// Both entry points that can be hit mid-turn go through it: `run:drive` (the page's
+// retry of an attempt whose reply never landed) and `run:run` (another task on a
+// turn the fold still holds open). `run:start` opens a turn and is already covered
+// by the instance builder's own re-claim.
+check((MAIN.match(/await redriveAfterOutage\(/g) || []).length === 2,
+  "exactly the two mid-turn entry points fall back to the repair — start is not one of them");
+check(/const resumed = await redriveAfterOutage\(e\.sender, slotId, \{ mode: inst\.mode, project: inst\.project \}, inst, err\);/.test(MAIN) &&
+  /if \(resumed\)\s*return resumed;/.test(MAIN) &&
+  /const resumed = await redriveAfterOutage\(e\.sender, slotId, \{ mode: \(payload && payload\.mode\) \|\| got\.inst\.mode/.test(MAIN),
+  "and both hand it the same claim the instance was built with, so the re-bound session is the same project (and the run path keeps the task it was asked with)");
+const driveSite = MAIN.slice(MAIN.indexOf("await inst.run.drive()"), MAIN.indexOf("await inst.run.drive()") + 700);
+check(/catch \(err\)/.test(driveSite) && /if \(resumed\)\s*return resumed;\s*throw err;/.test(driveSite),
+  "a repair that could not finish rethrows the ORIGINAL error: the page then shows the real reason instead of an invented one");
+
 summary("run-unreachable");

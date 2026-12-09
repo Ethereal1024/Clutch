@@ -14,7 +14,7 @@
 
 const net = require("net");
 const { tunnelLog, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
-const { freePort, listen, waitForServer, probeServer } = require("./tunnel-net");
+const { freePort, listen, waitForServer, probeServer, joinSocket } = require("./tunnel-net");
 
 // ---- the instance ----
 // One bound tunnel's teardown, session forwards and healing. The state, the wire
@@ -221,7 +221,9 @@ function forwardServer(remotePort) {
         // the far side answered THROUGH this hop: the freshest evidence there is
         // that the wire is alive and the port behind it serves
         noteOk("the far side answered through a forwarded port");
-        sock.pipe(stream).pipe(sock);
+        // one end dies, both die — a reaped session answers EPIPE on the next
+        // write as an event on the stream, which must not reach the process
+        joinSocket(sock, stream);
       });
     } catch (e) {
       tunnelLog("[forward] forwardOut threw: " + ((e && e.message) || e));

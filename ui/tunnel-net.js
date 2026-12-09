@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-net.ts and run `npm run build:host`.
-// source sha256: 2e64823767ceae556dd695cc695c44329246734a8cb0dda40e1d54552d6d53fd
+// source sha256: 098df18b76c1e48534f9863e60e574eb3eceaaffb4cb0e0557cc4e74ff6e5e87
 
 "use strict";
 // loopback plumbing — free ports, listening sockets, health polls
@@ -182,6 +182,33 @@ function settleClock(stallMs, ceilingMs) {
         why: () => why,
     };
 }
+// ---- a local socket joined to a far stream: one end dies, both die ----------
+//
+// Both forwards in this tree are this shape: a local listener accepts a request,
+// ssh2 hands back a channel to the far port, and the two are piped together. What
+// a pipe does NOT do is own its ends. When the far side has been reaped — a
+// supervisor dropping a session whose 120 s lease lapsed while the phone was
+// frozen — the stream still accepts a write and answers EPIPE as an 'error'
+// EVENT: thrown at the PROCESS, not at the request that caused it, so the host
+// dies with no sentence in the log while the request's own socket stays open with
+// nothing reading it. Wiring both ends ends the pair on the first close or error
+// in either direction, so the request fails on its own socket and the host lives.
+function joinSocket(sock, stream) {
+    const end = () => {
+        if (sock && typeof sock.destroy === "function")
+            sock.destroy();
+        if (stream && typeof stream.destroy === "function")
+            stream.destroy();
+    };
+    for (const s of [sock, stream]) {
+        if (!s || typeof s.on !== "function")
+            continue;
+        s.on("error", end);
+        s.on("close", end);
+    }
+    sock.pipe(stream).pipe(sock);
+    return end;
+}
 module.exports = {
     freePort,
     listen,
@@ -189,4 +216,5 @@ module.exports = {
     probeServer,
     probeSupervisorShape,
     settleClock,
+    joinSocket,
 };

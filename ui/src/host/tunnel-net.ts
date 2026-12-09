@@ -171,6 +171,31 @@ function settleClock(stallMs, ceilingMs) {
   };
 }
 
+// ---- a local socket joined to a far stream: one end dies, both die ----------
+//
+// Both forwards in this tree are this shape: a local listener accepts a request,
+// ssh2 hands back a channel to the far port, and the two are piped together. What
+// a pipe does NOT do is own its ends. When the far side has been reaped — a
+// supervisor dropping a session whose 120 s lease lapsed while the phone was
+// frozen — the stream still accepts a write and answers EPIPE as an 'error'
+// EVENT: thrown at the PROCESS, not at the request that caused it, so the host
+// dies with no sentence in the log while the request's own socket stays open with
+// nothing reading it. Wiring both ends ends the pair on the first close or error
+// in either direction, so the request fails on its own socket and the host lives.
+function joinSocket(sock, stream) {
+  const end = () => {
+    if (sock && typeof sock.destroy === "function") sock.destroy();
+    if (stream && typeof stream.destroy === "function") stream.destroy();
+  };
+  for (const s of [sock, stream]) {
+    if (!s || typeof s.on !== "function") continue;
+    s.on("error", end);
+    s.on("close", end);
+  }
+  sock.pipe(stream).pipe(sock);
+  return end;
+}
+
 module.exports = {
   freePort,
   listen,
@@ -178,4 +203,5 @@ module.exports = {
   probeServer,
   probeSupervisorShape,
   settleClock,
+  joinSocket,
 };

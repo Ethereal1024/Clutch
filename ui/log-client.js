@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/log-client.ts and run `npm run build:host`.
-// source sha256: dc95024cb071230c9c551f77a1db8fe01e9acbcc9859d0514dbbd9e01fa6ee8a
+// source sha256: 962e6b2d6df1e65fe394fa2c63e27e713207c627f6d60c7592e6a41c7e5e9c97
 
 // The session machine's .clc, seen from here: ui/run.js's log ports over HTTP (P2).
 //
@@ -79,7 +79,7 @@ async function call(url, { method, body, timeoutMs, loop, note, }) {
             const held = loopWatch.suspensionHeld(loop, since, silence);
             if (held > 0) {
                 if (typeof note === "function") {
-                    note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                    note(`the engine was not running for ${loopWatch.describe(held)} of the last ` +
                         `${loopWatch.describe(silence)}: the request's silence was not the session's, waiting again`);
                 }
                 since = Date.now();

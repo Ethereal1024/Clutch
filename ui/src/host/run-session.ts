@@ -90,7 +90,7 @@ async function fetchJson(
       if (held > 0) {
         if (typeof note === "function") {
           note(
-            `the app was not running for ${loopWatch.describe(held)} of the last ` +
+            `the engine was not running for ${loopWatch.describe(held)} of the last ` +
               `${loopWatch.describe(silence)}: the request's silence was not the session's, waiting again`
           );
         }
@@ -391,7 +391,7 @@ async function createSessionRun({
         const held = loopWatch.suspensionHeld(watch, since, silence);
         if (held > 0) {
           say(
-            `the app was not running for ${loopWatch.describe(held)} of the last ` +
+            `the engine was not running for ${loopWatch.describe(held)} of the last ` +
               `${loopWatch.describe(silence)}: the run claim gets its budget again`
           );
           since = Date.now();

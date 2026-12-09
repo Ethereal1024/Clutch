@@ -158,8 +158,8 @@ function fakeSession() {
   });
 }
 
-const NOT_THE_SESSION = /^the app was not running for \d+\.\ds of the last \d+\.\ds: the request's silence was not the session's, waiting again$/;
-const CLAIM_BUDGET = /^the app was not running for \d+\.\ds of the last \d+\.\ds: the run claim gets its budget again$/;
+const NOT_THE_SESSION = /^the engine was not running for \d+\.\ds of the last \d+\.\ds: the request's silence was not the session's, waiting again$/;
+const CLAIM_BUDGET = /^the engine was not running for \d+\.\ds of the last \d+\.\ds: the run claim gets its budget again$/;
 
 async function main() {
   // ---- 1. construction, frozen: the deadline is re-armed, the session builds ----

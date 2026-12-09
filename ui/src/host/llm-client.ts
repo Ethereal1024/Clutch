@@ -304,7 +304,7 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
       const held = loopWatch.suspensionHeld(loop, lastActivity, CONNECT_TIMEOUT_MS);
       if (held > 0) {
         if (typeof note === "function") {
-          note(`the app was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
+          note(`the engine was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
         }
         connectDeadline();
         return;
@@ -393,7 +393,7 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
       if (held > 0) {
         if (typeof note === "function") {
           note(
-            `the app was not running for ${loopWatch.describe(held)} of the last ` +
+            `the engine was not running for ${loopWatch.describe(held)} of the last ` +
               `${loopWatch.describe(silence)}: the read budget was not the provider's to spend, listening again`
           );
         }

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-connect.ts and run `npm run build:host`.
-// source sha256: c3dce9cf0187c6b967ec03360c601d0b85328ed545b502eb8961dbb888d42643
+// source sha256: de5956e23f234e5b88dcbc6b48bc66b2b4e36df24834f15497a3a75d613cda29
 
 "use strict";
 // one connect attempt — auth, the forwards, the health gate
@@ -16,7 +16,7 @@ const path = require("path");
 const fs = require("fs");
 const { Client } = require("ssh2");
 const { tunnelLog, tunnelId, held, name, adoptPrimary, REMOTE_API_PORT, CONNECT_TIMEOUT_MS, channelFor } = require("./tunnel-core");
-const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock } = require("./tunnel-net");
+const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock, joinSocket } = require("./tunnel-net");
 const { getSshSecret, saveSshSecret, forgetSshSecret } = require("./settings-mirror");
 const sshAuth = require("./ssh-auth");
 // ---- the instance ----
@@ -1013,7 +1013,10 @@ function attach(ctx) {
                     // an answered forward: the hop is carrying traffic right now, which is the
                     // strongest evidence there is that the wire and the far port are both alive
                     noteOk("the far side answered through the forward");
-                    sock.pipe(stream).pipe(sock);
+                    // the same rule as the session forwards: a forward whose far side was
+                    // reaped answers EPIPE on the next write, and that is the request's
+                    // failure to have — never the process's
+                    joinSocket(sock, stream);
                 });
             }
             catch (e) {

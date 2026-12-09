@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/llm-client.ts and run `npm run build:host`.
-// source sha256: 41853fb382ab4c25e1b5924826401721fbba55f75e4859cfe46a8774a844a688
+// source sha256: 00508a2da78e8f37a94f971552645e31a9b67d089be5348cc10efb92e8749448
 
 "use strict";
 // The model client — what agent/llm/ was, now on the side that actually has a
@@ -290,7 +290,7 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
             const held = loopWatch.suspensionHeld(loop, lastActivity, CONNECT_TIMEOUT_MS);
             if (held > 0) {
                 if (typeof note === "function") {
-                    note(`the app was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
+                    note(`the engine was not running for ${loopWatch.describe(held)} while connecting: the route gets its budget again`);
                 }
                 connectDeadline();
                 return;
@@ -385,7 +385,7 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
             const held = loopWatch.suspensionHeld(loop, lastActivity, silence);
             if (held > 0) {
                 if (typeof note === "function") {
-                    note(`the app was not running for ${loopWatch.describe(held)} of the last ` +
+                    note(`the engine was not running for ${loopWatch.describe(held)} of the last ` +
                         `${loopWatch.describe(silence)}: the read budget was not the provider's to spend, listening again`);
                 }
                 lastActivity = Date.now();

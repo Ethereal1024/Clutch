@@ -112,7 +112,7 @@ async function main() {
       });
       const events = await collect(client);
       const finish = events[events.length - 1];
-      check(!events.some((e) => e.type === "retry"), "the turn is not redialled: nothing failed, the app was not running");
+      check(!events.some((e) => e.type === "retry"), "the turn is not redialled: nothing failed, the engine was not running");
       check(
         events.filter((e) => e.type === "text").map((e) => e.delta).join("") === "the answer arrives late",
         "the answer the socket was holding arrives WHOLE (the response was never destroyed)"
@@ -125,7 +125,7 @@ async function main() {
       check(notes.length === 1, "exactly one note was written for the re-armed budget");
       check(
         notes.length === 1 &&
-          /^the app was not running for \d+\.\ds of the last \d+\.\ds: the read budget was not the provider's to spend, listening again$/.test(
+          /^the engine was not running for \d+\.\ds of the last \d+\.\ds: the read budget was not the provider's to spend, listening again$/.test(
             notes[0]
           ),
         "…and it says what happened, with both spans, in one sentence a reader can act on"

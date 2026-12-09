@@ -12,7 +12,7 @@ const path = require("path");
 const fs = require("fs");
 const { Client } = require("ssh2");
 const { tunnelLog, tunnelId, held, name, adoptPrimary, REMOTE_API_PORT, CONNECT_TIMEOUT_MS, channelFor } = require("./tunnel-core");
-const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock } = require("./tunnel-net");
+const { freePort, listen, waitForServer, probeServer, probeSupervisorShape, settleClock, joinSocket } = require("./tunnel-net");
 const { getSshSecret, saveSshSecret, forgetSshSecret } = require("./settings-mirror");
 const sshAuth = require("./ssh-auth");
 
@@ -1054,7 +1054,10 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
         // an answered forward: the hop is carrying traffic right now, which is the
         // strongest evidence there is that the wire and the far port are both alive
         noteOk("the far side answered through the forward");
-        sock.pipe(stream).pipe(sock);
+        // the same rule as the session forwards: a forward whose far side was
+        // reaped answers EPIPE on the next write, and that is the request's
+        // failure to have — never the process's
+        joinSocket(sock, stream);
       });
     } catch (e) {
       tunnelLog("[error] forwardOut threw: " + ((e && e.message) || e));
