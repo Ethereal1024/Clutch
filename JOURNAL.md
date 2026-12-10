@@ -390,3 +390,37 @@ dmg / win / pylibs-matrix / pylibs-index / android-apk   skipped
 
 1. **快闸**：`verify` 的第一批步骤里新增「Verify the tag carries a note」——`git cat-file -t refs/tags/$GITHUB_REF_NAME` 必须是 `tag`，note 不能为空。同一个事实，从「15 分钟后在第 13 步」搬到「几秒内、所有 job 的上游」。tag 事件的 checkout 取的就是 tag ref 本身，所以它读的是远端真正存着的东西。
 2. **手闸**：`scripts/release-tag.sh`——用 HEAD 的 message 做 note 建 annotate tag，建完把 `cat-file -t` 读回来验证，再（`--push` 时）推 master + tag。工作树脏、VERSION 与 tag 不一致、tag 已存在，三种情况直接拒。
+
+## 15. 0.2.19：hop 死了没人收走页面手里那份 base，也没人还它一个入口
+
+真机报告（同一句话，这是第二次）：手机端连接断开后**发不出任何消息**，也**没有重连入口**，只能退出 App 重进。上一次修的是 `driving` 泄漏（§14），症状看着像，根因不是同一个。
+
+### 根因：三种「沉默」叠在一起
+
+1. **没有任何 host 播报过 null base**。`ui/src/host/host-core.ts` 的 `notifyBase()` 只在 :414/:433/:698/:852 被调用，四处**都带 URL**；回落到 null 的那条路只有 `releaseTunnelBackends()`，而它只做 `wb.detach()`（sessionClaim 里 URL 走、sessionId 与 port 留着），**不发 `BASE_CHANGED`**。所以 hop 死亡时，host 自己的账本已经清了，页面却什么都没听到。
+2. **手机那条广播在没人听的时候直接丢掉**。`android/host/src/bridge-server.ts` 的 `bus.broadcast` 开头是 `if (sseClients.size === 0) return`。而 Android 在 App 进后台时会冻结整个 renderer（引擎还活着，靠前台服务，重拨阶梯也还在跑）——断线往往就发生在这一段。帧发出去了，没有听众，落地即弃。
+3. **页面把 base 当「自己记得的事」，而不是「问出来的事」**。这是前两条能变成死胡同的原因：`state.apiBase` 只由 push 改，没有一路是「我醒了，问问 host 现在还有没有这个 session」。
+
+### 症状链，逐条对得上
+
+1. 页面手里是陈旧 `state.apiBase`。`ui/src/renderer/conn-store.ts` 的 `on` 由 `browsedOn.base === state.apiBase` 算出 → `connOnValue` 被赋值 → `connTarget()` 返回 `""` → `#conn-connect` 是 **disabled**；列表里选中的又正是同一项（再点不触发 change）；`ui/src/renderer/conn-flow.ts` 的 `connConnect` 见 `v === connOnValue` 就静默 return。三步合起来就是「没有重连入口」。
+2. 发送被 host 拒：`[backend] slot 1 has no endpoint to claim on: no hop is serving it and this build has no local mode`（host-core:718）。transcript 里只落一行 `run failed`，没有门。
+3. 页面侧本来唯一能清 base 的路是 `dropStaleBackend()`（`backend-lifecycle.ts:242`），但它只由 `onBaseChanged(null)` 或一次失败的 move 触发（`conn-flow.ts:889`）——上面第 1 条已经把这两条路都堵死了，于是**不可达**。
+
+现场日志（0.2.18 装机后，`~/.clutch/phone-logs/phone-659a55-2026-12-10T14-37-12-654Z.log`）：14:55:12 tunnel 结束 → 阶梯 attempt 1/2 两次 `SSH handshake timed out` → `the engine was not running for 32m 41s`（这就是 renderer 被冻结的那段）→ 15:33:56 回前台 → 15:33:58 上游那句 `no endpoint to claim on` → 15:34:01 手动 connect 到 `ubuntu@124.220.181.209:22` 成功。**能连通，只是页面没有那扇门。**
+
+### 改了三处，各自堵一段
+
+1. **host 按 slot 播报 null base**：`android/host/src/android-host.ts` 的 `tunnel.onTunnelEnd` 在 `bus.broadcast("tunnel:ended", …)` 之后，对每个受影响的 slot 播 `backend:base-changed`，`url: null`；桌面 `ui/src/host/main.ts` 在 `w.webContents.send("tunnel:ended", …)` 之后发同样的话。null 是 host 自己的说法——「我看过了，没有 session」——不是页面的猜测。
+2. **页面醒来就问**：`ui/src/renderer/backend-lifecycle.ts` 新增 `reconcileOnWake()`：拿 `window.clutchApi.slotStatus(activeSlotId())` 问一句，`claimed` 但 url 为 null／url 与屏上不同／压根没 claim → `dropStaleBackend()`，再 `refreshBrowsedMachine().then(renderConnSelector)`（picker 是从 base 画的，store 得跟着走）。问不到就什么都不动（不发明事实），问的途中 base 变了就放弃这次答案（它说的是另一个 session）。挂在 `visibilitychange`、`pageshow`、`resume` 三个名字上——隐藏的 tab、被冻结的 WebView、从 bfcache 里恢复的页面，是同一个时刻的三个叫法。`dropStaleBackend` 现在也会 `dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: null }))`，不再悄悄改内存。
+3. **composer 上留一扇门**：`ui/index.html` 在 `#task-input` 之后、`.run-actions` 之前加 `<button id="link-pill" class="link-strip hidden">`（断链图标 + `connection lost — reconnect`），`conn-flow.ts` 的 `syncLinkPill()` 只在「曾有过 base（`linkHadBase`）且现在没有且 `!connBusy`」时显示——开机还没拿过 base 的页面**没有丢过**，报它就是在报一个假警报；attempt 进行中也不算丢，那段归 conn bar 管。按一下走 `openFsBrowser("open")`：没有 base 时没什么可浏览的，于是 bar 本身就是 picker——上次那台主机已选中、Connect 已 armed。这是 File → Open Project 里那扇门的同一个按键，只是搬到了人正盯着的地方。放成整条 `link-strip` 而不是 run row 里再挤一个按钮：手机的 run row 已经占满屏宽（`.run-actions button{min-width:90px}`）。
+
+### 钉住它的测试：`tests/hop-death-base-test.js`
+
+两层。结构层：两个 shell 的 `tunnel.onTunnelEnd` 里，release 之后必须按 slot 播报 null；**编译产物** `android/host/android-host.js`（APK 真跑的是它）也带着那行。行为层：`slicer(...).fnBody("reconcileOnWake")` 抽出来用 `runnableSnippet` 真跑，七个用例——活着的 claim 不动、`url:null` 丢、无 claim 丢、claim 在别的 url 上丢、抛异常不动且不 drop、页面本来就没 base 就不问 host、问的途中 base 变了不拿旧答案丢。再检查三个唤醒事件的注册、`dropStaleBackend` 的那个 event、`#link-pill` 的存在与 `syncLinkPill` 的条件、`syncConnConnect` 末尾确实调了它。
+
+负向证明做过：削弱 `reconcileOnWake` 的判据、删掉 phone 那行播报，各得 FAIL；验完已还原（`tmp/neg/` 已删）。`tests/fs-picker-test.js` 里抽 `syncConnConnect` 跑的那段补了 `global.syncLinkPill = () => {}` 存根（新导入的名字在沙箱里没有）。全量 `bash tmp/jssweep2.sh`：`passed=148 failed=0`。
+
+### 验收判据（真机）
+
+让手机端断线（切后台够久，或让 hop 死）再回前台：composer 上应出现 `connection lost — reconnect`。按一下应回到**折叠的 conn bar**，上次那台主机已选中、Connect 可按；按 Connect 应能真的接上并继续发消息。**全程不需要退出 App。** 另外，刚从后台回来而连接其实还活着的时候，那条 strip **不应**闪出来，picker 里的 ✓ 也不应掉。
