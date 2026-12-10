@@ -154,6 +154,41 @@ async function main() {
       st.active === true && st.url === HERE_URL && st.target && st.target.user === HERE.user,
       `the old hop is exactly as it was (got ${JSON.stringify(st)})`
     );
+    check(
+      res.code === "unknown",
+      `and a verdict with no code of its own is classified, not forwarded as prose (got ${JSON.stringify(res.code)})`
+    );
+  }
+
+  // ---- 1b. the refused proof keeps the CODE, because that is what asks for the
+  // password ---------------------------------------------------------------
+  //
+  // The page decides "ask for a secret" from `code === "auth"` /
+  // `"auth-passphrase"` (conn-flow.ts handleSshConnect) — never from the sentence.
+  // The phone's handler answered a failed proof with `{ ok:false, error, kept }`
+  // and no code, so a password host's refusal was drawn as
+  // "connection failed: authentication failed (wrong password or no matching SSH
+  // key)" and the dialog never opened. A phone almost always holds a live hop, so
+  // every connect is a MOVE and every move comes through here: "no password box
+  // for ANY host". (The desktop's copy carried the code since 45fa034; this one
+  // was added by 27dfe6a and never got it.)
+  {
+    const tunnel = fakeTunnel({
+      ok: false,
+      code: "auth",
+      error: "authentication failed (wrong password or no matching SSH key)",
+    });
+    const { switchTo } = makeHost(tunnel);
+    const res = await switchTo({ ...WANT });
+    check(
+      res && res.ok === false && res.code === "auth",
+      `the refused proof answers with the shell's own code (got ${JSON.stringify(res)})`
+    );
+    check(res.kept === HERE_ID, "and the hop that is still standing is named with it");
+    check(
+      JSON.stringify(names(tunnel.calls)) === JSON.stringify(["connectTunnelOn"]),
+      "still one proof attempt and no teardown"
+    );
   }
 
   // ---- 2. a proof that ANSWERS is adopted, and the old hop is spent after it ----
@@ -257,6 +292,24 @@ async function main() {
     check(
       /ipcMain\.handle\("tunnel:disconnect", async \(e, what\) => \{[\s\S]*?const left = await leavePrimaryHop\(e\.sender\.id\);/.test(HOSTSRC),
       "tunnel:disconnect is the same step, so both paths hand over before they stop"
+    );
+  }
+
+  // ---- 5b. the phone's copy of that handler answers in the same shape ----
+  // (the desktop and the phone each have a `switchTo`; the code that lets the page
+  // ask for a password was added to one and not the other once already)
+  {
+    const ANDSRC = fs.readFileSync(
+      path.join(ROOT, "android", "host", "src", "android-host.ts"),
+      "utf8"
+    );
+    check(
+      /return \{ ok: false, code: \(proof && proof\.code\) \|\| "unknown", error, kept: hereId \};/.test(ANDSRC),
+      "the phone's refused proof carries the code the page asks about"
+    );
+    check(
+      /proof = \{ ok: false, code: "unknown", error: String\(\(e && e\.message\) \|\| e\) \};/.test(ANDSRC),
+      "and a throw out of the dial is classified, not forwarded as prose"
     );
   }
 

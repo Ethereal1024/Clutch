@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 518ae2f438b76553320fb865d8e25d5be6030cd05c7d2e938e81494472eb2912
+// source sha256: f46797aa3a03e957dfd4adee198b5b204b6684c3d220e3c1ec5e42e47c8e45ba
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -777,12 +777,23 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                     proof = await tunnel.connectTunnelOn(wantId, { host, user, port, password: cfg && cfg.password }, progress);
                 }
                 catch (e) {
-                    proof = { ok: false, error: String((e && e.message) || e) };
+                    proof = { ok: false, code: "unknown", error: String((e && e.message) || e) };
                 }
                 if (!proof || !proof.ok) {
                     const error = (proof && proof.error) || "could not connect";
                     log(`[switch] ${wantId} did not come up (${error}); ${hereId} left exactly as it was`);
-                    return { ok: false, error, kept: hereId };
+                    // The CODE travels with the sentence, exactly as the desktop's
+                    // `tunnel:switch` does (ui/main.ts). The page decides what to do about a
+                    // failure from the shell's own classification — `auth` and
+                    // `auth-passphrase` are what raise the password dialog (conn-flow.ts
+                    // handleSshConnect), never the text — so a refusal that dropped the code
+                    // is a refusal the page can only read as prose: the field report is
+                    // "authentication failed (wrong password or no matching SSH key)" and no
+                    // password box ever appeared, for ANY host, on a phone that always holds
+                    // a live hop (so every connect is a move, and every move comes through
+                    // here). The desktop's copy of this handler was fixed when the codes
+                    // were introduced (45fa034); the phone's was left behind.
+                    return { ok: false, code: (proof && proof.code) || "unknown", error, kept: hereId };
                 }
                 // 2. it answered: spend the old hop, and hand it over first so the wire
                 //    outlives the releases that still have to be said over it

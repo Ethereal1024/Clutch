@@ -663,9 +663,14 @@ async function main() {
     // 10a. the port that answers for the user's shell but not (yet) for Clutch
     tunnel.state.proof = { ok: false, error: "SSH handshake timed out (6001)" };
     const failed = await globalThis.clutchTunnel.switchTo(WANT);
+    // The CODE rides along (the desktop's copy learned this in 45fa034, the phone's
+    // in the fix that made a password prompt possible again): the page decides what
+    // to do about a failure from the shell's classification — `auth` is what raises
+    // the password box — never from the sentence. A proof verdict with no code of
+    // its own is therefore not forwarded as one either.
     assert.deepStrictEqual(
       failed,
-      { ok: false, error: "SSH handshake timed out (6001)", kept: HERE_ID },
+      { ok: false, code: "unknown", error: "SSH handshake timed out (6001)", kept: HERE_ID },
       "a proof that never answered answers with the hop that is still standing"
     );
     assert.deepStrictEqual(tunnel.state.proofs, [{ id: WANT_ID, cfg: { ...WANT, password: undefined } }],
