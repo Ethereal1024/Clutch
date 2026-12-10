@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: c33b976c05d69caa9fdae3b1d670c62c8fd4e16d73f565f686c2c32f39c3faad
+// source sha256: 05b7aaf0077c3cbaded7a47c77587d091e0ae2ee32de1efd364b7a6a7c6413cb
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -104,10 +104,9 @@ const HOP_PATIENCE_MS = 30_000;
 const HOP_POLL_MS = 500;
 function sleep(ms) {
     return new Promise((resolve) => {
-        const timer = setTimeout(resolve, ms);
-        // waiting for a hop must never be the reason the host process stays alive
-        if (timer && typeof timer.unref === "function")
-            timer.unref();
+        // NOT unref'd: this timer is a pending recovery's clock, not a background
+        // poll — a process that drops it would drop the turn it is waiting for.
+        setTimeout(resolve, ms);
     });
 }
 // Wait for the hop to serve again, or say that it did not. A shell with no gate

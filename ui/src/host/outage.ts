@@ -99,9 +99,9 @@ const HOP_POLL_MS = 500;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
-    const timer: any = setTimeout(resolve, ms);
-    // waiting for a hop must never be the reason the host process stays alive
-    if (timer && typeof timer.unref === "function") timer.unref();
+    // NOT unref'd: this timer is a pending recovery's clock, not a background
+    // poll — a process that drops it would drop the turn it is waiting for.
+    setTimeout(resolve, ms);
   });
 }
 
