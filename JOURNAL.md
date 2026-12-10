@@ -331,3 +331,41 @@ res.code === "auth" || res.code === "auth-passphrase"
 ### 仍未动的（见 §11，与本次无关）
 
 `stopServer()` 的整机 pkill（A）、`VERSION` 被两套策略互相覆盖（B）、手机 `claim_host = localhost`（C）三项仍是欠账：它们是**另外三个**机制，这次只修「页面读不到 code」。
+
+## 14. 0.2.18：手机的 `run:` 把方向盘放下了，`driving` 才不是永久 true
+
+真机报告：一个**早已结束**的会话，过一会儿自己变成 running；此时发消息发不出去；对话也不推进。手动 stop，再点 Run，消息仍然留在框里，页面又立刻 running，**一点输出都没有**。
+
+三条症状是同一个人干的：手机 shell 的 `driving` 标志泄漏。
+
+### 根因：`faa9e7e`（0.2.15）把一个 `finally` 换成了 `catch`
+
+`android/host/src/android-host.ts` 的统一 `run:` 处理器里
+
+```js
+if (inst) inst.driving = true;
+try { … } catch (err) { … outage redrive … }
+```
+
+`inst.driving = true` 之后那个 `try` 只有 `catch`（0.2.15 新加的 outage redrive，见 `git log -L 993,1030:android/host/src/android-host.ts`），**`finally { inst.driving = false }` 在那次改动里丢了**，之后再没加回来。旁边三个轮子（`start` / `step` / `drive`）都还有 `finally`，桌面 `ui/src/host/main.ts` 的 `ipcMain.handle("run:run")` 也一直有（:1305-1307）——所以这是泄漏，不是设计。
+
+### 症状链，逐条对得上
+
+1. 任何一个**成功**的 turn 之后，`inst.driving` 永久 true。
+2. `run:state` 照实回答 `driven: true`。`ui/src/renderer/render-events.ts` 的 `resumeTurn` 见 `driven` 就画 running，然后**早退、不驱动**——于是「已结束的会话变 running，没人推进」。
+3. 点 Run：`run:run` 先过 `refuseIfDriving`，得到 `run_active`。页面在那个分支里做两件事：消息留在输入框（「没发出去」）、`setStatus("running")`（「又立刻 running」）。因为处理器根本没进循环，也就「没有任何输出」。
+4. 手动 stop 走 `stopAndFlush`，它驱动 idle fold、把状态说成 idle，页面看着像好了；但**下一次 press 撞的仍是同一个陈旧 flag**。只有重启 App 能清。
+
+### 改了一条
+
+在那个 `try` 的 `catch` 后面补回 `finally { if (inst) inst.driving = false; }`，注释里写明 0.2.15 的来龙去脉。`node android/build-host.js` 重建，`scripts/sync-android-host.sh` 把新 bundle 放进 APK 的 assets。
+
+### 钉住它的测试：`tests/run-wheel-test.js`
+
+结构棘轮，不跑 phone host（拿不到真 handler 的依赖）：对**两条 shell**逐 handler 数「`.driving = true` 出现次数 == `.driving = false` 出现次数」，并要求下降出现在 `} finally {` 之内、位置在 raise 之后。手机按 `clutchRun: {` 对象里的 `/^ {6}([a-z]+): async \(/gm` 切片，桌面按 `ipcMain.handle("run:x")` 切片，两侧各期望 4 个轮子；另断言手机 `run` 里确实有 `redriveAfterOutage(`，以及**编译产物** `android/host/android-host.js` 也带着这个 `finally`（APK 跑的是它，不是 `.ts`）。
+
+敏感性验过：把修复从一个副本里剥掉（`tmp/wheelproof/strip.py`，用完即删）再跑同一测试，得到 4 条 FAIL，其中包括 `the phone's host run:run: raises the wheel 1x and lowers it 0x`——正是现场的 1/0。
+
+### 验收判据（真机）
+
+同一个 tab 里连续跑两轮：第二轮按下 Run 必须真的发出消息、有输出，而不是「立刻 running、框里留着字」。结束时切到别的会话再切回来，或关掉重开这个会话，**不应**显示 running。
