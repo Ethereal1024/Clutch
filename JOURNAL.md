@@ -424,3 +424,29 @@ dmg / win / pylibs-matrix / pylibs-index / android-apk   skipped
 ### 验收判据（真机）
 
 让手机端断线（切后台够久，或让 hop 死）再回前台：composer 上应出现 `connection lost — reconnect`。按一下应回到**折叠的 conn bar**，上次那台主机已选中、Connect 可按；按 Connect 应能真的接上并继续发消息。**全程不需要退出 App。** 另外，刚从后台回来而连接其实还活着的时候，那条 strip **不应**闪出来，picker 里的 ✓ 也不应掉。
+
+## 16. 0.2.20：门开对了地方，方向错了 —— 按下去该回到这个会话，不是去文件浏览器里重挑
+
+第五次真机测试（0.2.19）。原话：更新到最新版后「跑了两步就 fetch failed」，再发消息是 `error run failed: no session — the backend is not running`，只能重启进会话；重启后那几步才跑完。**伴随报错出现的确实有按钮**，但「它是直接接到重连设备，进入文件浏览器的，这导致我需要在文件浏览器中重新选中当前会话文件」。
+
+三件事分开看：hop 仍然会死（fetch failed 之后 base 没了，发送被 host 拒），这是老账；0.2.19 的两半都生效了 —— 页面丢了那份废弃 base，pill 也真的出现了；**第三半的方向错了**。
+
+### 错在哪：picker 的动作是「换一个项目」，不是「回到这一个」
+
+`#link-pill` 的点击是 `openFsBrowser("open")`。那个函数打开的是「Open project」对话框：它先把 body 折起来只留 conn bar（所以设计时以为「bar 就是 picker」），但紧接着 `loadDir(...)` 一拿到列表就把 body 展开成**文件列表**。于是用户看到的是文件浏览器，而不是一台已经选好的机器和一个 Connect。他要在里面重新找到自己的 `.clc` 再点开一次 —— 门是开了，可门后是另一条路。
+
+会话并没有消失：tab 里有 `path`，有 `machine`，远端有 journal。缺的只有 **claim**。而「重新 claim 这个 tab」在应用里早就有名字：`retryTab` ——「this tab again, from the top」：`activateTab` → `claimTab` → `slots.prepareTabMachine` → `autoConnect`，它拨的正是 **tab 自己记着的那台机器**（不是窗口上一次连的那台），进度落在 pane 自己的加载条上，需要密码时由 `conn-flow` 的 `connectTabMachine` 弹框，接上之后 `adoptBase` + 重放 transcript。点一下 tab 本身走的就是这条路。
+
+### 改了什么
+
+1. `ui/src/renderer/project.ts`：pill 的点击接在 `retryTab` 旁边（`activeTab()` → `retryTab(tab)`），因为动作在那儿。注释里写了 0.2.19 那条现场原话，说明为什么文件浏览器是错的门。
+2. `ui/src/renderer/conn-flow.ts`：只保留**何时显示**（`syncLinkPill`：曾有过 base、现在没有、且没有 attempt 在飞），删掉 `openFsBrowser` 的导入与那个点击。一个模块不再对「重连是什么意思」有意见。
+3. `tests/hop-death-base-test.js`：把原来那条 `openFsBrowser("open")` 的检查反过来钉住 —— pill 的 press 必须在 `project.ts`、必须跑 `retryTab(activeTab())`、**不许**出现 `openFsBrowser`，而且 `conn-flow.ts` 里也不许再出现它。全量 `bash tmp/jssweep2.sh`：`passed=148 failed=0`；`tsc -p tsconfig.renderer.json --noEmit` rc=0；`ui/renderer.js` 已重建。
+
+### 没改的，说清楚
+
+hop 为什么会死（`fetch failed` 那一下）不在这一版里。这一版只保证：它死了之后，**一次按下**就能回到这个 tab 的这个会话 —— 不退出 App，不进文件浏览器，不重新挑文件。A（`tunnel-bootstrap.ts stopServer()` 整机 pkill）、B（`VERSION` 两套策略互相覆盖）、C（`lock_reconcile.py:407` + `claim_host=localhost` 墓碑）仍然欠着。
+
+### 验收判据（真机）
+
+断线后 composer 上出现 `connection lost — reconnect`；按一下应看到 pane 的加载条（若 hop 需要密码，出现密码框），然后**同一个 tab、同一个会话**的 transcript 回来 —— 中间不出现文件列表，不需要再选 `.clc`，不需要重启。
