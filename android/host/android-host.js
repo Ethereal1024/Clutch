@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: f46797aa3a03e957dfd4adee198b5b204b6684c3d220e3c1ec5e42e47c8e45ba
+// source sha256: 95c8064d3f8bf82cc7bc36ec9d2291da53926667b6594cedadf3090c46b49292
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1000,6 +1000,20 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                         if (resumed)
                             return resumed;
                         throw err;
+                    }
+                    finally {
+                        // The wheel is THIS handler's to put down, on every answer — a turn
+                        // that ended, one that failed, one the recovery resumed. 0.2.15 hung
+                        // the recovery's `catch` on this try and the `finally` went with it,
+                        // so the flag stayed up after the first successful turn: `driven`
+                        // then said "somebody is driving" about a session nobody was
+                        // stepping, every later press was refused before the loop as
+                        // `run_active`, and the page — whose own answer to that refusal is
+                        // "a step was already in flight… press Run again" — painted a
+                        // finished session as running with no way out but a restart. The
+                        // desktop's run:run has had this same finally all along.
+                        if (inst)
+                            inst.driving = false;
                     }
                 }
                 catch (err) {

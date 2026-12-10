@@ -1021,6 +1021,18 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
             );
             if (resumed) return resumed;
             throw err;
+          } finally {
+            // The wheel is THIS handler's to put down, on every answer — a turn
+            // that ended, one that failed, one the recovery resumed. 0.2.15 hung
+            // the recovery's `catch` on this try and the `finally` went with it,
+            // so the flag stayed up after the first successful turn: `driven`
+            // then said "somebody is driving" about a session nobody was
+            // stepping, every later press was refused before the loop as
+            // `run_active`, and the page — whose own answer to that refusal is
+            // "a step was already in flight… press Run again" — painted a
+            // finished session as running with no way out but a restart. The
+            // desktop's run:run has had this same finally all along.
+            if (inst) inst.driving = false;
           }
         } catch (err) {
           return runFailure(err, slotId);
