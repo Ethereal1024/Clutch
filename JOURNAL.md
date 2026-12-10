@@ -289,3 +289,45 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
 ### 仍未动的（见 §11）
 
 `stopServer()` 的整机 pkill（A）、`VERSION` 一个文件被两个策略互覆盖（B）、手机 `claim_host = localhost`（C）三项挪到 0.2.17 的欠账上——它们是**另外三个**机制，和这条传输型失败无关。
+
+## 13. 0.2.17：手机拒绝的「移动」带上 code，密码框才再开
+
+真机报告：**连着任何一台主机都失败**，页面只有
+
+```
+connection failed: authentication failed (wrong password or no matching SSH key)
+```
+
+而且**从不弹密码框**——用户连输入的机会都没有。这句散文本身是对的（目标 hop 的证明确实没过），错的是页面拿不到能读懂的那个字段。
+
+### 根因：决定弹框的是 `code`，页面从不读句子
+
+`ui/src/renderer/conn-flow.ts` 的 `handleSshConnect` 只在
+
+```js
+res.code === "auth" || res.code === "auth-passphrase"
+```
+
+时抬出密码框（第二处 dial 同理）。而手机已经连着某台主机时，选择器里的下一次连接**不是成立一条新 hop，是一次 move**（`clutchTunnel.switchTo`），它先去证明目标 hop。手机侧 `switchTo` 的拒绝回的是 `{ok:false, error, kept}` —— **没有 `code`**。于是 `res.code` 是 `undefined`，框不开，只剩那句散文。
+
+桌面的同一处 handler 早在 `45fa034`（"a failed connect answers with a code, so nobody has to read the sentence"）就带上了 code；手机的副本是 `27dfe6a` 抄过去的，此后没跟上。所以这个 bug 只在手机上，且只在**已经连着一条 hop 的手机**上——一次也连不上的人反而看不到它，因为他走的是 `connect`，那条路一直带 code。
+
+### 改了一条（`android/host/src/android-host.ts` 的 `switchTo`）
+
+- 证明失败时回 `code: (proof && proof.code) || "unknown"`：目标 hop 自己说了 `auth` / `auth-passphrase`，就照原样把这句话交给页面；它没说（超时、通道断了）就是 `"unknown"`，页面照旧只显示散文——**不猜**。
+- 拨号那一步自己抛错也归 `"unknown"`（与桌面同形）。
+- `adopt` 失败**仍然不带 code**：那是「这台机器上已经有一条 hop 了」，不是凭证的裁决。桌面也是这么分的，两边保持同形。
+
+### 钉住它的测试（`tests/android-switch-test.js` 1b / 5b）
+
+- 一次被拒的证明带 `code:"auth"` → `switchTo` 必须回 `"auth"`；一个不带 code 的裁决 → 必须归 `"unknown"`（而不是漏字段）。
+- 敏感性是验过的：把 `code` 去掉，`tests/android-switch-test.js` 报出的正是现场的字段对象 `{"ok":false,"error":"authentication failed …","kept":"ubuntu@124.220.181.109:22"}`——和用户看到的一模一样。
+- `tests/bridge-server.test.js` 的端到端 move 现在断言 `code` 真的过了桥。
+
+### 验收判据（真机）
+
+手机已连着 A，从选择器连 B 且 B 的密码是错的：应弹出密码框（`code === "auth"`），输对后连上；若 B 的 SSH 密钥不匹配，也应是同一个框。若显示的是 `code:"unknown"` 的那句散文，那说明失败在证明之前的通道层（超时/断开），是另一类问题。
+
+### 仍未动的（见 §11，与本次无关）
+
+`stopServer()` 的整机 pkill（A）、`VERSION` 被两套策略互相覆盖（B）、手机 `claim_host = localhost`（C）三项仍是欠账：它们是**另外三个**机制，这次只修「页面读不到 code」。
