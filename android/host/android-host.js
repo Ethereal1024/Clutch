@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: e342e8db2c2eaf6b4ed9566a9c3c88a17cec5a3401d0132be964ec9e05c67ee9
+// source sha256: 518ae2f438b76553320fb865d8e25d5be6030cd05c7d2e938e81494472eb2912
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -494,6 +494,18 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                 if (got.error)
                     return got;
                 return { inst: runInsts.get(slotId) };
+            },
+            // The wire, as this slot's own endpoint reports it (the same row the picker
+            // draws): while the ladder is redialling the hop is not serving, and a claim
+            // made then is refused for that reason alone — not as a verdict about the
+            // turn. No executor id means nothing was claimed, which is not an outage.
+            serving: () => {
+                const id = hostCore.backendExecutor(window.id, slotId);
+                if (!id)
+                    return true;
+                const ex = executors.get(id);
+                const st = ex && typeof ex.status === "function" ? ex.status() : null;
+                return !!(st && st.active);
             },
         });
     }

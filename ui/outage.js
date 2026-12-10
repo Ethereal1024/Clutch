@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: b096a7bea65dd2818de7a06ac0daabb01d4c67fd8249df93c91e3fdc81009a6f
+// source sha256: c33b976c05d69caa9fdae3b1d670c62c8fd4e16d73f565f686c2c32f39c3faad
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -96,6 +96,52 @@ function classifyFailure(err, where) {
 // A span this fresh is the outage being recovered from (the watcher's last span
 // ended within this window of the failure, so the freeze IS the explanation).
 const RECENT_SPAN_MS = 120_000;
+// How long the recovery waits for the WIRE before it gives up on it, and how
+// often it asks. 30 s is a redial the ladder is already making (the field report
+// above: 22 s of no hop, and the failure 2 s before the hop came back); it is not
+// a budget for the far machine's health, which the claim's own deadline keeps.
+const HOP_PATIENCE_MS = 30_000;
+const HOP_POLL_MS = 500;
+function sleep(ms) {
+    return new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        // waiting for a hop must never be the reason the host process stays alive
+        if (timer && typeof timer.unref === "function")
+            timer.unref();
+    });
+}
+// Wait for the hop to serve again, or say that it did not. A shell with no gate
+// to ask gets the old behaviour: no wait, one attempt (the rebase is the ask).
+async function untilServing(serving, say) {
+    if (typeof serving !== "function")
+        return true;
+    let up = false;
+    try {
+        up = !!serving();
+    }
+    catch (e) {
+        return true; // a gate that cannot answer is not evidence of an outage
+    }
+    if (up)
+        return true;
+    const seconds = Math.round(HOP_PATIENCE_MS / 1000);
+    say(`the tunnel is not serving this slot yet; waiting up to ${seconds} s for it to come back`);
+    const deadline = Date.now() + HOP_PATIENCE_MS;
+    while (Date.now() < deadline) {
+        await sleep(HOP_POLL_MS);
+        try {
+            if (serving()) {
+                say("the tunnel is serving again");
+                return true;
+            }
+        }
+        catch (e) {
+            /* keep waiting: one bad answer from the gate is not the wire's verdict */
+        }
+    }
+    say(`the tunnel did not serve this slot again within ${seconds} s; the turn was not resumed`);
+    return false;
+}
 // The recovery for a turn that was already open when its session was reaped.
 //
 // A platform freeze longer than the session's lease (agent/api/run_state.py,
@@ -111,12 +157,29 @@ const RECENT_SPAN_MS = 120_000;
 // carrying a status is the session's verdict about the turn — re-driving that
 // would put a second wheel on somebody else's work.
 //
+// But the WIRE is not the repair, and that distinction is the second field
+// report this module answers (2026-12-10, a phone, 0.2.14 installed):
+//
+//   [hop] ok                           04:44:48.054Z  last healthy line
+//   ...                                              22 s with no hop at all
+//   [run] run failed: fetch failed     04:45:10.403Z  <- the turn dies here
+//   [connect] OK url=…                 04:45:12.711Z  the hop is serving again
+//   [ladder] slot … re-bound           04:45:13.523Z  (a new forward, 3 s later)
+//
+// A claim made at 04:45:10.4 is refused ("the tunnel is not up") because the
+// ladder's redial is still in flight — so a recovery that rebased at once would
+// hand the user the same `fetch failed` the outage did, 2 s before the wire came
+// back. `serving()` is the shell's own gate for that ("this slot's endpoint is
+// up and has somewhere to claim") and the rebase waits for it, bounded, without
+// ever retrying the claim itself.
+//
 // The shell supplies the five things only it knows:
 //   say(line)          one tunnel-log body, already prefixed with `[run] slot …:`
 //   watch              its loop watcher (ui/loop-watch.js), for the span's words
 //   dropForward()      drop this slot's dead forward (host-core dropSlotForward)
 //   rebase()           re-bind the claim, answering the new base URL or null
 //   ensure(payload)    build/reuse an instance on that base ({inst} or {error})
+//   serving()          is this slot's endpoint serving again? (executor status)
 async function redriveAfterOutage(opts) {
     const { err, payload, inst, watch, say, dropForward, rebase, ensure } = opts;
     if (!unreachableSession(err))
@@ -141,6 +204,11 @@ async function redriveAfterOutage(opts) {
     if (inst)
         inst.driving = false;
     dropForward();
+    // ...and the wire may still be re-dialing: the claim would be refused for that
+    // reason alone, which is not the turn's verdict. Wait for the hop (bounded),
+    // then make the ONE claim.
+    if (!(await untilServing(opts.serving, say)))
+        return null;
     let base;
     try {
         base = await rebase();
@@ -179,5 +247,7 @@ module.exports = {
     resumeMove,
     classifyFailure,
     redriveAfterOutage,
+    untilServing,
     RECENT_SPAN_MS,
+    HOP_PATIENCE_MS,
 };

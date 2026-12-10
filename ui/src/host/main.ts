@@ -1198,6 +1198,18 @@ if (!app.requestSingleInstanceLock()) {
         dropForward: () => hostCore.dropSlotForward(wc.id, slotId),
         rebase: () => hostCore.ensureSlotBackend(wc, slotId),
         ensure: (asked) => ensureRunInstance(wc, slotId, asked),
+        // The wire, as this slot's own endpoint reports it: a claim made while the
+        // ladder is still redialling is refused for that reason alone ("the tunnel
+        // is not up"), so the recovery waits for the hop instead of charging the
+        // turn for a redial that is already under way. An unclaimed slot has no
+        // endpoint to ask, and that is not evidence of an outage (`true`).
+        serving: () => {
+          const id = hostCore.backendExecutor(wc.id, slotId);
+          if (!id) return true;
+          const ex = executors.get(id);
+          const st = ex && typeof ex.status === "function" ? ex.status() : null;
+          return !!(st && st.active);
+        },
       });
     }
 

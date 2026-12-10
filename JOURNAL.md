@@ -260,3 +260,32 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
 3. 手机 `claim_host` 不能是 `localhost`：它让远侧把远端 claim 当本机 claim 去查 pid。要用一个在远端一定不可验证的名字。
 
 **0.2.15 的验收判据**：手机前台跑长 turn，断一次 hop / 断一次网，日志里应出现 `[run] slot …: … re-binding and resuming the turn`（或 `the turn was resumed after the outage`），且 run 不再以 `fetch failed` 结束。
+
+## 12. 0.2.16：恢复要等的是「线」，不是「修」
+
+0.2.15 发布后同一晚又复现一次，日志把 0.2.15 自己的漏洞说清楚了：
+
+```
+[hop] ok                            04:44:48.054Z  最后一条健康行
+……                                              22 秒没有任何 hop
+[run] run state not reported …
+[run] run failed: fetch failed      04:45:10.403Z  ← turn 死在这里
+[connect] OK url=http://127.0.0.1:34041   04:45:12.711Z  线回来了
+[ladder] slot tab-… re-bound (127.0.0.1:37149)  04:45:13.523Z
+```
+
+也就是说：**重试发生在线的红拨还没完成的时候**。`ensureSlotBackend` 在这种时刻必然被拒（`ui/host-core.js:740` 那句 `the tunnel is not up` / `…is up but not serving its supervisor yet`），于是 0.2.15 的 `redriveAfterOutage` 立刻返回 null，turn 照样以 `fetch failed` 结束——恢复只差 2.3 秒。这不是「修不动」，是**把线的状态当成了 turn 的判词**。
+
+### 改了一条（`ui/src/host/outage.ts`）
+
+- 新增 `untilServing(serving, say)`：壳子给出「这个 slot 的端点现在服务着吗」这道门（`hostCore.backendExecutor(winId, slotId)` → `executors.get(id).status().active`，就是选择器画的那一行），恢复在 `dropForward()` 之后先等这道门，**有界**（`HOP_PATIENCE_MS = 30_000`，每 `HOP_POLL_MS = 500` 问一次），等到才做那**一次** claim。三个时刻各写一行：`the tunnel is not serving this slot yet; waiting up to 30 s for it to come back` / `the tunnel is serving again` / `the tunnel did not serve this slot again within 30 s; the turn was not resumed`。
+- 「一次尝试」的纪律没变：等的是线，不是重试修复。门不存在或门自己抛错都不是「outage 的证据」→ 立刻照旧 claim（老行为）。
+- 两个 shell 都在自己的 `redriveAfterOutage` 包装里交出门：桌面 `wc.id`，手机 `window.id`。**按 slot 自己的端点问**，所以一个 tab 在别的机器上时不会被另一条 hop 的健康状况连坐。
+
+### 验收判据（真机）
+
+前台跑长 turn，断一次 hop：日志里应依次出现 `the tunnel is not serving this slot yet` →（线回来）`the tunnel is serving again` → `the turn was resumed after the outage`，且 run 不以 `fetch failed` 结束。若线 30 秒没回来，则应看到 `the tunnel did not serve this slot again within 30 s; the turn was not resumed` —— 那说明是更长的断网（另一类问题：`ui/tunnel-ladder.js` 的退避），不是恢复逻辑。
+
+### 仍未动的（见 §11）
+
+`stopServer()` 的整机 pkill（A）、`VERSION` 一个文件被两个策略互覆盖（B）、手机 `claim_host = localhost`（C）三项挪到 0.2.17 的欠账上——它们是**另外三个**机制，和这条传输型失败无关。

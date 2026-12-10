@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: 7328544d49d29456f3bb36882fe32a9126721eeb2b4f0c990c31046cc42162eb
+// source sha256: e18518c75932e54fa97128fef37ab7f4de2e000a2494391b82d41b469e972c25
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1115,6 +1115,19 @@ else {
                 dropForward: () => hostCore.dropSlotForward(wc.id, slotId),
                 rebase: () => hostCore.ensureSlotBackend(wc, slotId),
                 ensure: (asked) => ensureRunInstance(wc, slotId, asked),
+                // The wire, as this slot's own endpoint reports it: a claim made while the
+                // ladder is still redialling is refused for that reason alone ("the tunnel
+                // is not up"), so the recovery waits for the hop instead of charging the
+                // turn for a redial that is already under way. An unclaimed slot has no
+                // endpoint to ask, and that is not evidence of an outage (`true`).
+                serving: () => {
+                    const id = hostCore.backendExecutor(wc.id, slotId);
+                    if (!id)
+                        return true;
+                    const ex = executors.get(id);
+                    const st = ex && typeof ex.status === "function" ? ex.status() : null;
+                    return !!(st && st.active);
+                },
             });
         }
         const refuseIfDriving = (inst) => inst && inst.driving

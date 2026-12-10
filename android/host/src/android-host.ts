@@ -518,6 +518,17 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
         if (got.error) return got;
         return { inst: runInsts.get(slotId) };
       },
+      // The wire, as this slot's own endpoint reports it (the same row the picker
+      // draws): while the ladder is redialling the hop is not serving, and a claim
+      // made then is refused for that reason alone — not as a verdict about the
+      // turn. No executor id means nothing was claimed, which is not an outage.
+      serving: () => {
+        const id = hostCore.backendExecutor(window.id, slotId);
+        if (!id) return true;
+        const ex = executors.get(id);
+        const st = ex && typeof ex.status === "function" ? ex.status() : null;
+        return !!(st && st.active);
+      },
     });
   }
 

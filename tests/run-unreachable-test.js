@@ -253,6 +253,38 @@ for (const state of [null, undefined, {}, { phase: null }, { phase: 7 }, "drivin
 check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAIR),
   "a turn that is gone from the log is left to fail on its own error, and re-asking happens only when the caller brought the words");
 
+// The WIRE is not the repair, and that is the fifth field report (a phone,
+// 0.2.14 installed; the log is quoted in ui/src/host/outage.ts): the turn died
+// 2.3 s before the hop came back, and a claim made inside that window is refused
+// for the redial alone — "the tunnel is not up" — which is no verdict about the
+// turn. `untilServing` is that wait: bounded by the module's own patience,
+// polled, and never a retry of the claim.
+const SERVING = slicer(OUTAGE_SRC).fnBody("untilServing");
+check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) && /await sleep\(HOP_POLL_MS\)/.test(SERVING),
+  "the wait for the wire is bounded by the module's patience constant and polls — a clock, not a retry of the repair");
+check(/the tunnel is not serving this slot yet/.test(SERVING) &&
+  /the tunnel is serving again/.test(SERVING) &&
+  /the tunnel did not serve this slot again within/.test(SERVING),
+  "…and the tunnel log says all three moments: the wait, the return, and the giving up");
+check(/if \(!\(await untilServing\(opts\.serving, say\)\)\)\s*return null;/.test(REPAIR) &&
+  REPAIR.indexOf("dropForward()") < REPAIR.indexOf("await untilServing(") &&
+  REPAIR.indexOf("await untilServing(") < REPAIR.indexOf("await rebase()"),
+  "the repair drops the dead forward, waits for the hop, and only then claims — so the ONE claim it makes is made on a wire that can carry it");
+
+function servingRunner({ patience = 30_000, step = 500 } = {}) {
+  return (0, eval)(
+    runnableSnippet(
+      "(function () {" +
+        // a fake clock, so the wait is driven in milliseconds of test time
+        "let clock = 1000000; const Date = { now: () => clock };\n" +
+        `const HOP_PATIENCE_MS = ${patience}; const HOP_POLL_MS = 4;\n` +
+        `const sleep = () => { clock += ${step}; return Promise.resolve(); };\n` +
+        SERVING +
+        "\nreturn untilServing;\n})()"
+    )
+  );
+}
+
 // Both shells' mid-turn entry points go through it. The desktop's two are
 // `run:drive` (the page's resume of a turn) and `run:run` (a message on the turn
 // the fold still holds open); `run:start` opens a turn and is covered by the
@@ -271,6 +303,16 @@ check(/catch \(err\)/.test(driveSite) && /if \(resumed\)\s*return resumed;\s*thr
 const phoneSitesRepair = (ANDROID_RUNS.match(/await redriveAfterOutage\(/g) || []).length;
 check(phoneSitesRepair === 3,
   `the phone's three mid-turn entries (step, drive, run) fall back to the repair (found ${phoneSitesRepair}) — the fourth field test failed in \`run\`, the one this shell never covered`);
+// Both shells hand the recovery its wire gate, asked of the SLOT's own endpoint
+// (`backendExecutor` → that executor's status, the same row the picker draws): a
+// slot on a named machine must not be judged by another hop's health, and a slot
+// with nothing claimed must not be held for an outage it cannot have.
+const servingIn = (src, winExpr) =>
+  new RegExp(
+    "serving: \\(\\) => \\{\\s*const id = hostCore\\.backendExecutor\\(" + winExpr + ", slotId\\);\\s*if \\(!id\\)\\s*return true;\\s*const ex = executors\\.get\\(id\\);"
+  ).test(src);
+check(servingIn(MAIN, "wc\\.id"), "the desktop shell hands the repair its slot's own serving gate (wc.id) — no wait, no claim on a hop that is still dialling");
+check(servingIn(ANDROID_RUNS, "window\\.id"), "the phone shell hands it the same gate (window.id): the ladder's redial is waited for, not charged to the turn");
 // the compiled file puts `}` and `catch` on separate lines, so every spelling here
 // has to tolerate the newline the bundler writes
 const phoneRunHandler = ANDROID_RUNS.slice(
@@ -287,4 +329,49 @@ check(/run: async \(first, second\)/.test(phoneRunHandler) &&
   /task,/.test(phoneRunHandler),
   "the phone hands the repair the same payload the press carried (mode, project, and the words, for the idle case)");
 
-summary("run-unreachable");
+// The wait, driven from the real source. A gate that never comes up must end in
+// "the turn was not resumed" — not in a turn resumed over a wire nobody checked —
+// and a gate that comes up must be waited for, not raced.
+async function wire() {
+  let says = [];
+  const say = (l) => says.push(String(l));
+  const noGate = servingRunner();
+  check((await noGate(null, say)) === true && says.length === 0,
+    "a shell that supplies no gate gets the old behaviour: no wait, one attempt (the claim is the ask)");
+
+  says = [];
+  let asks = 0;
+  const comesUp = servingRunner();
+  const late = await comesUp(
+    () => {
+      asks += 1;
+      return asks > 3; // the ladder needs three polls to re-bind the slot
+    },
+    say
+  );
+  check(late === true && asks === 4,
+    "a hop that is still redialling is waited for: the claim is made on the ask after the wire came back, not on the failure");
+  check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 30 s/.test(l)) &&
+    says.some((l) => /the tunnel is serving again/.test(l)),
+    "…and the tunnel log carries both moments, so the 3 s between the death and the resume are explainable afterwards");
+
+  says = [];
+  const never = servingRunner(); // 30 s of patience, 500 ms a poll
+  const gone = await never(() => false, say);
+  check(gone === false,
+    "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang");
+  check(says.some((l) => /the tunnel did not serve this slot again within 30 s; the turn was not resumed/.test(l)),
+    "…and it says so instead of letting the claim's refusal stand in for the outage");
+
+  says = [];
+  const flaky = servingRunner();
+  check((await flaky(() => { throw new Error("no status yet"); }, say)) === true,
+    "a gate that cannot answer is not evidence of an outage: the claim is attempted, and the claim's own refusal is the answer");
+}
+
+wire()
+  .then(() => summary("run-unreachable"))
+  .catch((e) => {
+    console.error("run-unreachable: CRASH", e);
+    process.exit(1);
+  });
