@@ -65,15 +65,30 @@ jobs:
       # signal was an annotation on a step 13 of a job that had already done
       # its work. Here the same fact costs seconds, and every job below is
       # downstream of it. `scripts/release-tag.sh` cuts a tag with the note on
-      # it; a checkout of a tag event fetches the tag ref itself, so this reads
-      # what the remote really stores rather than a local ref.
+      # it.
+      #
+      # The object is asked of the REMOTE, not of the checkout. A tag event
+      # hands actions/checkout the COMMIT and it fetches `+<sha>:refs/tags/<name>`
+      # (ref-helper.ts), so the local ref is a commit-shaped stand-in even when
+      # origin stores a real tag object — `cat-file -t` on it can only ever answer
+      # "commit". This gate failed on its very first run (0.2.19) for exactly that
+      # reason, against a correctly annotated tag: a gate that cannot pass is worse
+      # than none, because it reads like the tree is broken. So the ref is fetched
+      # BY NAME from origin, forced over the stand-in (a tag object over a commit
+      # is not a fast-forward), and the note is read from that object.
       - name: Verify the tag carries a note
         run: |
           ref="refs/tags/$GITHUB_REF_NAME"
+          remote="$(git ls-remote --tags origin "$ref" | tr '\n\t' '  ')"
+          if ! git fetch -q -f --no-tags --depth=1 origin "+$ref:$ref"; then
+            echo "::error title=cannot read the tag $GITHUB_REF_NAME from origin::$remote - this step fetches the tag ref by name because a checkout of a tag event leaves a commit-shaped ref. No reachable tag means nothing can be read, and a release page is its tag's note."
+            exit 1
+          fi
           kind="$(git cat-file -t "$ref" 2>&1 || true)"
           echo "tag $GITHUB_REF_NAME is: ${kind:-missing} ($(git rev-parse "$ref" 2>/dev/null || echo no-object))"
+          echo "origin holds: $remote"
           if [ "$kind" != tag ]; then
-            echo "::error title=the tag $GITHUB_REF_NAME has no note::$(git ls-remote --tags origin "$ref" | tr '\n\t' '  ') - a release page is its tag's note, and deb reads it from the tag OBJECT. Re-tag with scripts/release-tag.sh (git tag -f -a $GITHUB_REF_NAME -F <notes>, then git push -f origin $GITHUB_REF_NAME). A lightweight tag publishes nothing: every artifact job needs deb."
+            echo "::error title=the tag $GITHUB_REF_NAME has no note::$remote - a release page is its tag's note, and deb reads it from the tag OBJECT. Re-tag with scripts/release-tag.sh (git tag -f -a $GITHUB_REF_NAME -F <notes>, then git push -f origin $GITHUB_REF_NAME). A lightweight tag publishes nothing: every artifact job needs deb."
             exit 1
           fi
           bytes="$(git cat-file -p "$ref" | sed '1,/^$/d' | tr -d '[:space:]' | wc -c)"

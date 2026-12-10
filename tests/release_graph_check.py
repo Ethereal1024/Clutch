@@ -168,6 +168,16 @@ def problems(jobs: dict[str, Job]) -> list[str]:
         if installed_words:
             out.append(f"`{VERIFY}` installs packages ({', '.join(installed_words)}): "
                        "it must stay dependency-free")
+        gate = jobs[VERIFY].body
+        if "git cat-file -t" not in gate:
+            out.append(f"`{VERIFY}` never asks what object the tag is: a lightweight "
+                       "tag would publish a blank release page")
+        if "git fetch" not in gate or '"+$ref:$ref"' not in gate:
+            out.append(f"`{VERIFY}` decides from the local tag ref: a tag event hands "
+                       "actions/checkout the commit and it fetches "
+                       "`+<sha>:refs/tags/<name>`, so that ref is commit-shaped even "
+                       "for an annotated tag (0.2.19's gate failed on its first run "
+                       "that way) — fetch the ref by name from origin first")
     for job in jobs.values():
         if job.attaches and not reaches(jobs, job.name, VERIFY):
             out.append(f"`{job.name}` attaches assets without needing `{VERIFY}`: "
@@ -275,6 +285,20 @@ def check_regression(text: str) -> None:
     check(silent != text, "regression fixture: the annotation is removable")
     check(any("fails without an annotation" in p for p in problems(parse(silent))),
           "a note step that dies silently is reported")
+
+    # 10. the gate asking the CHECKOUT what the tag is: actions/checkout fetches
+    #     `+<sha>:refs/tags/<name>` on a tag event, so the ref it leaves behind
+    #     points at the commit even for a correctly annotated tag. 0.2.19's gate
+    #     did exactly this and rejected its own annotated tag on the first run.
+    lines = text.splitlines(keepends=True)
+    start = next(i for i, line in enumerate(lines)
+                 if 'remote="$(git ls-remote --tags origin' in line)
+    end = next(i for i, line in enumerate(lines)
+               if i > start and line.strip() == "fi")
+    local_only = "".join(lines[:start] + lines[end + 1:])
+    check(local_only != text, "regression fixture: the remote probe is removable")
+    check(any("decides from the local tag ref" in p for p in problems(parse(local_only))),
+          "a gate that trusts the checkout's tag ref is reported")
 
 
 def main() -> int:
