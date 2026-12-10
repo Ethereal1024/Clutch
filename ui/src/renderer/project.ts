@@ -660,6 +660,32 @@ export async function retryTab(tab) {
   if (dismiss) dismiss.addEventListener("click", () => dismissBlocked());
 })();
 
+// The composer's link strip (index.html #link-pill; conn-flow.ts syncLinkPill decides
+// when it shows) is a door onto the SAME act, and this is the one place it can live:
+// coming back to the session this tab had IS "this tab again, from the top".
+//
+// 0.2.19's version of this press opened the file browser, and the device report was
+// immediate: 「它是直接接到重连设备，进入文件浏览器的，这导致我需要在文件浏览器中重新
+// 选中当前会话文件」. Opening a picker is the act of choosing a DIFFERENT project; the
+// session the strip speaks for already exists, with a path, a machine and a journal on
+// the other side — what is missing is the claim. retryTab asks for exactly that, and
+// the dial is not a new kind of move: a click on the tab itself runs the same route
+// (slots.ts prepareTabMachine -> autoConnect, which dials the machine the TAB names),
+// so progress lands in the pane's load card and a password prompt comes from
+// connectTabMachine. Press, wait, and the transcript is back — no listing, no file to
+// find again.
+(function wireLinkPill() {
+  const pill = document.getElementById("link-pill");
+  if (!pill) return;
+  pill.addEventListener("click", () => {
+    const tab = activeTab();
+    // a page with no tab has no session to come back to; the strip only ever shows
+    // for a page that had a base, which a tab-less window cannot have had
+    if (!tab) return;
+    void retryTab(tab);
+  });
+})();
+
 // ---- a tab on the wrong machine ----------------------------------------------
 //
 // agent/api/project.py answers `not_a_project` for a path that is not a .clc, and

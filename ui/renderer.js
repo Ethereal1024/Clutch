@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: d119b4186d823715585329d3e0c503d0b751fd03fc1fba2acc00db684b685485
+// sources sha256: f56ff97d64142bf1f08c7b24cbc305b6cc920ffd7fb6190502fe7f97d8169764
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -5189,7 +5189,6 @@
     if (state.apiBase) linkHadBase = true;
     $("#link-pill").classList.toggle("hidden", !(linkHadBase && !state.apiBase && !connBusy));
   }
-  $("#link-pill").addEventListener("click", () => openFsBrowser("open"));
   document.addEventListener("clutch:backend-changed", () => syncLinkPill());
   function hidePickerBody() {
     state.fsListToken++;
@@ -6480,6 +6479,15 @@
     }
     const dismiss = document.getElementById("tab-blocked-dismiss");
     if (dismiss) dismiss.addEventListener("click", () => dismissBlocked());
+  })();
+  (function wireLinkPill() {
+    const pill = document.getElementById("link-pill");
+    if (!pill) return;
+    pill.addEventListener("click", () => {
+      const tab = activeTab();
+      if (!tab) return;
+      void retryTab(tab);
+    });
   })();
   async function liveMachines() {
     if (!(window.clutchTunnel && window.clutchTunnel.list)) return [];

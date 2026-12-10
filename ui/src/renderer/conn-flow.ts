@@ -19,7 +19,7 @@ import {
   renderConnSelector, setConnBusy, updateConnConnect, upsertConn,
 } from "./conn-store";
 import { $ } from "./dom";
-import { loadDir, openFsBrowser } from "./fs-browser";
+import { loadDir } from "./fs-browser";
 import { paneHopSettled, reportHopStage } from "./pane";
 import { closeModal, dismissOnOverlayPress, openModal } from "./settings";
 import { refreshHopMirror } from "./slots";
@@ -131,10 +131,17 @@ export function syncConnConnect() {
 // picker is behind File → Open Project, which is not a door anybody finds while
 // staring at a composer that will not send.
 //
-// So the fact "this window HAD a session and has none" gets a control: one press
-// opens the picker, which with no base opens folded on the conn bar with the host
-// this device was last on preselected and its Connect armed (fs-browser.ts
-// openFsBrowser, conn-store.ts renderConnSelector) — the same press that door makes.
+// So the fact "this window HAD a session and has none" gets a control. This file owns
+// only WHEN it shows (the same facts the bar's Connect follows); the PRESS is
+// project.ts's retryTab, because that is the act — "this tab again, from the top":
+// it re-claims the session, which dials the machine the TAB names
+// (slots.ts autoConnect) and reports into the pane's own load card, asking for a
+// password from conn-flow's connectTabMachine if the hop wants one. The press used to
+// open the file browser instead, and 0.2.19's device report is exactly why that was
+// wrong: 「它是直接接到重连设备，进入文件浏览器的，这导致我需要在文件浏览器中重新选中
+// 当前会话文件」— a door that leads to a listing you must find your own .clc in again
+// has not given anything back. The file browser is for choosing another project; this
+// strip is for coming back to this one.
 // `linkHadBase` is what keeps this honest in the other direction: a page that never
 // had a base (the boot before the first claim, the welcome page) has not LOST one,
 // and saying so would be an alarm about nothing.
@@ -147,7 +154,8 @@ export function syncLinkPill() {
   $("#link-pill").classList.toggle("hidden", !(linkHadBase && !state.apiBase && !connBusy));
 }
 
-$("#link-pill").addEventListener("click", () => openFsBrowser("open"));
+// …and the press lives where the act does (project.ts, next to retryTab), so this
+// module keeps no opinion about what reconnecting MEANS.
 // the base moves through ONE door (backend-lifecycle.ts switchBackend) and leaves
 // through one (dropStaleBackend): both say so on this event, so the pill cannot be
 // stale about either

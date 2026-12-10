@@ -16,7 +16,9 @@
 //     and the answer drops only a base the host no longer holds (the real
 //     reconcileOnWake, driven here against a stubbed host);
 //   * the composer keeps a DOOR: the link pill, shown only when this page HAD a
-//     base and has none, one press from the picker's own conn bar.
+//     base and has none, one press re-opens THIS tab (project.ts retryTab: dial the
+//     machine the tab names, re-claim, replay) — never the file browser, which
+//     would make the user find their own .clc in a listing again.
 //
 // Run: node tests/hop-death-base-test.js
 "use strict";
@@ -33,6 +35,7 @@ const PHONE_JS = read("android", "host", "android-host.js");
 const DESKTOP = read("ui", "src", "host", "main.ts");
 const LIFECYCLE = read("ui", "src", "renderer", "backend-lifecycle.ts");
 const CONN_FLOW = read("ui", "src", "renderer", "conn-flow.ts");
+const PROJECT = read("ui", "src", "renderer", "project.ts");
 const INDEX = read("ui", "index.html");
 
 // ---- 1. the host announces it -------------------------------------------------
@@ -180,8 +183,21 @@ function makeWake({ base, status, askThrows = false, onAsk = null }) {
     "the pill shows only for a page that HAD a base and has none, and not mid-attempt");
   check(/state\.apiBase\) linkHadBase = true/.test(sync),
     "…so a boot with no base yet is not an alarm about a link that was never up");
-  check(/openFsBrowser\("open"\)/.test(CONN_FLOW),
-    "one press opens the picker (whose conn bar is the door: host preselected, Connect armed)");
+  // The press is "this tab again, from the top" (project.ts retryTab), NOT the file
+  // browser. 0.2.19 shipped the picker door and the device report was immediate:
+  // 「它是直接接到重连设备，进入文件浏览器的，这导致我需要在文件浏览器中重新选中当前会话
+  // 文件」. retryTab re-claims the session, which dials the machine the TAB names
+  // (slots.ts autoConnect) and reports into the pane's own load card — the same route
+  // a click on the tab runs — so coming back needs no listing and no second choice.
+  const door = PROJECT.indexOf('document.getElementById("link-pill")');
+  check(door > 0, "the pill's press is wired in project.ts, where the act lives");
+  const handler = door > 0 ? PROJECT.slice(door, door + 700) : "";
+  check(/retryTab\(tab\)/.test(handler) && /activeTab\(\)/.test(handler),
+    "…and it runs retryTab on the active tab (the tab's own route: dial, re-claim, replay)");
+  check(!/openFsBrowser/.test(handler),
+    "…never the file browser: that lists OTHER projects and makes the user find this .clc again");
+  check(!/openFsBrowser/.test(CONN_FLOW),
+    "…and conn-flow keeps no opinion about what reconnecting means (visibility only)");
   const conn = slicer(CONN_FLOW).fnBody("syncConnConnect");
   check(/syncLinkPill\(\)/.test(conn),
     "the pill follows the same facts the bar's Connect does (one place decides both)");
