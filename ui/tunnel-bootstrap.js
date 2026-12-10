@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-bootstrap.ts and run `npm run build:host`.
-// source sha256: f8cc0f5d91a98648be87fe67121850ab178698e1115240df4bb8c778e90d1c28
+// source sha256: ee12f48b553d4449409b803c88f38fcfe2803476d61788d98cbf3485ebee045d
 
 "use strict";
 // make the far side exist — probe, choose a strategy, install, start
@@ -789,7 +789,16 @@ else:
         const versionMatches = probe.installedVersion === version;
         const treeSound = strategy !== "pylibs" || pylibsTreeSound(probe.pylibsTree);
         const installed = versionMatches && treeSound;
-        tunnelLog(`[bootstrap] strategy=${strategy} version=${version.slice(0, 12)}… installed=${installed}` +
+        // WHAT the far side's marker said, not just whether it matched. The field log
+        // could only say `installed=false` — and the first question that raises ("ours
+        // is the version it was installed with, so whom does it name?") had no answer
+        // in it, which cost a whole session of guessing. 16 hex chars are not a secret
+        // and they are the difference between "nobody ever installed here" (NONE), "a
+        // release this client does not ship" and "another client of the same host
+        // rewrote the marker under us" (the shared `~/.clutch-server/VERSION` bug).
+        tunnelLog(`[bootstrap] strategy=${strategy} version=${version.slice(0, 12)}… ` +
+            `installedVersion=${String(probe.installedVersion || "").slice(0, 24)} ` +
+            `installedStrategy=${probe.installedStrategy || ""} installed=${installed}` +
             (versionMatches && !treeSound
                 ? `; the VERSION file matches but its tree does not (${probe.pylibsTree}) — installing over it`
                 : ""));

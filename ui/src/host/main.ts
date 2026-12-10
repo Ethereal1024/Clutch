@@ -37,10 +37,9 @@ const {
 // declarations + session facts and wires all five ports into createRunHost.
 const { createSessionRun, llmSettingsRev } = require("./run-session");
 // the one vocabulary this client already has for "the socket did not carry
-// bytes" (ui/mirrors.js classifier): a run's failure is read with it, so a
-// session that never answered is never reported as a run that failed
-const mirrors = require("./mirrors");
-const { looksLikeNetwork } = mirrors;
+// bytes" (ui/mirrors.js classifier) lives with the classifier in outage.ts, so a
+// session that never answered is never reported as a run that failed — by this
+// shell or by the phone's
 // the renderer trusts the OS certificate store and Node does not, by default:
 // this adopts it for the main process at startup (see system-ca.ts)
 const { installSystemTrust, describeTrust } = require("./system-ca");
@@ -120,58 +119,29 @@ tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(
 // the user to act on (the field report behind this fix: connecting to another
 // device, then Run on the tab that was left behind).
 //
-// The page's door for "this window's session is gone" already exists and is the
-// connection-lost dialog (render-events.ts: code `no_session`). So the answer is
-// classified HERE, once, for every run:* entry point:
-//
-//   * no status, no code, network-shaped message → `no_session`, and the claim's
-//     dead forward is dropped (dropSlotForward) so the next claim re-binds the
-//     SAME session through the live hop instead of handing this dead port back.
-//     That is also what makes the dialog's Reconnect do something.
-//   * anything else (a status, or a code the loop set — project_mismatch,
-//     run_elsewhere, run_active) is the session's own verdict and keeps its word.
-//
-// The socket's own codes count as "could not reach it" wherever they arrive:
-// undici hangs them off the CAUSE of its bare "fetch failed", but a shell that
-// wrapped one may hand the code itself, and `ECONNREFUSED` is not a verdict about
-// this turn — it is the forward's far side not being there. The list lives in
-// ui/mirrors.js beside the classifier that needs the same distinction, so the two
-// cannot disagree about what a socket failure looks like.
-const { NET_CODES } = mirrors;
-
-function unreachableSession(err) {
-  if (!err) return false;
-  if (err.status) return false;
-  if (err.code) return NET_CODES.has(err.code);
-  // nothing structured: the class of failure has to come from the sentence, and
-  // that is the one case this classifier is for
-  return looksLikeNetwork(err);
-}
+// The classifier, the recovery for an open turn, and the words both are allowed
+// to say live in ui/src/host/outage.ts, because the PHONE has the same bridge
+// (android/host/src/android-host.ts) and a fix kept in this file reached the
+// desktop only — the fourth field test ran an APK built from a release that had
+// this branch and still ended `run failed: fetch failed`, with no `re-binding and
+// resuming the turn` anywhere in the log. This shell supplies what only it knows:
+// the slot's window, its forward and its log line.
+const outage = require("./outage");
+const { unreachableSession } = outage;
 
 function runFailure(err, where?): { ok: false; error: string; code: string | null; owner: any } {
-  const error = String((err && err.message) || err);
-  if (unreachableSession(err)) {
-    if (where) hostCore.dropSlotForward(where.winId, slotOf(where.slotId));
-    tunnelLog(`[run] the session could not be reached: ${error}`);
-    return { ok: false, error, code: "no_session", owner: null };
-  }
-  return { ok: false, error, code: (err && err.code) || null, owner: (err && err.owner) || null };
+  return outage.classifyFailure(err, {
+    // only a failure to REACH the session drops the forward; the session's own
+    // verdicts (project_mismatch, run_elsewhere, run_active) leave the claim alone
+    dropForward: where ? () => hostCore.dropSlotForward(where.winId, slotOf(where.slotId)) : null,
+    say: (line) => tunnelLog(`[run] ${line}`),
+  });
 }
 
-// What to do with the turn once its session has been re-bound after an outage.
-//
-// The loop's two entry points are not interchangeable on an open turn: `run(task)`
-// writes the task as the turn's NEXT user_message (ui/src/host/run.ts run()), so
-// re-asking after a mid-turn outage would put the reader's sentence on the log a
-// second time. `drive()` continues whatever the log holds open, and is exactly the
-// move the page already makes by hand ("继续"). The fold is the authority on which
-// one applies: `state()` answers the phase, and any phase that is not "idle" is a
-// turn that is still open on the log.
-function resumeMove(state): "run" | "drive" | null {
-  const phase = state && state.phase;
-  if (typeof phase !== "string") return null; // no answer is not an answer
-  return phase === "idle" ? "run" : "drive";
-}
+// What to do with the turn once its session has been re-bound after an outage is
+// `resumeMove`, and the recovery itself is `redriveAfterOutage` — both in
+// ui/src/host/outage.ts, so the phone's bridge cannot answer this differently.
+const { resumeMove } = outage;
 
 // Tell the session a window is on what THIS client runs (ui/plugin-link.js).
 //
@@ -1212,66 +1182,23 @@ if (!app.requestSingleInstanceLock()) {
     // was gone. Node says only "fetch failed", the loop's turn died of it, and the
     // user's only recovery was to close the app.
     //
-    // 0.2.13 re-armed a DEADLINE that expired inside a freeze (loop-watch). This
-    // failure has no deadline to re-arm — a refused connection is answered at
-    // once, so there is no silence to charge to the platform. What it has instead
-    // is a recovery the host already knows how to perform: the same one
-    // `ensureRunInstance` performs when the FIRST request of a turn cannot reach
-    // the session — drop the dead forward, re-bind the claim to a live session,
-    // ask for the base again. The difference is that here the turn is already
-    // open, so it is DRIVEN (resumeMove) rather than opened a second time.
-    //
-    // One attempt, and only for a transport failure: an answer carrying a status
-    // is the session's verdict about the turn (run_elsewhere, project_mismatch),
-    // and re-driving that would put a second wheel on somebody else's work.
-    const RECENT_SPAN_MS = 120_000; // a span this fresh is the outage being recovered from
-    async function redriveAfterOutage(wc, slotId, payload, inst, err) {
-      if (!unreachableSession(err)) return null;
-      const key = slotKey(wc.id, slotId);
-      // name the platform when the watcher can: a sentence that says "the app was
-      // not running for 6m 37s" is the difference between a mystery and a fact
-      let why = `the session answered nothing (${(err && err.message) || err})`;
-      try {
-        const spans = loopWatch.shared().spans();
-        const last = spans.length ? spans[spans.length - 1] : null;
-        if (last && Date.now() - last.to <= RECENT_SPAN_MS) {
-          why = `the engine was not running for ${loopWatch.describe(last.ms)}: the session it was using was reaped`;
-        }
-      } catch (e) {
-        /* a watcher that cannot answer changes the wording, not the recovery */
-      }
-      tunnelLog(`[run] slot ${key}: ${why}; re-binding and resuming the turn`);
-      // The old instance must not look like a live driver to the builder: it is
-      // driving a session that is gone, and ensureRunInstance REUSES a driving
-      // instance instead of rebuilding it on the new base.
-      inst.driving = false;
-      hostCore.dropSlotForward(wc.id, slotId);
-      let base;
-      try {
-        base = await hostCore.ensureSlotBackend(wc, slotId);
-      } catch (e) {
-        return null;
-      }
-      if (!base) return null;
-      const got = await ensureRunInstance(wc, slotId, payload);
-      if (got.error || !got.inst) return null;
-      const fresh = got.inst;
-      fresh.driving = true;
-      try {
-        const move = resumeMove(await fresh.run.state());
-        const asked = String((payload && payload.task) || "");
-        // a turn that is gone from the log has nothing to drive, and re-asking is
-        // only this caller's move when it has the words to ask with
-        if (!move || (move === "run" && !asked)) return null;
-        const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
-        tunnelLog(`[run] slot ${key}: the turn was resumed after the outage`);
-        return { ok: true, result };
-      } catch (e) {
-        tunnelLog(`[run] slot ${key}: the turn could not be resumed (${(e && e.message) || e})`);
-        return null;
-      } finally {
-        fresh.driving = false;
-      }
+    // The recovery — drop the dead forward, re-bind the claim to a live session,
+    // and DRIVE the turn the log still holds open (resumeMove, never a second
+    // ask) — is ui/src/host/outage.ts's redriveAfterOutage, shared with the
+    // phone's bridge for exactly the reason this comment's first paragraph names:
+    // a report from the device is the one place the fix has to arrive. This
+    // shell supplies the window, its forward and its log line.
+    function redriveAfterOutage(wc, slotId, payload, inst, err) {
+      return outage.redriveAfterOutage({
+        err,
+        payload,
+        inst,
+        watch: loopWatch,
+        say: (line) => tunnelLog(`[run] slot ${slotKey(wc.id, slotId)}: ${line}`),
+        dropForward: () => hostCore.dropSlotForward(wc.id, slotId),
+        rebase: () => hostCore.ensureSlotBackend(wc, slotId),
+        ensure: (asked) => ensureRunInstance(wc, slotId, asked),
+      });
     }
 
     const refuseIfDriving = (inst) =>

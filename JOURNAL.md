@@ -236,3 +236,27 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
 1. **要不要把远端 liveness 的依据换成"连接还活着 / 可 re-attach / 日志在盘上"**——这是一个协议决定，未定案，别顺手改。它能让 120s 之后干脆不回收，比客户端每次重绑更省事，但也意味着一个真的死掉的会话会一直被当成活的。
 2. **冻结机制仍未定性**：唤醒锁确实持着（`[wake] CPU held`，之后无 `released`），但 wakelock 挡不住 Cached Apps Freezer（`cgroup.freeze`），Doze 明确忽略 wakelock，OEM 冻结名单也不理前台服务；日志里没有 battery/ActivityManager/freezer 行。要定性只能靠用户侧 `adb logcat -s ActivityManager TunnelService`。
 3. **真机复验只能由执行侧触发**（后台 + 亮屏 + 其他 app 前台 ≥6 分钟）：本机没有设备也没有 ADB，`~/.clutch/phone-logs/` 的日志是唯一的现场。0.2.14 的验收判据：恢复后出现 `[run] slot …: the engine was not running for <X>: the session it was using was reaped; re-binding and resuming the turn` 与 `the turn was resumed after the outage`，且 run 不再以 `fetch failed` 结束。
+
+## 11. 0.2.15：手机那条 shell 第一次真的接上恢复
+
+### 改了三条
+
+1. **`ui/src/host/outage.ts` 是唯一实现**：`unreachableSession` / `resumeMove` / `classifyFailure` / `redriveAfterOutage` / `RECENT_SPAN_MS = 120_000` 从 `main.ts` 抽出来，桌面 shell（`ui/src/host/main.ts`）与手机 shell（`android/host/src/android-host.ts`）共用。恢复顺序不变：算 why → say → `inst.driving = false` → `dropForward` → `rebase` → `ensure` → `fresh.driving = true` → `resumeMove(await fresh.run.state())` → `drive` / `run` → `say("the turn was resumed after the outage")`；只试一次，只对传输失败。
+2. **第四次真机测试失败的根因就是这个**：0.2.14 的 `redriveAfterOutage` 只写在桌面 shell 里，手机那条 `run:start/step/drive/run/state` 的 catch 全是自拼 `{ok:false, error, code}`。现在五处都走 `runFailure()`（与桌面同形，含 `owner`——`runFailure` 站点数 4 → 5），`step` / `drive` / `run` 三个入口接 `redriveAfterOutage`，`ensureRun` 的「会话不可达 → `dropSlotForward` + `ensureSlotBackend` → 重建实例」从一次性 claim 变成可重试的一次重建。
+3. **门禁可观测性**：`[bootstrap]` 那行现在连 `installedVersion=<远端 VERSION 前 24 字符>` 与 `installedStrategy=` 一起打。上一轮对着 `installed=false` 只能靠推，就是因为这行只说了真/假。
+
+### 这次真机日志定下来的三件事（不是猜的，别再推一遍）
+
+**A. 前台断连没有一次是「后台冻结」。** 每次 `[run] run failed: fetch failed` 的同一秒，远端 `/tmp/clutch-server.log` 都有 `[supervisor] SIGTERM, shutting sessions down`，紧接着会话自己写下 `the host released this session while the run was in flight`——就是用户重进后看到的那句「未 released」。SIGTERM 来自 `tunnel-bootstrap.ts` 的 `stopServer()`：`pkill -f '[a]gent-supervisor' …; pkill -f '[a]gent-server' …`，整机范围，连正在跑 turn 的会话一起杀。手机自己发的 pkill 在 `tunnel.log` 里有时间戳（`03:59:04`、`04:10:58` …）；`04:04:50` 那次**没有**：同一秒 auth.log 有一次新登录，4 秒后 `~/.clutch-server/agent-server` 被换成 bundle 的二进制——是另一台设备（桌面版）在同一台主机上做它自己的 bootstrap。
+
+**B. `installed=false` 是常态的原因：`VERSION` 一个文件被两个策略轮流覆盖。** `tunnel-bootstrap.ts` 的 `echo ${version} > ${dir}/VERSION` 对 pylibs 和 bundle 是同一句；两个客户端各写自己那份 release 的哈希，对方下次 probe 必然 mismatch → 再装 → 再 pkill。现场证据：`agent-server`/`agent-supervisor` mtime `12:04:54/56`（bundle）与 `agent/` + `VERSION` mtime `12:11:02`（手机）差 7 分钟；`ps` 里手机自己的会话（`--claim-host localhost --claim-pid 10491`）跑的却是 `~/.clutch-server/agent-server`（bundle 的二进制）。这**不是** 0.2.14 的代码造成的（`git diff v0.2.12 v0.2.14 -- agent/ ui/src/host/tunnel-bootstrap.ts` 为空）：0.2.12 时代的日志 7/7 `installed=true`、0 次 pkill，12/10 的日志 4/4 `installed=false`，差别是第二个客户端从 12/9 晚上起常驻同一台机。`auth.log` 里 `Accepted password` 每 ~68 秒一条而手机 ladder 一晚上只有 10 次拨号，是这条的旁证。
+
+**C. 「重进后未 released」是锁回收留下的墓碑。** `12:46:06` 新会话 `cabb45b7e8d8` 起来 → `12:46:09` `[locks] user reclaimed /home/ubuntu/Clutch/keep-backend.clc: its own machine proved the claiming window gone` → 旧会话 `1993b83eb197` 被停，它在飞的 run 写下 `the host released this session while the run was in flight`。手机 `claim_host` 取的是 `os.hostname()`，Android 返回 `localhost`：远侧就把这条 claim 当**本机**的去查 pid，app 进程一换（用户重进）老 pid 自然不在 → 「证明已死」→ 回收。回收本身是对的，墓碑的措辞是用户看到的那句。
+
+### 0.2.16 欠的（都指向 A/B/C）
+
+1. `stopServer()` 不再整机 pkill：只停自己要替换的那一份；远端有 in-flight run 时不做无谓的重装（判据在 supervisor 的 session 列表 / child 的 `in_flight`）。
+2. `VERSION` 按策略分文件（或由 supervisor 统一写「策略+版本」），让同一台机上的两个客户端不再互相覆盖。
+3. 手机 `claim_host` 不能是 `localhost`：它让远侧把远端 claim 当本机 claim 去查 pid。要用一个在远端一定不可验证的名字。
+
+**0.2.15 的验收判据**：手机前台跑长 turn，断一次 hop / 断一次网，日志里应出现 `[run] slot …: … re-binding and resuming the turn`（或 `the turn was resumed after the outage`），且 run 不再以 `fetch failed` 结束。

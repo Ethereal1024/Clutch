@@ -397,7 +397,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
   async function ensureRun(slotId, payload) {
     const mode = payload && (payload.mode === "chat" || payload.mode === "work") ? payload.mode : "";
     const project = String((payload && payload.project) || "");
-    const base = (await hostCore.ensureSlotBackend(window, slotId)) || null;
+    let base = (await hostCore.ensureSlotBackend(window, slotId)) || null;
     if (!base) return { error: "no session — the backend is not running", code: "no_session" };
     const mod = loadSessionModule();
     const createSessionRun = mod && mod.createSessionRun;
@@ -412,28 +412,49 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     ) {
       return { run: inst.run };
     }
-    const run = await createSessionRun({
-      base,
-      mode: mode || undefined,
-      project: project || undefined,
-      onEvent: (ev) => window.send("run:event", { slotId, event: ev }),
-      // the CPU-awake marker is about the DEVICE, not one tab: any slot busy
-      // keeps it, and it goes idle only when the last one returns
-      onBusy: (b) => {
-        if (b) busySlots.add(slotId);
-        else busySlots.delete(slotId);
-        writeRunMarker(busySlots.size > 0);
-      },
-      warn: (msg) => log(`[run] slot ${slotKey(slotId)}: ${msg}`),
-      // The three things the other authors need from the host core: the slot's own
-      // journal (the `loop` and `lock` authors write through it), the session id a
-      // binding is identified by, and the slot itself. Injected like the desktop
-      // shell does — `run-session.js` must never require host-core, which is the
-      // journal's home and would be a cycle.
-      journalFor: () => hostCore.journalFor(window, slotId),
-      session: () => hostCore.sessionIdFor(window.id, slotId),
-      slot: slotId,
-    });
+    const build = (at) =>
+      createSessionRun({
+        base: at,
+        mode: mode || undefined,
+        project: project || undefined,
+        onEvent: (ev) => window.send("run:event", { slotId, event: ev }),
+        // the CPU-awake marker is about the DEVICE, not one tab: any slot busy
+        // keeps it, and it goes idle only when the last one returns
+        onBusy: (b) => {
+          if (b) busySlots.add(slotId);
+          else busySlots.delete(slotId);
+          writeRunMarker(busySlots.size > 0);
+        },
+        warn: (msg) => log(`[run] slot ${slotKey(slotId)}: ${msg}`),
+        // The three things the other authors need from the host core: the slot's
+        // own journal (the `loop` and `lock` authors write through it), the session
+        // id a binding is identified by, and the slot itself. Injected like the
+        // desktop shell does — `run-session.js` must never require host-core, which
+        // is the journal's home and would be a cycle.
+        journalFor: () => hostCore.journalFor(window, slotId),
+        session: () => hostCore.sessionIdFor(window.id, slotId),
+        slot: slotId,
+      });
+    let run;
+    try {
+      run = await build(base);
+    } catch (err) {
+      // The base was handed out by a claim whose forward no longer carries bytes —
+      // the far session ended under a listener that still accepts connections (the
+      // freeze's lease lapse, a hop that bounced). The first thing that notices is
+      // a request with no HTTP status at all, and every press would end in the same
+      // bare "fetch failed". So drop that forward and ask once more: the claim
+      // re-binds the SAME session through the live hop, and the run the user pressed
+      // for happens. (The desktop's ensureRunInstance does exactly this; the phone
+      // did not, which is why its second press failed the same way.)
+      if (!outage.unreachableSession(err)) throw err;
+      log(`[run] slot ${slotKey(slotId)} session unreachable (${(err && err.message) || err}); re-binding its forward`);
+      hostCore.dropSlotForward(window.id, slotId);
+      const again = await hostCore.ensureSlotBackend(window, slotId);
+      if (!again || again === base) throw err;
+      base = again;
+      run = await build(base);
+    }
     runInsts.set(slotId, { run, base, mode, project, rev, driving: false });
     return { run };
   }
@@ -450,6 +471,55 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     inst && inst.driving
       ? { ok: false, error: "this window is already driving this turn", code: "run_active" }
       : null;
+
+  // ---- what a failed run answer says, and what an outage costs -------------
+  //
+  // Both live in ui/src/host/outage.ts, shared with the desktop shell, because
+  // THIS file is where the fourth field test failed: a platform freeze (9m 3s,
+  // then 13m 27s) let the far session's 120 s lease lapse, the supervisor reaped
+  // it, and the run that was in flight when the app was frozen came back as
+  // `run failed: fetch failed` — with the recovery that release had shipped for
+  // exactly this, in the other shell. The page then had nothing to press: each
+  // later send met the same dead forward ("fetch failed"), and the only way out
+  // was to close the app.
+  //
+  // So an unreachable session is answered `no_session` here too, with the dead
+  // forward dropped (the next claim re-binds the SAME session through the live
+  // hop), and a turn that was already open is RESUMED — driven from the log it
+  // still holds — instead of charged to the wire.
+  const outage = useUI("outage.js");
+  // the freeze's own span is loop-watch's: "the engine was not running for 9m 3s"
+  // is the difference between a mystery and a fact in the log
+  const loopWatch = useUI("loop-watch.js");
+
+  function runFailure(err, slotId?) {
+    return outage.classifyFailure(err, {
+      dropForward:
+        typeof slotId === "string" ? () => hostCore.dropSlotForward(window.id, slotId) : null,
+      say: (line) => log(`[run] ${line}`),
+    });
+  }
+
+  // The shell's half of ui/outage.ts's recovery: this app is ONE window (N5), so
+  // the claim, its forward and the log line are keyed by the slot alone.
+  function redriveAfterOutage(slotId, payload, inst, err) {
+    return outage.redriveAfterOutage({
+      err,
+      payload,
+      inst,
+      watch: loopWatch,
+      say: (line) => log(`[run] slot ${slotKey(slotId)}: ${line}`),
+      dropForward: () => hostCore.dropSlotForward(window.id, slotId),
+      rebase: () => hostCore.ensureSlotBackend(window, slotId),
+      // ensureRun answers {run}; the recovery drives an INSTANCE, so the map's own
+      // object is handed back — the same one `driving` is set on
+      ensure: async (asked) => {
+        const got = await ensureRun(slotId, asked);
+        if (got.error) return got;
+        return { inst: runInsts.get(slotId) };
+      },
+    });
+  }
 
   // Which hop a page's question is about: nothing = the window's own tunnel (the
   // picker's, un-named); an object = a MACHINE ({host,user,port}), whose id is
@@ -839,7 +909,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           }
         } catch (err) {
           log(`[run] start failed: ${(err && err.message) || err}`);
-          return { ok: false, error: String((err && err.message) || err), code: (err && err.code) || null };
+          return runFailure(err, slotId);
         }
       },
       stop: async (slotId) => {
@@ -854,7 +924,8 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
         }
       },
       step: async (slotId) => {
-        const inst = runInsts.get(typeof slotId === "string" ? slotId : "");
+        const slot = typeof slotId === "string" ? slotId : "";
+        const inst = runInsts.get(slot);
         if (!inst) return { ok: false, error: "no run instance for this slot" };
         const taken = refuseIfDriving(inst);
         if (taken) return taken;
@@ -863,13 +934,18 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           const result = await inst.run.step();
           return { ok: true, result };
         } catch (err) {
-          return { ok: false, error: String((err && err.message) || err), code: (err && err.code) || null };
+          // a step is a request like any other: an outage mid-step is recovered,
+          // not charged to the turn (ui/src/host/outage.ts)
+          const resumed = await redriveAfterOutage(slot, { mode: inst.mode, project: inst.project }, inst, err);
+          if (resumed) return resumed;
+          return runFailure(err, slot);
         } finally {
           inst.driving = false;
         }
       },
       drive: async (slotId) => {
-        const inst = runInsts.get(typeof slotId === "string" ? slotId : "");
+        const slot = typeof slotId === "string" ? slotId : "";
+        const inst = runInsts.get(slot);
         if (!inst) return { ok: false, error: "no run instance for this slot" };
         const taken = refuseIfDriving(inst);
         if (taken) return taken;
@@ -878,7 +954,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           const result = await inst.run.drive();
           return { ok: true, result };
         } catch (err) {
-          return { ok: false, error: String((err && err.message) || err), code: (err && err.code) || null };
+          // the turn the page is resuming was mid-flight when the app froze: drive
+          // it again over a re-bound session instead of ending it with the socket's
+          // own sentence
+          const resumed = await redriveAfterOutage(slot, { mode: inst.mode, project: inst.project }, inst, err);
+          if (resumed) return resumed;
+          return runFailure(err, slot);
         } finally {
           inst.driving = false;
         }
@@ -901,12 +982,26 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           try {
             const result = await got.run.run(task);
             return { ok: true, result };
-          } finally {
-            if (inst) inst.driving = false;
+          } catch (err) {
+            // THE field failure: the turn was in flight when the system froze the
+            // app, and the request that was pending came back "fetch failed" on
+            // resume. The message the user pressed Run with is already on the log,
+            // so the turn is DRIVEN, not re-asked.
+            const resumed = await redriveAfterOutage(
+              slotId,
+              {
+                mode: (payload && payload.mode) || (inst && inst.mode),
+                project: (payload && payload.project) || (inst && inst.project),
+                task,
+              },
+              inst,
+              err
+            );
+            if (resumed) return resumed;
+            throw err;
           }
         } catch (err) {
-          log(`[run] run failed: ${(err && err.message) || err}`);
-          return { ok: false, error: String((err && err.message) || err), code: (err && err.code) || null };
+          return runFailure(err, slotId);
         }
       },
       // the RESUME question (P2-3): takes the same {mode, project} payload start
@@ -927,7 +1022,10 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           const inst = runInsts.get(slotId);
           return { ok: true, result, driven: !!(inst && inst.driving) };
         } catch (err) {
-          return { ok: false, error: String((err && err.message) || err), code: (err && err.code) || null };
+          // the same classifier the desktop's run:state uses: "is a turn open?"
+          // answered by a session that cannot be reached is `no_session`, not an
+          // unnamed failure — and it drops the forward that carried no bytes.
+          return runFailure(err, slotId);
         }
       },
     },

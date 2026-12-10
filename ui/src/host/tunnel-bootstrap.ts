@@ -832,8 +832,17 @@ async function installServer(
   const versionMatches = probe.installedVersion === version;
   const treeSound = strategy !== "pylibs" || pylibsTreeSound(probe.pylibsTree);
   const installed = versionMatches && treeSound;
+  // WHAT the far side's marker said, not just whether it matched. The field log
+  // could only say `installed=false` — and the first question that raises ("ours
+  // is the version it was installed with, so whom does it name?") had no answer
+  // in it, which cost a whole session of guessing. 16 hex chars are not a secret
+  // and they are the difference between "nobody ever installed here" (NONE), "a
+  // release this client does not ship" and "another client of the same host
+  // rewrote the marker under us" (the shared `~/.clutch-server/VERSION` bug).
   tunnelLog(
-    `[bootstrap] strategy=${strategy} version=${version.slice(0, 12)}… installed=${installed}` +
+    `[bootstrap] strategy=${strategy} version=${version.slice(0, 12)}… ` +
+      `installedVersion=${String(probe.installedVersion || "").slice(0, 24)} ` +
+      `installedStrategy=${probe.installedStrategy || ""} installed=${installed}` +
       (versionMatches && !treeSound
         ? `; the VERSION file matches but its tree does not (${probe.pylibsTree}) — installing over it`
         : "")

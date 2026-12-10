@@ -12,7 +12,15 @@
 // connection-lost dialog it already had. And the claim kept handing the same dead
 // local port back, so every later Run and every Reconnect said the same thing.
 //
-// ui/main.ts now answers every run:* send through ONE classifier:
+// There are TWO shells driving the loop — the desktop's (ui/src/host/main.ts,
+// ipcMain) and the phone's (android/host/src/android-host.ts, the bridge server) —
+// and this judgement is one thing, so it lives in one place: ui/src/host/outage.ts.
+// That is not tidiness. 0.2.14 shipped the classifier AND the outage repair in the
+// desktop shell only, and the fourth field test (a phone, 2026-12-09) came back
+// with `[run] run failed: fetch failed` in the tunnel log and not one
+// `re-binding and resuming the turn` — the recovery existed, in the other shell.
+// A copy of this file is how that happens, so this test now demands there be none:
+//
 //   * no status, no code, network-shaped message (or a socket code that arrived as
 //     the error's own code) → `no_session`, and the claim's dead forward is
 //     dropped so the next claim re-binds the SAME session through the live hop;
@@ -20,10 +28,10 @@
 //     run_elsewhere, run_active) — is the session's own verdict, kept word for
 //     word, and nothing is dropped for it.
 //
-// The classifier is driven here from the REAL source, not re-implemented: both
-// functions and the real `slotOf` are sliced out of ui/src/host/main.ts and run
-// against stubs for the three things they touch (hostCore, tunnelLog, and the
-// real looksLikeNetwork from ui/mirrors.js).
+// The classifier and the repair are driven here from the REAL source, not
+// re-implemented: both functions are sliced out of ui/src/host/outage.ts and run
+// against a stub for the one thing they take from outside (the real NET_CODES /
+// looksLikeNetwork come from ui/mirrors.js).
 //
 // Run: node tests/run-unreachable-test.js
 
@@ -32,91 +40,101 @@ const path = require("path");
 const { check, summary, slicer, runnableSnippet } = require("./harness.js");
 
 const ROOT = path.join(__dirname, "..");
-const MAIN = fs.readFileSync(path.join(ROOT, "ui", "main.js"), "utf8"); // what runs
-const MAIN_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "main.ts"), "utf8");
+const MAIN = fs.readFileSync(path.join(ROOT, "ui", "main.js"), "utf8"); // what runs (desktop)
+const OUTAGE_RUNS = fs.readFileSync(path.join(ROOT, "ui", "outage.js"), "utf8"); // what runs (both)
+const OUTAGE_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "outage.ts"), "utf8");
+const ANDROID_RUNS = fs.readFileSync(path.join(ROOT, "android", "host", "android-host.js"), "utf8"); // the phone
 const EVENTS = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "render-events.ts"), "utf8");
 const { looksLikeNetwork, NET_CODES } = require(path.join(ROOT, "ui", "mirrors.js"));
 
-// ---- 1. every run:* entry point answers through the one classifier ----
+// ---- 1. one classifier, and BOTH shells answer through it ----
+check(/const outage = require\("\.\/outage"\);/.test(MAIN) && /outage\.classifyFailure\(err, \{/.test(MAIN),
+  "the desktop's runFailure IS ui/src/host/outage.ts's classifier — it names the window, the forward and the log line, and decides nothing itself");
 const sites = (MAIN.match(/return runFailure\(err, \{ winId: e\.sender\.id, slotId \}\)/g) || []).length;
 check(sites === 5,
-  "all five run:* sends (start, step, drive, run, and the guarded stop path) answer a failed send through runFailure — no entry point keeps its own spelling of the code");
-check((MAIN.match(/code: \(err && err\.code\) \|\| null/g) || []).length === 1,
-  "…and the one place that still names an error's code is the classifier's own fallback: nothing else can decide that a failure has no code");
+  "all five desktop run:* sends (start, step, drive, run, and the guarded stop path) answer a failed send through runFailure — no entry point keeps its own spelling of the code");
+check(!/function unreachableSession|function resumeMove/.test(MAIN),
+  "…and this shell keeps no copy of the classifier or of the resume rule: a copy is what let the phone ship without them");
+
+// the phone: same module (resolved through useUI, the way every shared module
+// reaches the app), same classifier at every entry point that can fail mid-turn
+check(/outage = useUI\("outage\.js"\)/.test(ANDROID_RUNS) && /outage\.classifyFailure\(err, \{/.test(ANDROID_RUNS),
+  "the phone's host answers failed runs through the same shared classifier — the field failure was read off THIS shell");
+const phoneSites = (ANDROID_RUNS.match(/return runFailure\(err, slot(?:Id)?\)/g) || []).length;
+check(phoneSites === 5,
+  `the phone's five run entries (start, step, drive, run, state) answer a failed send through it (found ${phoneSites})`);
+check(!/function unreachableSession|function resumeMove/.test(ANDROID_RUNS),
+  "and it keeps no copy either: the copy the phone never had is the reason the freeze ended a turn on 0.2.14");
+check((MAIN.match(/code: \(err && err\.code\) \|\| null/g) || []).length === 0 &&
+  (ANDROID_RUNS.match(/code: \(err && err\.code\) \|\| null/g) || []).length === 0,
+  "…and neither shell decides an error's code on its own any more: the classifier is the only place that can say a failure has no code");
+check((OUTAGE_SRC.match(/code: \(err && err\.code\) \|\| null/g) || []).length === 1,
+  "the one place that names an error's own code is the classifier's fallback, in the shared module");
 
 // the repair, in the instance builder: a base whose forward carries no bytes is
-// dropped and asked for once more through the live hop
-check(/if \(!unreachableSession\(err\)\)\s*throw err;/.test(MAIN) &&
-  /hostCore\.dropSlotForward\(winId, slotId\)/.test(MAIN) &&
-  /const again = await hostCore\.ensureSlotBackend\(wc, slotId\);/.test(MAIN) &&
-  /if \(!again \|\| again === base\)\s*throw err;/.test(MAIN),
-  "the instance builder drops the forward that carried no bytes and re-claims once, so the run the user pressed for happens over the session that was there all along");
+// dropped and asked for once more through the live hop — in BOTH shells
+for (const [who, src] of [["desktop", MAIN], ["phone", ANDROID_RUNS]]) {
+  check(/if \(!unreachableSession\(err\)\)\s*throw err;/.test(src) ||
+    /if \(!outage\.unreachableSession\(err\)\)\s*throw err;/.test(src),
+    `the ${who}'s instance builder refuses to charge a transport failure to the turn: only a reachable-but-refusing session keeps its error`);
+  check(/dropSlotForward\(/.test(src) && /re-binding its forward/.test(src),
+    `…and it drops the forward that carried no bytes and re-claims once, so the run the user pressed for happens over the session that was there all along (${who})`);
+}
 
 // The page paints this code on the attempt's own row and concludes nothing past
 // it: one failed call is not evidence that a session is gone (that fact is the
 // host's, stated in the journal fold). It is still the right answer for the
-// classifier to return — the window can say WHAT failed — but the door it used to
-// open (the page's own "connection lost" dialog) is gone with the dialog.
+// classifier to return — the window can say WHAT failed.
 check(/addEvent\(\{ type: "final", status: "error", summary: "run failed: " \+ msg \}\)/.test(EVENTS),
   "the renderer turns this code into the attempt's own row, not a page-side verdict about the session");
-check(!/connectionLost\s*\(|connLost|conn-lost/.test(EVENTS),
-  "and it announces nothing else: the fact 'this window has no session' is the host's to state");
 
 // ---- 2. the classifier, driven from the real source ----
-// `slotOf` is a one-line const arrow (not a function declaration), so it is lifted
-// by its own line and the two functions by their bodies; they run together in one
-// closure, which is how the file has them.
-const SLOT_OF = (MAIN_SRC.match(/^const slotOf = .*$/m) || [""])[0];
-check(/typeof slotId === "string"/.test(SLOT_OF),
-  "the runner found the real slotOf — a slot id that is not a string is the window's default slot, and that rule is not restated here");
-// The list itself lives in ui/mirrors.js now (`NET_CODES`, beside the classifier
-// that needs the same distinction), and main.ts takes it from there — so the
-// slice starts at that import line and `mirrors` is a stub global below, exactly
-// like the two other things the classifier touches.
-const CLASSIFIER = slicer(MAIN_SRC).region("const { NET_CODES } = mirrors;", "runFailure");
-check(/const \{ NET_CODES \} = mirrors;/.test(CLASSIFIER) && /function unreachableSession/.test(CLASSIFIER),
-  "the runner found the classifier in ui/src/host/main.ts — no paraphrase to drift from it");
+// The list itself lives in ui/mirrors.js (`NET_CODES`, beside the classifier that
+// needs the same distinction), and outage.ts takes it from there — so the slice
+// starts at that destructuring line and `mirrors` is a stub global below, exactly
+// like the one thing the classifier touches.
+const CLASSIFIER = slicer(OUTAGE_SRC).region("const { NET_CODES, looksLikeNetwork } = mirrors;", "classifyFailure");
+check(/const \{ NET_CODES, looksLikeNetwork \} = mirrors;/.test(CLASSIFIER) && /function unreachableSession/.test(CLASSIFIER),
+  "the runner found the classifier in ui/src/host/outage.ts — no paraphrase to drift from it");
 
 let drops = [];
 let logged = [];
-// the stubs the slice needs must exist BEFORE it is evaluated: it takes NET_CODES
+// the stub the slice needs must exist BEFORE it is evaluated: it takes NET_CODES
 // from `mirrors` at its first line
-global.mirrors = { NET_CODES }; // the real list, from the same module
+global.mirrors = { NET_CODES, looksLikeNetwork }; // the real list, from the same module
 const api = (0, eval)(
   runnableSnippet(
     "(function () {" +
-      SLOT_OF +
-      "\n" +
       CLASSIFIER +
-      "\nreturn { unreachableSession, runFailure };\n})()"
+      "\nreturn { unreachableSession, classifyFailure };\n})()"
   )
 );
-check(typeof api.unreachableSession === "function" && typeof api.runFailure === "function",
-  "the classifier itself was sliced out of ui/src/host/main.ts and is what runs below — no paraphrase to drift from it");
+check(typeof api.unreachableSession === "function" && typeof api.classifyFailure === "function",
+  "the classifier itself was sliced out of ui/src/host/outage.ts and is what runs below — no paraphrase to drift from it");
 
-global.hostCore = {
-  dropSlotForward: (winId, slotId) => {
-    drops.push([winId, slotId]);
-    return true;
-  },
-};
-global.tunnelLog = (line) => logged.push(String(line));
-global.looksLikeNetwork = looksLikeNetwork; // the real one, shared with the mirror fallback
-
+// the two things a shell hands it: how to drop this slot's forward, and how to
+// write its own log line. Neither is a decision.
 function reset() {
   drops = [];
   logged = [];
 }
+const where = () => ({
+  dropForward: () => {
+    drops.push("dropped");
+    return true;
+  },
+  say: (line) => logged.push(String(line)),
+});
 
 // the reported failure, exactly: undici's TypeError carries no status and no code
 reset();
-let r = api.runFailure(new TypeError("fetch failed"), { winId: 7, slotId: "tab-a" });
+let r = api.classifyFailure(new TypeError("fetch failed"), where());
 check(r.ok === false && r.code === "no_session" && r.error === "fetch failed" && r.owner === null,
   "undici's bare `fetch failed` is answered as no_session — the session could not be reached, and the page can act on that");
-check(drops.length === 1 && drops[0][0] === 7 && drops[0][1] === "tab-a",
-  "and the claim's dead forward is dropped for THAT slot, so the next claim does not hand the same port back");
-check(logged.some((l) => /\[run\] the session could not be reached: fetch failed/.test(l)),
-  "…and the tunnel log says which sentence arrived: a bare 'fetch failed' with no context is what made this take a session to find");
+check(drops.length === 1,
+  "and the claim's dead forward is dropped for that slot, so the next claim does not hand the same port back");
+check(logged.some((l) => /the session could not be reached: fetch failed/.test(l)),
+  "…and the shell's log says which sentence arrived: a bare 'fetch failed' with no context is what made this take a session to find");
 
 // the socket's other words, and a socket code that arrived as the error's own code
 for (const err of [
@@ -125,94 +143,91 @@ for (const err of [
   Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:40563"), { code: "ECONNREFUSED" }),
 ]) {
   reset();
-  r = api.runFailure(err, { winId: 7, slotId: "t" });
+  r = api.classifyFailure(err, where());
   check(r.code === "no_session" && drops.length === 1,
     `"${err.message}" is still 'could not reach it' (a socket code is not a verdict about this turn)`);
 }
 
-// no slot named: still no_session (the page must reconnect), nothing to drop
+// no forward named: still no_session, nothing to drop
 reset();
-r = api.runFailure(new TypeError("fetch failed"));
+r = api.classifyFailure(new TypeError("fetch failed"), { say: (l) => logged.push(l) });
 check(r.code === "no_session" && drops.length === 0,
-  "with no slot named there is no forward to drop, and the answer is still no_session — the base lookup that failed before any claim existed has nothing else to say");
+  "a caller with no slot to drop answers no_session and touches no claim — the base lookup that failed before any claim existed has nothing else to say");
 
 // the session's own verdicts keep their word, and nothing is dropped for them
 reset();
-r = api.runFailure(
-  Object.assign(new Error("this project is already open in another window"), {
-    code: "project_mismatch",
-  }),
-  { winId: 7, slotId: "t" }
+r = api.classifyFailure(
+  Object.assign(new Error("this project is already open in another window"), { code: "project_mismatch" }),
+  where()
 );
 check(r.code === "project_mismatch" && drops.length === 0,
   "a project_mismatch is the session answering (offer the read-only choice) — never a dead forward, so nothing is dropped");
 reset();
-r = api.runFailure(
-  Object.assign(new Error("another window is driving this turn"), {
-    code: "run_elsewhere",
-    owner: "win-3",
-  }),
-  { winId: 7, slotId: "t" }
+r = api.classifyFailure(
+  Object.assign(new Error("another window is driving this turn"), { code: "run_elsewhere", owner: "win-3" }),
+  where()
 );
 check(r.code === "run_elsewhere" && r.owner === "win-3" && drops.length === 0,
   "run_elsewhere keeps its code and its owner: the page asks THAT window, and the claim it names is not touched");
 reset();
-r = api.runFailure(Object.assign(new Error("this window is already driving this turn"), { code: "run_active" }), {
-  winId: 7,
-  slotId: "t",
-});
+r = api.classifyFailure(Object.assign(new Error("this window is already driving this turn"), { code: "run_active" }), where());
 check(r.code === "run_active" && drops.length === 0,
   "run_active keeps its code too: a second wheel this window already has is not a lost session");
 
 // a status is an answer about the request, not a dead socket
 reset();
-r = api.runFailure(Object.assign(new Error("conflict"), { status: 409 }), { winId: 7, slotId: "t" });
+r = api.classifyFailure(Object.assign(new Error("conflict"), { status: 409 }), where());
 check(r.code === null && drops.length === 0,
   "an error carrying an HTTP STATUS is left exactly as it was: the session (or a gateway) answered, so no code is invented and no forward is dropped");
 
 // an ordinary failure is an ordinary failure
 reset();
-r = api.runFailure(new Error("the task is empty"), { winId: 7, slotId: "t" });
+r = api.classifyFailure(new Error("the task is empty"), where());
 check(r.code === null && r.error === "the task is empty" && drops.length === 0,
   "an ordinary failure keeps the page's inline path: no code, no dialog, no claim dropped");
 
-check(api.runFailure(undefined).code === null && api.runFailure(null).code === null && !api.unreachableSession(undefined),
+check(api.classifyFailure(undefined).code === null && api.classifyFailure(null).code === null &&
+  !api.unreachableSession(undefined),
   "nothing threw at the classifier is never a lost session");
 
-// the two answers a slot's default claim gets: "" and the tab's id both reach
-// dropSlotForward through the file's own slotOf, never through a caller's spelling
+// a shell that cannot drop its forward still answers (a dead claim is a worse
+// answer than the sentence, but neither may throw in the way of the reply)
 reset();
-api.runFailure(new TypeError("fetch failed"), { winId: 7 });
-api.runFailure(new TypeError("fetch failed"), { winId: 7, slotId: 12 });
-check(drops.length === 2 && drops[0][1] === "" && drops[1][1] === "",
-  "a slot id that is not a string IS the window's default slot: one rule, in the one place that knows it");
+r = api.classifyFailure(new TypeError("fetch failed"), {
+  dropForward: () => {
+    throw new Error("no window here");
+  },
+  say: (l) => logged.push(l),
+});
+check(r.code === "no_session",
+  "a forward that could not be dropped changes the next claim, never the answer the page gets");
 
 // ---- 3. a turn whose session was REAPED mid-flight: resume it, don't bury it ----
 //
-// Field report, 0.2.13 on a real phone: two platform freezes (8m 57s, 6m 37s) with
-// a turn open. The far session's 120 s lease lapsed while no beat could be sent,
-// the supervisor reaped it, and the first request after the freeze met a forward
-// whose far side was gone — "fetch failed", answered at once, so there was no
-// silence to charge to the platform (loop-watch had nothing to re-arm). The turn
-// died with a sentence about the socket, and the user's only recovery was to close
-// the app.
+// Field report, 0.2.13/0.2.14 on a real phone: platform freezes (8m 57s, 6m 37s,
+// then 9m 3s and 13m 27s) with a turn open. The far session's 120 s lease lapsed
+// while no beat could be sent, the supervisor reaped it, and the request that was
+// in flight when the app was frozen came back "fetch failed" — answered at once,
+// so there was no silence to charge to the platform (loop-watch had nothing to
+// re-arm). The turn died with a sentence about the socket, and the user's only
+// recovery was to close the app.
 //
-// The recovery the host already knew is now applied to an OPEN turn: drop the dead
+// The recovery the host already knew is applied to an OPEN turn: drop the dead
 // forward, re-bind the claim, and continue the turn instead of re-opening it.
-const REPAIR = slicer(MAIN).fnBody("redriveAfterOutage");
-check(/async function redriveAfterOutage\(/.test(REPAIR) && /if \(!unreachableSession\(err\)\)\s*return null;/.test(REPAIR),
+const REPAIR = slicer(OUTAGE_SRC).fnBody("redriveAfterOutage");
+check(/function redriveAfterOutage\(/.test(REPAIR) && /if \(!unreachableSession\(err\)\)\s*return null;/.test(REPAIR),
   "the outage repair exists and is gated on the classifier: only a transport failure is an outage — an answer carrying a status is the session's verdict about the turn");
 const order = [
   "inst.driving = false", // before the builder: it REUSES a driving instance
-  "hostCore.dropSlotForward(wc.id, slotId)", // the forward whose far side was reaped
-  "hostCore.ensureSlotBackend(wc, slotId)", // re-bind the claim to a live session
-  "ensureRunInstance(wc, slotId, payload)", // an instance on THAT base
+  "dropForward()", // the forward whose far side was reaped
+  "await rebase()", // re-bind the claim to a live session
+  "await ensure(payload)", // an instance on THAT base
   "fresh.driving = true",
   "resumeMove(await fresh.run.state())", // the log decides: drive or ask again
 ].map((s) => REPAIR.indexOf(s));
 check(order.every((i) => i >= 0) && order.every((i, n) => n === 0 || i > order[n - 1]),
-  "…and it performs the recovery in the only order that works: clear the driving flag, drop the forward, re-bind, rebuild — because ensureRunInstance reuses a driving instance instead of rebuilding it on the new base");
-check((REPAIR.match(/dropSlotForward/g) || []).length === 1 && (REPAIR.match(/ensureSlotBackend/g) || []).length === 1,
+  "…and it performs the recovery in the only order that works: clear the driving flag, drop the forward, re-bind, rebuild — because both builders reuse a driving instance instead of rebuilding it on the new base");
+check((REPAIR.match(/await rebase\(/g) || []).length === 1 && (REPAIR.match(/await ensure\(/g) || []).length === 1,
   "one attempt, not a loop: a repair that retried would keep a turn waiting on a device that may not come back at all");
 check(/the session it was using was reaped/.test(REPAIR) && /the engine was not running for/.test(REPAIR),
   "and the tunnel log names what happened — the platform's silence (loop-watch's span) and the reaping — instead of a bare 'fetch failed'");
@@ -222,11 +237,11 @@ check(/the session it was using was reaped/.test(REPAIR) && /the engine was not 
 // would put the reader's sentence on the log twice. drive() continues what the log
 // holds open — the same move the page makes by hand ("继续"). resumeMove is the
 // whole rule, sliced from the real source.
-const RESUME_MOVE = slicer(MAIN_SRC).fnBody("resumeMove");
+const RESUME_MOVE = slicer(OUTAGE_SRC).fnBody("resumeMove");
 check(/phase === "idle" \? "run" : "drive"/.test(RESUME_MOVE),
   "resumeMove's rule is one line: an idle log has nothing open to continue, anything else does");
 const resumeMove = (0, eval)(runnableSnippet("(function () {" + RESUME_MOVE + "\nreturn resumeMove;\n})()"));
-check(typeof resumeMove === "function", "the rule itself was sliced out of ui/src/host/main.ts and is what runs below");
+check(typeof resumeMove === "function", "the rule itself was sliced out of ui/src/host/outage.ts and is what runs below");
 check(resumeMove({ phase: "idle" }) === "run",
   "an idle fold means the turn is over (or never opened): this caller has to ask again, and only it has the words");
 for (const phase of ["driving", "waiting", "reading", "paused"]) {
@@ -238,12 +253,13 @@ for (const state of [null, undefined, {}, { phase: null }, { phase: 7 }, "drivin
 check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAIR),
   "a turn that is gone from the log is left to fail on its own error, and re-asking happens only when the caller brought the words");
 
-// Both entry points that can be hit mid-turn go through it: `run:drive` (the page's
-// retry of an attempt whose reply never landed) and `run:run` (another task on a
-// turn the fold still holds open). `run:start` opens a turn and is already covered
-// by the instance builder's own re-claim.
+// Both shells' mid-turn entry points go through it. The desktop's two are
+// `run:drive` (the page's resume of a turn) and `run:run` (a message on the turn
+// the fold still holds open); `run:start` opens a turn and is covered by the
+// instance builder's own re-claim. The phone's three are step, drive and run —
+// and it was `run` that carried the fourth field test's in-flight turn.
 check((MAIN.match(/await redriveAfterOutage\(/g) || []).length === 2,
-  "exactly the two mid-turn entry points fall back to the repair — start is not one of them");
+  "exactly the two desktop mid-turn entry points fall back to the repair — start is not one of them");
 check(/const resumed = await redriveAfterOutage\(e\.sender, slotId, \{ mode: inst\.mode, project: inst\.project \}, inst, err\);/.test(MAIN) &&
   /if \(resumed\)\s*return resumed;/.test(MAIN) &&
   /const resumed = await redriveAfterOutage\(e\.sender, slotId, \{ mode: \(payload && payload\.mode\) \|\| got\.inst\.mode/.test(MAIN),
@@ -251,5 +267,24 @@ check(/const resumed = await redriveAfterOutage\(e\.sender, slotId, \{ mode: ins
 const driveSite = MAIN.slice(MAIN.indexOf("await inst.run.drive()"), MAIN.indexOf("await inst.run.drive()") + 700);
 check(/catch \(err\)/.test(driveSite) && /if \(resumed\)\s*return resumed;\s*throw err;/.test(driveSite),
   "a repair that could not finish rethrows the ORIGINAL error: the page then shows the real reason instead of an invented one");
+
+const phoneSitesRepair = (ANDROID_RUNS.match(/await redriveAfterOutage\(/g) || []).length;
+check(phoneSitesRepair === 3,
+  `the phone's three mid-turn entries (step, drive, run) fall back to the repair (found ${phoneSitesRepair}) — the fourth field test failed in \`run\`, the one this shell never covered`);
+// the compiled file puts `}` and `catch` on separate lines, so every spelling here
+// has to tolerate the newline the bundler writes
+const phoneRunHandler = ANDROID_RUNS.slice(
+  ANDROID_RUNS.indexOf("run: async"),
+  ANDROID_RUNS.indexOf("// the RESUME question")
+);
+check(/const result = await got\.run\.run\(task\);\s*return \{ ok: true, result \};\s*\}\s*catch \(err\) \{/.test(phoneRunHandler) &&
+  /if \(resumed\)\s*return resumed;\s*throw err;/.test(phoneRunHandler) &&
+  /catch \(err\) \{\s*return runFailure\(err, slotId\);/.test(phoneRunHandler),
+  "the phone's `run` drives an open turn over a re-bound session, and rethrows the original error when the repair could not finish");
+check(/run: async \(first, second\)/.test(phoneRunHandler) &&
+  /mode: \(payload && payload\.mode\) \|\| \(inst && inst\.mode\)/.test(phoneRunHandler) &&
+  /project: \(payload && payload\.project\) \|\| \(inst && inst\.project\)/.test(phoneRunHandler) &&
+  /task,/.test(phoneRunHandler),
+  "the phone hands the repair the same payload the press carried (mode, project, and the words, for the idle case)");
 
 summary("run-unreachable");
