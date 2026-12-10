@@ -56,6 +56,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tag has to be an OBJECT, and this is where to find out. A release
+      # page is its tag's note, and `deb` reads that note from the tag object;
+      # a lightweight tag (`git tag vX.Y.Z`) points straight at the commit, so
+      # `deb` builds the .deb, uploads it, and THEN dies with nothing attached
+      # — and since every other job needs `deb`, the run publishes nothing at
+      # all. 0.2.18 lost two attempts (~15 min each) exactly that way: the one
+      # signal was an annotation on a step 13 of a job that had already done
+      # its work. Here the same fact costs seconds, and every job below is
+      # downstream of it. `scripts/release-tag.sh` cuts a tag with the note on
+      # it; a checkout of a tag event fetches the tag ref itself, so this reads
+      # what the remote really stores rather than a local ref.
+      - name: Verify the tag carries a note
+        run: |
+          ref="refs/tags/$GITHUB_REF_NAME"
+          kind="$(git cat-file -t "$ref" 2>&1 || true)"
+          echo "tag $GITHUB_REF_NAME is: ${kind:-missing} ($(git rev-parse "$ref" 2>/dev/null || echo no-object))"
+          if [ "$kind" != tag ]; then
+            echo "::error title=the tag $GITHUB_REF_NAME has no note::$(git ls-remote --tags origin "$ref" | tr '\n\t' '  ') - a release page is its tag's note, and deb reads it from the tag OBJECT. Re-tag with scripts/release-tag.sh (git tag -f -a $GITHUB_REF_NAME -F <notes>, then git push -f origin $GITHUB_REF_NAME). A lightweight tag publishes nothing: every artifact job needs deb."
+            exit 1
+          fi
+          bytes="$(git cat-file -p "$ref" | sed '1,/^$/d' | tr -d '[:space:]' | wc -c)"
+          if [ "$bytes" -eq 0 ]; then
+            echo "::error title=the tag $GITHUB_REF_NAME carries an empty note::re-tag it with a body (scripts/release-tag.sh takes the release commit's message)."
+            exit 1
+          fi
+
       # font wiring guard: a root-absolute @font-face url resolves to file:///… and
       # fails silently, which is how every platform ended up in its own OS face
       # (tests/ui_fonts_check.py docstring). Offline, no browser, no deps.

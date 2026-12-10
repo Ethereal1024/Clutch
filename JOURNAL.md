@@ -369,3 +369,24 @@ try { … } catch (err) { … outage redrive … }
 ### 验收判据（真机）
 
 同一个 tab 里连续跑两轮：第二轮按下 Run 必须真的发出消息、有输出，而不是「立刻 running、框里留着字」。结束时切到别的会话再切回来，或关掉重开这个会话，**不应**显示 running。
+
+### 发布事故：一个轻量 tag 让整条发布链空转了两次（0.2.18 当天）
+
+0.2.18 的 tag 是手打的 `git tag v0.2.18` —— **轻量 tag**，refs 直接指向 commit；而 0.2.14 以来每个 tag 都是 `git tag -a`，refs 指向一个**带 note 的 tag 对象**。
+
+`release.yml` 的「Read the tag's note」步（`deb` 的第 13 步）读的正是那个对象。于是现场是：
+
+```
+deb:  1..12 全绿（PyInstaller、npm ci、Build deb、Upload artifact 都成功）
+deb:  13 Read the tag's note            failure
+dmg / win / pylibs-matrix / pylibs-index / android-apk   skipped
+```
+
+也就是 **`.deb` 已经打出来、也传成 artifact 了，但 release 页没建、一个资产都没挂**；其余五个 job 全部 `needs: deb`，一起被跳过。用户重跑了一次（run 48533498946，attempt 2），因为重跑重建的是**同一个 tag**，结果一模一样——这就是「构建 deb 多次失败」的真相：deb 本身没失败过，失败的是「把 tag 当发布说明读」这一步，而它排在最后。
+
+修法：`git tag -f -a v0.2.18 -F <release commit 的 message>`（note 就是 `chore(release):` 那条 commit 的正文，与 0.2.14 以来一致），`git push -f origin v0.2.18`，新 run 48537204714 从同一次提交重新跑。
+
+两道防止复发的闸：
+
+1. **快闸**：`verify` 的第一批步骤里新增「Verify the tag carries a note」——`git cat-file -t refs/tags/$GITHUB_REF_NAME` 必须是 `tag`，note 不能为空。同一个事实，从「15 分钟后在第 13 步」搬到「几秒内、所有 job 的上游」。tag 事件的 checkout 取的就是 tag ref 本身，所以它读的是远端真正存着的东西。
+2. **手闸**：`scripts/release-tag.sh`——用 HEAD 的 message 做 note 建 annotate tag，建完把 `cat-file -t` 读回来验证，再（`--push` 时）推 master + tag。工作树脏、VERSION 与 tag 不一致、tag 已存在，三种情况直接拒。
