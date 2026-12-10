@@ -737,6 +737,34 @@ button.ghost:hover:not(:disabled) { border-color: var(--accent); color: var(--te
 .claim-icon { flex: none; }
 .claim-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
+/* The composer's link strip (index.html #link-pill, drawn by conn-flow.ts
+   syncLinkPill): a SESSION that is gone is a state of the whole composer, so it is
+   a full-width line above the run row, not another button beside Run — the phone's
+   run row is already as wide as the screen, and `.run-actions button` would give it
+   a 90px minimum on top of that. Same quiet palette as the claim pill, accent on
+   hover: it is an action, and the only loud thing in the box stays Run. */
+.link-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2);
+  width: 100%;
+  margin-top: var(--s2);
+  padding: 6px var(--s3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg2);
+  color: var(--muted);
+  font-family: var(--font-display);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color var(--quick), color var(--quick);
+}
+.link-strip:hover { border-color: var(--accent); color: var(--accent); }
+.link-strip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 select {
   appearance: none;
   -webkit-appearance: none;

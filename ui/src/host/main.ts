@@ -1422,6 +1422,15 @@ if (!app.requestSingleInstanceLock()) {
         const id = w.webContents.id;
         const slots = affected.filter((s) => s.winId === id);
         w.webContents.send("tunnel:ended", { lost: lost.has(id), slots, reason: reason || null });
+        // …and a base for a session this hop carried is not a backend any more: the
+        // page has to hear it in the host's own words (null = "I looked, there is no
+        // session"), or it keeps pointing at a port nobody serves — every send
+        // refused, and a picker whose Connect is greyed for the host it would
+        // redial. The phone's twin carries the field report
+        // (android/host/src/android-host.ts).
+        for (const slot of slots) {
+          w.webContents.send("backend:base-changed", slot.slotId ? { slotId: slot.slotId, url: null } : null);
+        }
       }
     });
 

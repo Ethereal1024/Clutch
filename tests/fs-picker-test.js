@@ -620,6 +620,11 @@ async function main() {
   global.fsListing = false; // the wait for a listing (a `let` in conn-flow.js, so seeded here)
   global.connBarVerdict = false; // ...and so is the bar's verdict (D3)
   global.fsMode = "open";
+  // the door now also paints the composer's link pill (conn-flow.ts syncLinkPill).
+  // That pill is a fact of its own — a base this page had and no longer has — and it
+  // has its own runner (tests/hop-death-base-test.js); here it is only a name the
+  // door calls.
+  global.syncLinkPill = () => {};
   for (const name of [
     "syncConnConnect",
     "showBarVerdict",

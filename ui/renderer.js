@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: 36cb230cff35e2ca224b54b425d2a86e3d3461dbd738c5d0b4de04614d44f667
+// sources sha256: d119b4186d823715585329d3e0c503d0b751fd03fc1fba2acc00db684b685485
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -5182,7 +5182,15 @@
     const busy2 = connBusy || fsListing || connBarVerdict;
     $("#conn-connect").classList.toggle("hidden", !folded || busy2);
     updateConnConnect();
+    syncLinkPill();
   }
+  var linkHadBase = false;
+  function syncLinkPill() {
+    if (state.apiBase) linkHadBase = true;
+    $("#link-pill").classList.toggle("hidden", !(linkHadBase && !state.apiBase && !connBusy));
+  }
+  $("#link-pill").addEventListener("click", () => openFsBrowser("open"));
+  document.addEventListener("clutch:backend-changed", () => syncLinkPill());
   function hidePickerBody() {
     state.fsListToken++;
     setFsListing(false);
@@ -5775,6 +5783,7 @@
     if (busy) state.sseRunAtRisk = true;
     if (busy && eventsEl) eventsEl.dispatchEvent(new CustomEvent("clutch:turn-interrupted"));
     state.apiBase = null;
+    document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: null }));
     reconnectSSE();
   }
   if (window.clutchTunnel) {
@@ -5808,6 +5817,28 @@
       } else dropStaleBackend();
     });
   }
+  async function reconcileOnWake() {
+    const clean = (v) => v ? String(v).replace(/\/+$/, "") : "";
+    const base = clean(state.apiBase);
+    if (!base || !(window.clutchApi && window.clutchApi.slotStatus)) return false;
+    let st;
+    try {
+      st = await window.clutchApi.slotStatus(activeSlotId());
+    } catch (e) {
+      return false;
+    }
+    if (clean(state.apiBase) !== base) return false;
+    const url = st && st.claimed ? clean(st.url) : "";
+    if (url === base) return false;
+    dropStaleBackend();
+    void refreshBrowsedMachine().then(() => renderConnSelector());
+    return true;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void reconcileOnWake();
+  });
+  window.addEventListener("pageshow", () => void reconcileOnWake());
+  window.addEventListener("resume", () => void reconcileOnWake());
 
   // src/renderer/render-events.ts
   var driving = /* @__PURE__ */ new Set();

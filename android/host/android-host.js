@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 95c8064d3f8bf82cc7bc36ec9d2291da53926667b6594cedadf3090c46b49292
+// source sha256: bf73fe7af6c62cf2f3e956dfb435289f1e001ba35a018e7f3eccf1ad361735e3
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1066,6 +1066,18 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
         const slots = affected.filter((s) => s.winId === window.id);
         lostSlots = slots;
         bus.broadcast("tunnel:ended", { lost: slots.length > 0, slots });
+        // …and the SESSION each of those slots held is no longer a backend: its forward
+        // died with the hop, so the URL the page is holding is one nobody serves. Saying
+        // so is the page's way back. A stale base makes the picker claim a host it cannot
+        // reach (the ✓ and the selected entry both come from the base, conn-store.ts) and
+        // greys the Connect of the very entry the user would redial — the field report,
+        // twice: "掉线后发不出消息，也没有重连入口，只能退出重进". Null is the host's own
+        // word — "I looked: there is no session" — and dropStaleBackend answers it
+        // (backend-lifecycle.ts); a real URL follows the moment the ladder re-binds the
+        // slot (onUp above), which is what heals the pane.
+        for (const s of slots) {
+            bus.broadcast("backend:base-changed", s.slotId ? { slotId: s.slotId, url: null } : null);
+        }
     });
     // …and every hop SHAPE change reaches the page the same way (ui/main.js sends the
     // same channel on the desktop): the page waits for a hop to come up instead of

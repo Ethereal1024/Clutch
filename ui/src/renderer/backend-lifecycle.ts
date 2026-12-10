@@ -252,6 +252,11 @@ export function dropStaleBackend() {
   // serves it.
   if (busy && eventsEl) eventsEl.dispatchEvent(new CustomEvent("clutch:turn-interrupted"));
   state.apiBase = null;
+  // ...and the page SAYS so: the status bar's backend row and the composer's link
+  // pill are painted from this event (status-bar.ts, conn-flow.ts), and a strip
+  // that keeps naming a port nobody serves is the same lie as a picker claiming a
+  // host it cannot reach.
+  document.dispatchEvent(new CustomEvent("clutch:backend-changed", { detail: null }));
   // The dead socket ends here and the SCOPE stays: no base is not "no log". The
   // session URL the host announces next (switchBackend -> reconnectSSE) brings the
   // same read back, which is exactly what a tunnel redial has to do.
@@ -335,3 +340,54 @@ if (window.clutchApi && window.clutchApi.onBaseChanged) {
     } else dropStaleBackend(); // the host's answer: no session for this window
   });
 }
+
+// The link died while this page was not running at all.
+//
+// Everything above is a PUSH — the IPC send on the desktop, the bridge's SSE
+// broadcast on the phone — and the phone's bridge drops a frame when nobody is
+// attached (`if (sseClients.size === 0) return`, android/host/src/bridge-server.ts)
+// while Android freezes the whole renderer for as long as the app is in the
+// background (the engine keeps running under its foreground service, and so does
+// the redial ladder). So the host's null base for a dead hop is exactly the kind of
+// frame a sleeping page never hears: the reported case came back to a session URL
+// nobody served, a composer whose every send was refused ("no endpoint to claim
+// on"), and a picker claiming a host whose Connect was greyed — and the only way
+// out was to kill the app.
+//
+// Waking is therefore a QUESTION, not a memory: ask the host about the session this
+// page holds. host-core's slotStatus is that answer and claiming nothing is its
+// contract, so asking costs no session. A URL that is not the one on screen (or no
+// claim at all) means the base is a leftover, and it is dropped the same way the
+// host's own null would drop it.
+export async function reconcileOnWake() {
+  const clean = (v) => (v ? String(v).replace(/\/+$/, "") : "");
+  const base = clean(state.apiBase);
+  if (!base || !(window.clutchApi && window.clutchApi.slotStatus)) return false;
+  let st;
+  try {
+    st = await window.clutchApi.slotStatus(activeSlotId());
+  } catch (e) {
+    return false; // could not ask: the last thing the host said is still the best fact
+  }
+  // the base moved while the answer was on its way: it is about a session this
+  // window no longer holds, and the newer switch has already answered for itself
+  if (clean(state.apiBase) !== base) return false;
+  // a claim with no URL is a session whose hop is gone (host-core strandClaim parks
+  // its far half aside), and a claim on another URL is not the session on screen
+  const url = st && st.claimed ? clean(st.url) : "";
+  if (url === base) return false; // still exactly this session: nothing to do
+  dropStaleBackend();
+  // the picker draws from the base, so the store follows it: no ✓, the host is a
+  // choice again, and the folded bar's Connect is armed (conn-store.ts)
+  void refreshBrowsedMachine().then(() => renderConnSelector());
+  return true;
+}
+
+// …and every way a platform announces that this page is running again. A hidden
+// tab, a frozen WebView, a page restored from the bfcache: the three names for the
+// same moment, and the moment the answer above can be asked for.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void reconcileOnWake();
+});
+window.addEventListener("pageshow", () => void reconcileOnWake());
+window.addEventListener("resume", () => void reconcileOnWake());

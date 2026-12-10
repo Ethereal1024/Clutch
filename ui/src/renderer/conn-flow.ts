@@ -19,7 +19,7 @@ import {
   renderConnSelector, setConnBusy, updateConnConnect, upsertConn,
 } from "./conn-store";
 import { $ } from "./dom";
-import { loadDir } from "./fs-browser";
+import { loadDir, openFsBrowser } from "./fs-browser";
 import { paneHopSettled, reportHopStage } from "./pane";
 import { closeModal, dismissOnOverlayPress, openModal } from "./settings";
 import { refreshHopMirror } from "./slots";
@@ -116,7 +116,42 @@ export function syncConnConnect() {
   const busy = connBusy || fsListing || connBarVerdict;
   $("#conn-connect").classList.toggle("hidden", !folded || busy);
   updateConnConnect(); // ...and the other half, from the same facts
+  syncLinkPill(); // the composer's door follows the same facts (and the base)
 }
+
+// The composer's own door back to a host.
+//
+// The field report (twice, on the phone): the tunnel dropped, nothing could be sent
+// any more, and there was no way to reconnect short of restarting the app. Both
+// halves are this page holding a base the host had already let go of — the send is
+// refused ("the backend is not running") and the picker still draws the host as
+// connected, so its Connect is greyed and the entry it would dial is the one already
+// selected. The page now drops that base on the host's word (backend-lifecycle.ts
+// dropStaleBackend, reconcileOnWake) and the picker's bar is honest again — but the
+// picker is behind File → Open Project, which is not a door anybody finds while
+// staring at a composer that will not send.
+//
+// So the fact "this window HAD a session and has none" gets a control: one press
+// opens the picker, which with no base opens folded on the conn bar with the host
+// this device was last on preselected and its Connect armed (fs-browser.ts
+// openFsBrowser, conn-store.ts renderConnSelector) — the same press that door makes.
+// `linkHadBase` is what keeps this honest in the other direction: a page that never
+// had a base (the boot before the first claim, the welcome page) has not LOST one,
+// and saying so would be an alarm about nothing.
+let linkHadBase = false;
+
+export function syncLinkPill() {
+  if (state.apiBase) linkHadBase = true;
+  // an attempt in flight is not a lost link: the bar owns that stretch (connBusy,
+  // and its own progress/verdict chrome)
+  $("#link-pill").classList.toggle("hidden", !(linkHadBase && !state.apiBase && !connBusy));
+}
+
+$("#link-pill").addEventListener("click", () => openFsBrowser("open"));
+// the base moves through ONE door (backend-lifecycle.ts switchBackend) and leaves
+// through one (dropStaleBackend): both say so on this event, so the pill cannot be
+// stale about either
+document.addEventListener("clutch:backend-changed", () => syncLinkPill());
 
 // collapse the picker body during a connect/failure; only the conn bar remains.
 // Folding is also what retires a listing that is still in flight: its answer decides

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: e18518c75932e54fa97128fef37ab7f4de2e000a2494391b82d41b469e972c25
+// source sha256: 13bb80128d72551a721fd8059396daff72a31d7d5b8cea8484c4ee9e8bceec23
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1341,6 +1341,15 @@ else {
                 const id = w.webContents.id;
                 const slots = affected.filter((s) => s.winId === id);
                 w.webContents.send("tunnel:ended", { lost: lost.has(id), slots, reason: reason || null });
+                // …and a base for a session this hop carried is not a backend any more: the
+                // page has to hear it in the host's own words (null = "I looked, there is no
+                // session"), or it keeps pointing at a port nobody serves — every send
+                // refused, and a picker whose Connect is greyed for the host it would
+                // redial. The phone's twin carries the field report
+                // (android/host/src/android-host.ts).
+                for (const slot of slots) {
+                    w.webContents.send("backend:base-changed", slot.slotId ? { slotId: slot.slotId, url: null } : null);
+                }
             }
         });
         // …and when a hop CHANGES (down → dialling → up, a new url, a new target),

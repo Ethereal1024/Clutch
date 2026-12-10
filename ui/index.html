@@ -462,6 +462,25 @@
       <div id="taskbar">
         <textarea id="task-input" rows="3"
           placeholder="What should I do? e.g. fix the failing test, explain this module"></textarea>
+        <!-- The LINK's own strip, above the run row and full width: the session this
+             composer would send into died with its hop (a tunnel that ended, an engine
+             that was killed), so there is nowhere for a message to go. A notice
+             disappears and a failed row explains, but neither is a DOOR — the field
+             report is "掉线后发不出消息，也没有重连入口，只能退出重进". The door is the
+             picker's own connect bar (fs-browser.ts openFsBrowser: with no backend
+             nothing is browsed, so the bar IS the picker, the host this device was
+             last on preselected and its Connect armed). Drawn by conn-flow.ts
+             syncLinkPill from the one fact that matters — a base this page HAD and no
+             longer has — and it is a strip rather than another button in the run row
+             because the phone's run row is already as wide as the screen. -->
+        <button id="link-pill" class="link-strip hidden" type="button" title="the connection dropped — the session this window was working in is gone; click to reconnect to its host">
+          <svg class="claim-icon" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M4.6 7.4 7.4 4.6" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+            <path d="M5.2 2.6 6 1.8a2.4 2.4 0 0 1 3.4 3.4l-.8.8M6.8 9.4l-.8.8a2.4 2.4 0 0 1-3.4-3.4l.8-.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M2.2 9.8 9.8 2.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+          <span>connection lost — reconnect</span>
+        </button>
         <div class="run-actions">
           <!-- Another window is RUNNING this project. Not an error and not a
                modal: the stream below is that run's, painted live and read-only,
