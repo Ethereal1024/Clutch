@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tool-client.ts and run `npm run build:host`.
-// source sha256: 1bd91abf2c1d804653efd154ac6b4b474c8ef919ad5487b027b97b3cf38e0650
+// source sha256: fcb0dd5edabf58756b56d6291d1dc31181bfd4972df144d11cf019f2f26ff1b0
 
 // One tool call, run where the tools are: POST /api/exec from the host half (P3).
 //
@@ -58,6 +58,7 @@
 // plain global fetch (ui/net-fetch.js says so).
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+const wire = require("./wire");
 const CANCEL_TIMEOUT_MS = 10_000; // one tiny JSON call to the same machine
 const IN_FLIGHT_POLL_MS = 2_000; // how often to ask again while a call is still running
 // How a request that was never ANSWERED is retried, and how far. The first cut
@@ -87,11 +88,12 @@ function sessionBase(base) {
 }
 /**
  * @param {string} url
- * @param {{ method: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal }} opts
+ * @param {{ method: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal, note?: (line: string) => void }} opts
  * @returns {Promise<any>} the parsed answer (each port below checks its own shape)
  */
-async function call(url, { method, body, timeoutMs, signal }) {
+async function call(url, { method, body, timeoutMs, signal, note, }) {
     const ctl = new AbortController();
+    const started = Date.now();
     const timer = timeoutMs ? setTimeout(() => ctl.abort(), timeoutMs) : null;
     // the caller's Stop and our own timeout are one signal to fetch, and the
     // caller's reason for aborting must survive (a Stop is not a timeout)
@@ -112,6 +114,19 @@ async function call(url, { method, body, timeoutMs, signal }) {
             signal: ctl.signal,
         });
         text = await r.text();
+    }
+    catch (e) {
+        // The tool call that never came back is the one the turn dies on, and until
+        // now it died with node's own sentence (`fetch failed`) and nothing else —
+        // no port, no socket code, no wait. See ui/src/host/wire.ts: the whole chain
+        // goes in the log line AND in the thrown sentence, because the second one is
+        // what the page shows and what the caller retries on.
+        const why = wire.describe(e);
+        if (typeof note === "function")
+            note(wire.failed({ what: method, url, ms: Date.now() - started, err: e }));
+        const wrapped = new Error(`${method} ${url}: ${why}`);
+        wrapped.cause = e;
+        throw wrapped;
     }
     finally {
         if (timer)
@@ -199,9 +214,12 @@ function pause(ms, signal) {
     });
 }
 /**
- * @param {{ base?: string, mode?: string, cancelTimeoutMs?: number, inFlightPollMs?: number, execRetryMs?: number, execRetryLimit?: number }} [opts]
+ * `note` is where a request that never came back says what the wire said. It is
+ * the same sink the log client uses (the run's `say`, i.e. the tunnel log), so a
+ * cut tool call and the read that follows it land on one timeline.
+ * @param {{ base?: string, mode?: string, cancelTimeoutMs?: number, inFlightPollMs?: number, execRetryMs?: number, execRetryLimit?: number, note?: (line: string) => void }} [opts]
  */
-function createToolClient({ base, mode, cancelTimeoutMs = CANCEL_TIMEOUT_MS, inFlightPollMs = IN_FLIGHT_POLL_MS, execRetryMs = EXEC_RETRY_MS, execRetryLimit = EXEC_RETRY_LIMIT, } = {}) {
+function createToolClient({ base, mode, cancelTimeoutMs = CANCEL_TIMEOUT_MS, inFlightPollMs = IN_FLIGHT_POLL_MS, execRetryMs = EXEC_RETRY_MS, execRetryLimit = EXEC_RETRY_LIMIT, note, } = {}) {
     const root = sessionBase(base);
     if (mode !== undefined && !MODES.includes(mode)) {
         throw new TypeError(`tool-client: mode is ${MODES.join(" or ")}`);
@@ -268,6 +286,7 @@ function createToolClient({ base, mode, cancelTimeoutMs = CANCEL_TIMEOUT_MS, inF
                         answer = await call(`${root}/api/exec`, {
                             method: "POST",
                             body: { name, arguments: one.arguments, tool_call_id: id, mode },
+                            note,
                         });
                         break;
                     }
@@ -278,6 +297,11 @@ function createToolClient({ base, mode, cancelTimeoutMs = CANCEL_TIMEOUT_MS, inF
                         }
                         if (unanswered(e, signal) && cuts < execRetryLimit) {
                             cuts += 1;
+                            // the cut is not the end of the turn: it says which ask it was, so
+                            // a report shows a request being cut five times and then the real
+                            // failure, instead of one line that could be any of the six
+                            if (typeof note === "function")
+                                note(`[wire] POST /api/exec cut ${cuts} of ${execRetryLimit}; the same id is asked again`);
                             // doubling, capped: the second ask is the one that lands in the
                             // 409 wait, so this only has to survive a hop's own hiccup
                             await pause(Math.min(execRetryMs * 2 ** (cuts - 1), EXEC_RETRY_MAX_MS), signal);

@@ -333,9 +333,9 @@ def main() -> int:
         sys.stdout = _stamp_out
     _line = _buf.getvalue().rstrip("\n")
     check(
-        re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} a line the file keeps", _line)
+        re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z a line the file keeps", _line)
         is not None,
-        f"a log line carries its wall clock ({_line!r})",
+        f"a log line carries its wall clock in UTC ISO ({_line!r})",
     )
 
     # a pipe whose read end is already closed: writing raises (BrokenPipeError

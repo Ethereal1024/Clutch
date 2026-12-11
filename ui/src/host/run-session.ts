@@ -54,6 +54,8 @@ const { getUpstream, getApiKey } = require("./llm-proxy");
 // whether this process was RUNNING during the silence a deadline just measured —
 // the one fact a timer cannot report (see loop-watch)
 const loopWatch = require("./loop-watch");
+// one line for a call that did not happen, with the socket own words in it
+const wire = require("./wire");
 
 // readSettingsFile is not a named export of llm-proxy.js but we need it for
 // model / api_protocol / reasoning_effort. Require it from settings-mirror,
@@ -82,6 +84,9 @@ async function fetchJson(
   const ctl = new AbortController();
   // the stamp the budget is measured from, and what every re-arm moves to "now"
   let since = Date.now();
+  // ...and the stamp a FAILURE is measured from: a re-armed budget must not make
+  // a request that waited 40 s read like one that waited 3 s
+  const started = since;
   let timer: any = null;
   const arm = () => {
     timer = setTimeout(() => {
@@ -108,8 +113,15 @@ async function fetchJson(
     r = await fetch(url, { signal: ctl.signal });
     text = await r.text();
   } catch (e) {
-    if (ctl.signal.aborted) throw new Error(`GET ${url}: no answer within ${timeoutMs}ms`);
-    throw e;
+    // the whole failure, not node's word for it (ui/src/host/wire.ts): a claim
+    // that re-bound against `fetch failed` could not say which end had gone
+    const why = ctl.signal.aborted ? `no answer within ${timeoutMs}ms` : wire.describe(e);
+    if (typeof note === "function")
+      note(wire.failed({ what: "GET", url, ms: Date.now() - started, err: ctl.signal.aborted ? why : e }));
+    if (ctl.signal.aborted) throw new Error(`GET ${url}: ${why}`);
+    const err = new Error(`GET ${url}: ${why}`) as Error & { cause?: any };
+    err.cause = e;
+    throw err;
   } finally {
     clearTimeout(timer);
   }
@@ -276,7 +288,7 @@ async function createSessionRun({
   // The log ports carry the watcher too: `GET /api/log` is the read that failed
   // on the device, with its answer already in the tunnel's buffer.
   const logClient  = createLogClient({ base: root, loop: watch, note: say });
-  const toolClient = createToolClient({ base: root, mode: resolvedMode });
+  const toolClient = createToolClient({ base: root, mode: resolvedMode, note: say });
 
   // createRunHost is synchronous; all async work is above.
   const loop = createRunHost({

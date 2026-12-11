@@ -23,6 +23,12 @@
 // The hop is the only precondition (`tunnelStatus().active`, the same gate the
 // ladder reads): no hop means nothing to ship over, and the offsets stay put so
 // the outage's lines leave on the first ship after the hop is back.
+//
+// It also carries the OTHER end of the timeline: the far side's own
+// `/tmp/clutch-server.log` (FAR_LOG below), read over the same hop by byte offset.
+// A report of "it worked, then it failed" is two machines' lines and one clock,
+// and shipping only this phone's half left the sixth field report inferring what
+// the far supervisor did when it could have read it.
 const crypto = require("crypto");
 const fs = require("fs");
 const os = require("os");
@@ -93,6 +99,28 @@ const REMOTE_DIR = "$HOME/.clutch/phone-logs";
 const MAX_BYTES = 256 * 1024;
 const INTERVAL_MS = 60 * 1000;
 
+// THE FAR SIDE'S OWN LOG, from the same hop this ship crosses.
+//
+// A report of "it worked, then it failed" is two timelines, and until now only
+// one of them was in the file: the phone's `tunnel.log` says the hop died and the
+// claim was parked, while the machine on the other end's `/tmp/clutch-server.log`
+// says when its supervisor reaped the session, refused a start, or found the port
+// already taken. Without that half, the sixth field report could only INFER that
+// the reaper took the session four minutes before the failure — the far side's
+// lines were never read at all (nothing shipped them, and `tail -n 40` in the
+// heal path is not a log).
+//
+// The path is the one the start command redirects to (`START_LOG` in
+// tunnel-bootstrap.ts, `>>/tmp/clutch-server.log 2>&1`). It is a fixed path on
+// the far machine, not a per-user one, because that is what the redirect writes —
+// and a ship that named a different file would quietly capture nothing.
+const FAR_LOG = "/tmp/clutch-server.log";
+// The far log outlives the phone's app and grows across connects, so a first ship
+// takes its TAIL and later ones take deltas from the same byte offset the phone's
+// own files use. Smaller than MAX_BYTES on purpose: two blocks of forensics in
+// one append is plenty, and a log roll on that side is not this patch's business.
+const FAR_MAX_BYTES = 96 * 1024;
+
 function createLogShip({
   tunnel,
   log = () => {},
@@ -104,6 +132,9 @@ function createLogShip({
   now = () => new Date(),
   setTimer = setInterval,
   clearTimer = clearInterval,
+  farLog = FAR_LOG,
+  farMaxBytes = FAR_MAX_BYTES,
+  far = true,
 }: {
   tunnel: any;
   log?: (line: string) => void;
@@ -115,6 +146,9 @@ function createLogShip({
   now?: () => Date;
   setTimer?: typeof setInterval;
   clearTimer?: typeof clearInterval;
+  farLog?: string;
+  farMaxBytes?: number;
+  far?: boolean;
 }) {
   // the far file is per app life: an ISO stamp with the characters a shell and a
   // laptop's `ls` both like (no colons)
@@ -131,6 +165,10 @@ function createLogShip({
   let shippedBytes = 0;
   let ships = 0;
   let lastError = "";
+  // the far side's log: one byte offset, since there is one such file per machine
+  let farSeen = false;
+  let farOffset = 0;
+  let farAligned = true; // does farOffset sit just past a newline?
 
   // The span a reader has not seen: from the offset to the end of the file, and
   // never past `maxBytes`. Two properties matter more than completeness here:
@@ -179,6 +217,63 @@ function createLogShip({
     const last = raw.lastIndexOf(0x0a);
     if (last < 0) return { text: "", start, end: start, size };
     return { text: raw.subarray(0, last + 1).toString("utf8"), start, end: start + last + 1, size };
+  }
+
+  // The far side's log, read the same way: how big it is, then the bytes after the
+  // offset, then the offset moves past the last WHOLE line taken. The properties
+  // are the local span's, and two more that only a file on the other end of a hop
+  // has:
+  //   * a first ship is a TAIL (`size - farMaxBytes`), because that file outlives
+  //     this app and may be megabytes of another phone's session;
+  //   * a jump into the middle of it is not a line start, so the fragment before
+  //     the first newline is dropped rather than shipped as half a line;
+  //   * no answer at all (the hop went away mid-read) is `null`, never "no bytes":
+  //     the offset must not move on a question that was not answered.
+  async function farSpan(
+    exec: Function
+  ): Promise<{ text: string; start: number; end: number; size: number; aligned: boolean } | null> {
+    let size = 0;
+    try {
+      const r = await exec(`wc -c < "${farLog}" 2>/dev/null || echo 0`, 20000, false);
+      const said = (String((r && r.stdout) || "").trim().split(/\s+/).pop() || "0").trim();
+      size = Number(said);
+    } catch (e) {
+      return null;
+    }
+    if (!isFinite(size) || size <= 0) return null; // nothing was ever written there
+    let start = farSeen ? farOffset : 0;
+    let aligned = farSeen ? farAligned : true;
+    if (size < start) {
+      start = 0; // the far log was emptied (a /tmp clear, a reboot): gone, not pending
+      aligned = true;
+    }
+    if (size - start > farMaxBytes) {
+      start = size - farMaxBytes; // the first ship (and any overflow) is the tail
+      aligned = false;
+    }
+    if (size <= start) return { text: "", start: size, end: size, size, aligned: true };
+    let raw = "";
+    try {
+      const r = await exec(`tail -c +${start + 1} "${farLog}" 2>/dev/null | head -c ${farMaxBytes}`, 30000, false);
+      if (!r || (typeof r.code === "number" && r.code !== 0)) return null;
+      raw = String(r.stdout || "");
+    } catch (e) {
+      return null;
+    }
+    const firstNl = aligned ? -1 : raw.indexOf("\n");
+    if (!aligned && firstNl < 0) return { text: "", start, end: start, size, aligned }; // no whole line in the window
+    const from = aligned ? 0 : firstNl + 1;
+    const last = raw.lastIndexOf("\n");
+    if (last < from) return { text: "", start, end: start, size, aligned };
+    return {
+      text: raw.slice(from, last + 1),
+      start,
+      // bytes, not characters: `head -c` counts bytes, and the count is taken up to
+      // the last whole line, so the next read starts on one
+      end: start + Buffer.byteLength(raw.slice(0, last + 1), "utf8"),
+      size,
+      aligned: true,
+    };
   }
 
   // "Nothing is up" and "this shell cannot exec at all" are different answers,
@@ -252,10 +347,26 @@ function createLogShip({
         `=== ${src.name} ${src.file} — bytes ${s.start}..${s.end} of ${s.size} ===\n${s.text}`
       );
     }
+    // the machine at the other end of the hop, on the same timeline: it is the
+    // only place that says when the supervisor reaped the session, refused a
+    // start, or found the port it wanted already taken
+    let farTaken: { end: number; aligned: boolean } | null = null;
+    if (far !== false) {
+      const f = await farSpan(w.exec);
+      if (f) {
+        farTaken = { end: f.end, aligned: f.aligned };
+        if (f.text) parts.push(`=== far ${farLog} — bytes ${f.start}..${f.end} of ${f.size} ===\n${f.text}`);
+      }
+    }
     if (!parts.length) {
       // nothing new: do not touch the far side at all (an empty append would make
       // the remote file's timeline lie about when the phone was quiet)
       for (const [file, end] of taken) offsets.set(file, end);
+      if (farTaken) {
+        farOffset = farTaken.end;
+        farAligned = farTaken.aligned;
+        farSeen = true;
+      }
       return { ok: true, bytes: 0 };
     }
     const payload =
@@ -271,6 +382,13 @@ function createLogShip({
         throw new Error(`the far side exited ${res.code}: ${res.stderr || ""}`.trim());
       }
       for (const [file, end] of taken) offsets.set(file, end);
+      if (farTaken) {
+        // only now: a far read that was never appended must be read again, and a
+        // moved offset would drop exactly the lines the report needs
+        farOffset = farTaken.end;
+        farAligned = farTaken.aligned;
+        farSeen = true;
+      }
       const bytes = Buffer.byteLength(payload);
       shippedBytes += bytes;
       ships += 1;
@@ -309,8 +427,21 @@ function createLogShip({
     },
     // what a field report needs without the log: where it lands, how much has
     // gone, and whether the last attempt failed
-    state: () => ({ remoteFile, remoteDir, ships, shippedBytes, lastError, running: Boolean(timer) }),
+    state: () => ({
+      remoteFile,
+      remoteDir,
+      ships,
+      shippedBytes,
+      lastError,
+      running: Boolean(timer),
+      // the other half of the report: where the far side's own log is, and how
+      // much of it has gone. `farSeen: false` with a live hop means that file was
+      // never written on that machine (nothing could be asked of it)
+      farLog,
+      farOffset,
+      farSeen,
+    }),
   };
 }
 
-module.exports = { createLogShip, sources, deviceName, REMOTE_DIR };
+module.exports = { createLogShip, sources, deviceName, REMOTE_DIR, FAR_LOG };

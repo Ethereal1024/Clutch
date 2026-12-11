@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-session.ts and run `npm run build:host`.
-// source sha256: cfca34781d4bd7c2a32ba4ef5e5a01de7fbc11383e595c5bcec8a487d190334e
+// source sha256: 3ce40f0e860e71a5f2765de639c9934ca36468f17d211957b179a602476c50ad
 
 // Composition root for one session's run loop (P3-2 wiring).
 //
@@ -56,6 +56,8 @@ const { getUpstream, getApiKey } = require("./llm-proxy");
 // whether this process was RUNNING during the silence a deadline just measured —
 // the one fact a timer cannot report (see loop-watch)
 const loopWatch = require("./loop-watch");
+// one line for a call that did not happen, with the socket own words in it
+const wire = require("./wire");
 // readSettingsFile is not a named export of llm-proxy.js but we need it for
 // model / api_protocol / reasoning_effort. Require it from settings-mirror,
 // which is the shared settings reader on both desktop and Android.
@@ -78,6 +80,9 @@ async function fetchJson(url, { timeoutMs, loop, note }) {
     const ctl = new AbortController();
     // the stamp the budget is measured from, and what every re-arm moves to "now"
     let since = Date.now();
+    // ...and the stamp a FAILURE is measured from: a re-armed budget must not make
+    // a request that waited 40 s read like one that waited 3 s
+    const started = since;
     let timer = null;
     const arm = () => {
         timer = setTimeout(() => {
@@ -103,9 +108,16 @@ async function fetchJson(url, { timeoutMs, loop, note }) {
         text = await r.text();
     }
     catch (e) {
+        // the whole failure, not node's word for it (ui/src/host/wire.ts): a claim
+        // that re-bound against `fetch failed` could not say which end had gone
+        const why = ctl.signal.aborted ? `no answer within ${timeoutMs}ms` : wire.describe(e);
+        if (typeof note === "function")
+            note(wire.failed({ what: "GET", url, ms: Date.now() - started, err: ctl.signal.aborted ? why : e }));
         if (ctl.signal.aborted)
-            throw new Error(`GET ${url}: no answer within ${timeoutMs}ms`);
-        throw e;
+            throw new Error(`GET ${url}: ${why}`);
+        const err = new Error(`GET ${url}: ${why}`);
+        err.cause = e;
+        throw err;
     }
     finally {
         clearTimeout(timer);
@@ -233,7 +245,7 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
     // The log ports carry the watcher too: `GET /api/log` is the read that failed
     // on the device, with its answer already in the tunnel's buffer.
     const logClient = createLogClient({ base: root, loop: watch, note: say });
-    const toolClient = createToolClient({ base: root, mode: resolvedMode });
+    const toolClient = createToolClient({ base: root, mode: resolvedMode, note: say });
     // createRunHost is synchronous; all async work is above.
     const loop = createRunHost({
         log: logClient,

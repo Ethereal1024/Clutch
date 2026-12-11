@@ -415,9 +415,12 @@ async function main() {
   const url = await globalThis.clutchApi.baseUrl();
   assert.strictEqual(url, "http://127.0.0.1:31001", "baseUrl resolves the forwarded session port");
   assert.strictEqual(sessions.calls.started[0].base, "http://127.0.0.1:8891", "session start hits the tunnel");
-  assert.strictEqual(
-    sessions.calls.started[0].baseUrl,
-    undefined,
+  // The one extra argument a claim carries is the log sink (`say`): no model
+  // address travels with the claim, because the model calls happen in this
+  // process (ui/llm-client).
+  assert.deepStrictEqual(
+    Object.keys(sessions.calls.started[0].baseUrl || {}),
+    ["say"],
     "…and hands the session no model address: the claim is the port, and the model calls happen in this process"
   );
   assert.deepStrictEqual(tunnel.state.forwards, [30001], "one session forward opened");

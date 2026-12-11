@@ -221,7 +221,12 @@ async function main() {
       }
       fake.release();
       check(err && /no answer within 120ms/.test(err.message), "a span that does not cover this window changes nothing");
-      check(notes.length === 0, "…and nothing is claimed about a budget the session really spent");
+      // The failed request is logged now (that is the granularity this version
+      // adds), but nothing in it may claim the budget was the platform's.
+      check(
+        notes.filter((l) => /the engine was not running|re-arm/.test(l)).length === 0,
+        "…and nothing is claimed about a budget the session really spent"
+      );
     } finally {
       await fake.close();
     }

@@ -388,7 +388,31 @@ class SessionSupervisor(ProcessSupervisor):
         )
 
     def _log_stale(self, key: str) -> None:
-        log(f"[supervisor] reaping stale session {key}")
+        """The one line that says WHY a session is being reaped.
+
+        The sixth field report had `reaping stale session 1506e38f1c83` and nothing
+        else: not how long the window had been silent, not whether the record had
+        been RELEASED (a detached claim is reaped on the plain window), not which
+        port it served or which machine claimed it — so a reap of an orphan could
+        not be told from a reap of the session a phone was about to re-bind, and
+        the question the report asked (did the far side take the session out from
+        under the claim?) had to be answered by inference.
+        """
+        with self._lock:
+            record = self.processes.get(key)
+        if record is None:
+            log(f"[supervisor] reaping stale session {key} (the record was already gone)")
+            return
+        silent = max(0.0, time.time() - (record.last_beat or 0.0))
+        if record.claim_pid:
+            claim = f"local window pid {record.claim_pid} start {record.claim_start or '?'}"
+        else:
+            claim = "a remote window (no local pid to check)"
+        log(
+            f"[supervisor] reaping stale session {key}: silent {silent:.1f}s (window {self.stale_s:.0f}s), "
+            f"port {record.port}, released={bool(record.detached)}, claim {claim}, "
+            f"child pid {getattr(record.proc, 'pid', '?')}"
+        )
 
     def _stale(self, record: Session, now: float) -> bool:
         """A session is stale only when its window went silent AND the child

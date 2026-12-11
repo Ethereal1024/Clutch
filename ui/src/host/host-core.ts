@@ -18,6 +18,9 @@
 //                         Injectable ONLY so a test can prove the bound without
 //                         waiting out the field's 20 s and 4 min.
 const defaultSessions = require("./supervisor-client");
+// the one renderer of a failed call's sentence and cause chain (wire.ts): a
+// refusal that says "fetch failed" names node, not the machine
+const wire = require("./wire");
 const { LOCAL_ID } = require("./executors");
 const os = require("os");
 const procstat = require("./procstat");
@@ -264,7 +267,13 @@ function createHostCore(deps) {
     // binding comes back (a new generation of the SAME session) rather than
     // being reported as ended
     bindBackend(key, wb, "claimed");
-    log(`[backend] slot ${key} session ${wb.sessionId} release was not confirmed; keeping the claim for the next hop`);
+    // the release's own words go in: "release was not confirmed" on its own could
+    // be a refused stop or a stop that never reached a port, and those are two
+    // different machines
+    log(
+      `[backend] slot ${key} session ${wb.sessionId} release was not confirmed` +
+        `${stopped.error ? ` (${stopped.error})` : ""}; keeping the claim for the next hop`
+    );
   }
 
   // A claim this slot had to walk away from because the machine holding it could
@@ -480,7 +489,9 @@ function createHostCore(deps) {
       },
       stop: (opts: { leaving?: boolean } = {}) => {
         wb.detach();
-        return sessions.supervisorSessionStop(supBase, sessionId, { leaving: !!(opts && opts.leaving) });
+        // `say` is the tunnel log: a release that could not be confirmed must
+        // name the call, the port and the wait, not just fail quietly
+        return sessions.supervisorSessionStop(supBase, sessionId, { leaving: !!(opts && opts.leaving), say: log });
       },
     };
     return wb;
@@ -560,7 +571,7 @@ function createHostCore(deps) {
     // app lives, and the session's watchdog polls that pid once a second
     // (agent/core/claim_watch.py). Naming the renderer would make those routine
     // events look exactly like "the app is gone" and end a live session.
-    let res = await sessions.supervisorSessionStart(supBase);
+    let res = await sessions.supervisorSessionStart(supBase, { say: log });
     if (res.error) {
       // it is up (or was) and is not answering: a remote supervisor idle-exited,
       // a local one crashed between the wake and the ask. Reboot and ask once —
@@ -570,7 +581,7 @@ function createHostCore(deps) {
       log(`[backend] slot ${key} session start failed on ${ex.id} (${res.error}); asking ${ex.id} to restart`);
       const restarted = await ex.restart();
       if (restarted && restarted.ok) {
-        res = await sessions.supervisorSessionStart(ex.base() || supBase);
+        res = await sessions.supervisorSessionStart(ex.base() || supBase, { say: log });
         if (res.error) log(`[backend] slot ${key} session retry failed: ${res.error}`);
       } else if (restarted && restarted.error) {
         log(`[backend] slot ${key} not restarted: ${restarted.error}`);
@@ -633,17 +644,22 @@ function createHostCore(deps) {
     // the supervisor is the authority on "is the session still there", and the
     // beat doubles as the re-claim: it re-arms the window contract the reaper
     // judges staleness by
-    const alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId);
-    if (alive == null) return { verdict: "doubt", why: "unreachable" }; // unreachable is not gone
+    const doubt: any = {};
+    const alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId, { say: log, into: doubt });
+    // unreachable is not gone — and the reason it could not be asked is what a
+    // report needs: a port with nothing behind it, a wire that stopped moving, a
+    // hop that went away mid-question
+    if (alive == null) return { verdict: "doubt", why: "unreachable", detail: doubt.why || "" };
     if (!alive) return { verdict: "gone" };
     let fwd;
     try {
       fwd = await forwardWithin(ex, existing.sessionPort);
     } catch (e) {
-      log(`[backend] session ${existing.sessionId} forward failed: ${(e && e.message) || e}`);
+      const why = wire.describe(e);
+      log(`[backend] session ${existing.sessionId} forward to ${existing.sessionPort} failed: ${why}`);
       // the session PROVED itself alive above; a forward that will not open is
       // this endpoint's failing, not the session's — keep the claim and try again
-      return { verdict: "doubt", why: "no-forward" };
+      return { verdict: "doubt", why: "no-forward", detail: why };
     }
     const hb = sessions.startSupervisorHeartbeat(
       supBase,
@@ -702,6 +718,10 @@ function createHostCore(deps) {
         // doubt: the session is not provably gone, so no second session may be
         // started over its work — the window waits at "not running" for the next
         // claim to re-bind it
+        log(
+          `[backend] slot ${key} kept session ${existing.sessionId} (${kept.why})` +
+            `${kept.detail ? `: ${kept.detail}` : ""}; a second one was not started`
+        );
         return refuse(
           key,
           "the session already running there could not be re-bound over the current tunnel, " +
@@ -790,13 +810,16 @@ function createHostCore(deps) {
             strandClaim(
               key,
               existing,
-              verdict.why === "no-route"
+              (verdict.why === "no-route"
                 ? "the hop to that machine went away while it was being asked"
-                : "its supervisor is not answering any more"
+                : "its supervisor is not answering any more") + (verdict.detail ? `: ${verdict.detail}` : "")
             );
             parkedAside = true;
           } else if (verdict.verdict !== "gone") {
-            log(`[backend] slot ${key} is moving off ${existing.executor} and its session is not provably gone; keeping the claim for the next hop`);
+            log(
+              `[backend] slot ${key} is moving off ${existing.executor} and its session is not provably gone (${verdict.why}` +
+                `${verdict.detail ? `: ${verdict.detail}` : ""}); keeping the claim for the next hop`
+            );
             return refuse(
               key,
               `the session still running on ${existing.executor} could not be proven gone, ` +

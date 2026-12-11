@@ -147,10 +147,12 @@ async function main() {
     assert.strictEqual(sessions.calls.started[0].base, FAR_BASE);
     // Nothing about a model travels with the claim: the run's model calls are
     // made in THIS process (ui/llm-client), so the far side is never handed an
-    // endpoint, a model name or a knob — and never has one to go stale on.
+    // endpoint, a model name or a knob — and never has one to go stale on. The
+    // ONE extra argument is the log sink (`say`), which is how a start that
+    // failed gets its port and its cause into the tunnel log.
     assert.deepStrictEqual(
-      sessions.calls.started[0].rest,
-      [],
+      sessions.calls.started[0].rest.map((m) => (m && typeof m === "object" ? Object.keys(m).sort().join(",") : m)),
+      ["say"],
       "the claim names the supervisor and nothing else",
     );
     // second ensure: same window reuses its backend, no new session child
@@ -644,7 +646,11 @@ async function main() {
     const w = fakeWin(23);
     w.getOSProcessId = () => 4242; // the renderer's pid: NOT something to claim by
     assert.ok(await core.ensureSlotBackend(w), "a window claims as usual");
-    assert.deepStrictEqual(sessions.calls.started[0].rest, [],
+    // The claim still has ONE author (the supervisor client): what host-core may
+    // hand over is only the log sink, which builds no part of the claim.
+    assert.deepStrictEqual(
+      sessions.calls.started[0].rest.map((m) => (m && typeof m === "object" ? Object.keys(m).sort().join(",") : m)),
+      ["say"],
       "host-core hands the session start nothing: the claim has one author");
 
     const { core: core2, sessions: sessions2 } = makeCore();

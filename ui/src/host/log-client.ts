@@ -29,6 +29,9 @@
 // whether this process was RUNNING during the silence a deadline just measured —
 // the one fact a timer cannot report (see loop-watch)
 const loopWatch = require("./loop-watch");
+// one line for a call that did not happen, with the socket's own words in it:
+// node says `fetch failed` and hides ECONNRESET/errno/syscall on `cause`
+const wire = require("./wire");
 
 // A read is the resident window (up to the model's context), a few hundred KB at
 // worst, over loopback or a tunnel. Long enough for a bad link, short enough that
@@ -82,6 +85,9 @@ async function call(
   const ctl = new AbortController();
   // the stamp the budget is measured from, and what every re-arm moves to "now"
   let since = Date.now();
+  // ...and the stamp the FAILURE is measured from: a re-arm must not make a
+  // request that waited 40 s look like one that waited 3 s
+  const started = since;
   let timer: any = null;
   const arm = () => {
     timer = setTimeout(() => {
@@ -113,10 +119,22 @@ async function call(
     });
     text = await r.text();
   } catch (e) {
-    if (ctl.signal.aborted) {
-      throw new Error(`${method} ${url}: no answer within ${timeoutMs}ms`);
-    }
-    throw e;
+    // The one place the run's own requests record what the wire said. Before
+    // this, every layer above rethrew `e` and the tunnel log got the word
+    // `fetch failed` and nothing else — no port, no code, no syscall — so the
+    // field report of 0.2.20 could not say whether the hop was down, the forward
+    // pointed at a dead port, or the far side had closed the socket.
+    const why = ctl.signal.aborted
+      ? `no answer within ${timeoutMs}ms`
+      : wire.describe(e);
+    if (typeof note === "function")
+      note(wire.failed({ what: method, url, ms: Date.now() - started, err: ctl.signal.aborted ? why : e }));
+    if (ctl.signal.aborted) throw new Error(`${method} ${url}: ${why}`);
+    // the same words for the caller: the page draws this sentence, and a run that
+    // failed has to be able to say WHERE it could not reach its session
+    const err = new Error(`${method} ${url}: ${why}`) as Error & { cause?: any };
+    err.cause = e;
+    throw err;
   } finally {
     clearTimeout(timer);
   }

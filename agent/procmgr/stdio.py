@@ -18,15 +18,24 @@ import time
 
 
 def _stamp() -> str:
-    """Local wall clock, prefixed to every log line.
+    """UTC ISO 8601 (milliseconds, ``Z``), prefixed to every log line.
 
     A daemon's stdout is routinely redirected to ONE file that outlives the
     process (the remote supervisor appends to /tmp/clutch-server.log across
     connects), so without a clock the file is a soup of sessions: the line that
     explains a death cannot be placed against the client's own timeline (the
     phone's ~/.clutch/tunnel.log), which is the whole point of keeping it.
+
+    The clock is UTC, not this host's local time, because the other end of the
+    timeline is a phone whose clock is routinely hours off this machine's (the
+    sixth field report's device was 8 h behind) — and both sides already write
+    UTC ISO (the client's log lines are ``...T14-32-58-089Z``). A local wall
+    clock here means subtracting a timezone offset by hand before two lines can
+    even be compared, which is how "the reaper ran 4 minutes before the failure"
+    was inferred rather than read.
     """
-    return time.strftime("%Y-%m-%d %H:%M:%S")
+    now = time.time()
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int((now % 1) * 1000)
 
 
 def log(msg: str) -> None:

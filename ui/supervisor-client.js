@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/supervisor-client.ts and run `npm run build:host`.
-// source sha256: 86056fdc94455277465b2df8966a94691d31b356eca06f8cc12b817d82cd1fce
+// source sha256: 0dad804f3ecfe2d36d41e5c4639542c53a6b6ed9c0f669e0e8ae898e4bbc2fe1
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -14,6 +14,9 @@ const os = require("os");
 // claim names, so the machine that records it can later tell a live window from
 // a gone one without trusting a heartbeat (agent/core/lock_reconcile.py)
 const procstat = require("./procstat");
+// every call below reaches a process on the far side of a hop, and its failure is
+// the one thing a reconnect report has to be able to name (ui/src/host/wire.ts)
+const wire = require("./wire");
 const HEALTH_REQUEST_TIMEOUT_MS = 2000;
 // session/start boots a onefile child: cover the supervisor's start timeout
 const SESSION_START_TIMEOUT_MS = 35_000;
@@ -83,7 +86,7 @@ async function supervisorIdentity(base) {
     }
 }
 // ---- shared supervisor session HTTP (identical local and behind the tunnel) ----
-async function supervisorSessionStart(base) {
+async function supervisorSessionStart(base, opts = {}) {
     // POST {base}/api/session/start -> {session_id, port}
     const payload = {};
     // The window that is CLAIMING, in the only terms the machine it runs on can be
@@ -109,6 +112,8 @@ async function supervisorSessionStart(base) {
         if (me.start)
             payload.claim_start = me.start; // no tick on Windows/macOS: pid+host is what there is
     }
+    const say = typeof opts.say === "function" ? opts.say : null;
+    const started = Date.now();
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), SESSION_START_TIMEOUT_MS);
     try {
@@ -121,13 +126,24 @@ async function supervisorSessionStart(base) {
         if (r.status === 404) {
             return { error: `${base} is not a Clutch supervisor (old shared server?)` };
         }
-        if (!r.ok)
+        if (!r.ok) {
+            if (say)
+                say(wire.answered({ what: "POST /api/session/start", url: base, ms: Date.now() - started, status: r.status }));
             return { error: `session start failed (${r.status})` };
+        }
         const d = await r.json();
+        if (say)
+            say(wire.answered({ what: "POST /api/session/start", url: base, ms: Date.now() - started, status: 200, note: `session ${d.session_id} on port ${d.port}` }));
         return { sessionId: d.session_id, port: d.port };
     }
     catch (e) {
-        return { error: `session start error: ${e && e.message}` };
+        // `e.message` here is `fetch failed` and nothing else: the port, the code and
+        // the syscall are on `cause`, and this is the call that DECIDES whether a
+        // failed reconnect was the far machine's supervisor or this client's wire
+        const detail = wire.describe(e);
+        if (say)
+            say(wire.failed({ what: "POST /api/session/start", url: base, ms: Date.now() - started, err: e }));
+        return { error: `session start error: ${detail}` };
     }
     finally {
         clearTimeout(t);
@@ -144,9 +160,11 @@ async function supervisorSessionStart(base) {
 // Without it the supervisor only ever stops a session whose claiming process the
 // kernel PROVES is gone; a live claim (a window that lost one hop, a phone) keeps
 // its session. Never rejects: the supervisor may already be gone.
-async function supervisorSessionStop(base, sid, { leaving = false, timeoutMs = 2000 } = {}) {
+async function supervisorSessionStop(base, sid, { leaving = false, timeoutMs = 2000, say = null } = {}) {
     if (!sid)
         return { ok: true };
+    const started = Date.now();
+    const note = typeof say === "function" ? say : null;
     const ctl = new AbortController();
     const t = setTimeout(() => ctl.abort(), timeoutMs);
     try {
@@ -162,12 +180,23 @@ async function supervisorSessionStop(base, sid, { leaving = false, timeoutMs = 2
         // that re-bootstrapped the supervisor leaves every id it held unknown to
         // the new one; read as a refusal, that answer parked the claim forever and
         // the tab sat at "no session there right now" while nothing ran there.
-        if (r.status === 404)
+        if (r.status === 404) {
+            if (note)
+                note(wire.answered({ what: "POST /api/session/stop", url: base, ms: Date.now() - started, status: 404, note: `the supervisor holds nothing of ${sid}` }));
             return { ok: true };
+        }
+        if (!r.ok && note)
+            note(wire.answered({ what: "POST /api/session/stop", url: base, ms: Date.now() - started, status: r.status, note: `session ${sid}` }));
         return { ok: r.ok };
     }
     catch (e) {
-        return { ok: false, error: e && e.message }; /* supervisor already gone: nothing to tell */
+        /* supervisor already gone: nothing to tell — but the log says what "gone"
+           looked like, because a release that could not be confirmed is what keeps a
+           claim parked across every later reconnect */
+        const detail = wire.describe(e);
+        if (note)
+            note(wire.failed({ what: "POST /api/session/stop", url: base, ms: Date.now() - started, err: e }));
+        return { ok: false, error: detail };
     }
     finally {
         clearTimeout(t);
@@ -192,9 +221,16 @@ async function supervisorSessionStop(base, sid, { leaving = false, timeoutMs = 2
 function beatBody(sid) {
     return { session_id: sid };
 }
-async function supervisorSessionHeartbeat(base, sid) {
+// The same question, answered whole: `{ state: "alive" | "gone" | "doubt", why,
+// ms }`. The claim state machine needs more than the verdict — a doubt it cannot
+// name is the one that leaves a slot refused for the rest of the app's life (the
+// field report), and "unreachable" alone cannot tell a dead hop from a forward
+// pointing at a port nobody serves any more.
+async function supervisorSessionAsk(base, sid, opts = {}) {
     if (!sid)
-        return false; // nothing to re-bind to: gone is the honest answer
+        return { state: "gone", why: "no session id", ms: 0 }; // nothing to re-bind to: gone is the honest answer
+    const say = typeof opts.say === "function" ? opts.say : null;
+    const started = Date.now();
     try {
         const ctl = new AbortController();
         const t = setTimeout(() => ctl.abort(), HEALTH_REQUEST_TIMEOUT_MS);
@@ -205,17 +241,52 @@ async function supervisorSessionHeartbeat(base, sid) {
                 body: JSON.stringify(beatBody(sid)),
                 signal: ctl.signal,
             });
-            if (r.ok)
-                return true;
-            return r.status === 404 ? false : null; // 404 is the supervisor's own "unknown"
+            const ms = Date.now() - started;
+            if (r.ok) {
+                if (say && wire.isSlow(ms))
+                    say(wire.answered({ what: "POST /api/session/heartbeat", url: base, ms, status: r.status, note: `session ${sid} still held` }));
+                return { state: "alive", ms };
+            }
+            if (r.status === 404) {
+                // the supervisor looked and holds nothing: the ONE answer that may
+                // replace a claim, and the one a report must be able to see
+                if (say)
+                    say(wire.answered({ what: "POST /api/session/heartbeat", url: base, ms, status: 404, note: `the supervisor holds nothing of ${sid}` }));
+                return { state: "gone", why: "the supervisor answered 404 for this session", ms };
+            }
+            // it answered something that is neither of the two verdicts: name it,
+            // because "null" on its own cannot be told from a dead port
+            const why = `the supervisor answered ${r.status}`;
+            if (say)
+                say(wire.answered({ what: "POST /api/session/heartbeat", url: base, ms, status: r.status, note: `session ${sid}` }));
+            return { state: "doubt", why, ms };
         }
         finally {
             clearTimeout(t);
         }
     }
-    catch {
-        return null; // unreachable: doubt, never a verdict
+    catch (e) {
+        // doubt, never a verdict — but the log gets the whole reason. This is the
+        // sentence a parked claim is parked on, and until now it was silence.
+        const ms = Date.now() - started;
+        const why = e && e.name === "AbortError" ? `no answer within ${HEALTH_REQUEST_TIMEOUT_MS} ms` : wire.describe(e);
+        if (say)
+            say(wire.failed({ what: "POST /api/session/heartbeat", url: base, ms, err: e }));
+        return { state: "doubt", why, ms };
     }
+}
+// TRUE = it holds it, FALSE = it answered and does not, NULL = the question
+// could not be asked (see supervisorSessionAsk for the whole answer).
+async function supervisorSessionHeartbeat(base, sid, opts = {}) {
+    const asked = await supervisorSessionAsk(base, sid, opts);
+    // the caller that has to EXPLAIN a doubt gets the same sentence the log got
+    if (opts.into && typeof opts.into === "object")
+        opts.into.why = asked.why || "";
+    if (asked.state === "alive")
+        return true;
+    if (asked.state === "gone")
+        return false;
+    return null;
 }
 // Keep a session alive — and let the SUPERVISOR say when there is nothing left
 // to keep alive.
@@ -242,7 +313,10 @@ function startSupervisorHeartbeat(base, sid, onFail, opts = {}) {
     let stopped = false;
     let timer = null;
     let doubtingSince = 0; // when the current run of unasked beats began (0 = none)
+    let lastGood = 0; // when the supervisor last said it holds this session
+    let lastWhy = ""; // what the last beat that got no answer actually said
     async function beat() {
+        const started = Date.now();
         try {
             const ctl = new AbortController();
             const t = setTimeout(() => ctl.abort(), HEALTH_REQUEST_TIMEOUT_MS);
@@ -257,14 +331,23 @@ function startSupervisorHeartbeat(base, sid, onFail, opts = {}) {
                 // answer that may replace a claim; anything else is not an answer
                 if (r.status === 404)
                     return false;
-                return r.ok ? true : null;
+                if (r.ok)
+                    return true;
+                // it answered something, and that something is not a verdict: name it,
+                // because "null" on its own cannot be told from a dead port
+                lastWhy = wire.answered({ what: "POST /api/session/heartbeat", url: base, ms: Date.now() - started, status: r.status, note: `session ${sid}` });
+                return null;
             }
             finally {
                 clearTimeout(t);
             }
         }
-        catch {
-            return null; // never throw: the caller is a timer
+        catch (e) {
+            // never throw: the caller is a timer. But the reason this beat got no
+            // answer is the whole point of the report — a 3 ms ECONNREFUSED on the
+            // forwarded port and a 2000 ms dead wire are two different machines.
+            lastWhy = wire.failed({ what: "POST /api/session/heartbeat", url: base, ms: Date.now() - started, err: e });
+            return null;
         }
     }
     async function tick() {
@@ -278,6 +361,7 @@ function startSupervisorHeartbeat(base, sid, onFail, opts = {}) {
             if (doubtingSince)
                 log(`[backend] the supervisor answered again after ${Date.now() - doubtingSince} ms`);
             doubtingSince = 0;
+            lastGood = Date.now();
             timer = setTimeout(tick, HEARTBEAT_INTERVAL_MS);
             return;
         }
@@ -291,7 +375,11 @@ function startSupervisorHeartbeat(base, sid, onFail, opts = {}) {
         // asking — the far side's own reaper decides, and its next answer says so.
         if (!doubtingSince) {
             doubtingSince = Date.now();
-            log(`[backend] session ${sid} could not be asked about (${base}); keeping the claim and retrying`);
+            // ONE line, with the whole reason and how long ago the last real answer
+            // was: this is the sentence a parked claim sits on for the rest of the
+            // report, and 0.2.20 printed it without a port, a code or a wait —
+            const since = lastGood ? `; last good answer ${Math.round((doubtingSince - lastGood) / 1000)} s earlier` : "; no good answer yet";
+            log(`[backend] session ${sid} could not be asked about (${wire.where(base)})${since}; keeping the claim and retrying: ${lastWhy || "no reason recorded"}`);
         }
         timer = setTimeout(tick, HEARTBEAT_RETRY_MS);
     }
@@ -372,6 +460,7 @@ module.exports = {
     supervisorSessionStart,
     supervisorSessionStop,
     supervisorSessionHeartbeat,
+    supervisorSessionAsk,
     startSupervisorHeartbeat,
     supervisorReclaimLock,
     supervisorShutdown,

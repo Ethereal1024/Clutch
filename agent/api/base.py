@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..base import Broadcaster, RunState
 from ..config import Config
+from ..procmgr.stdio import log
 
 if TYPE_CHECKING:  # annotations only: importing agent.server at runtime would be circular
     from ..project import Project
@@ -133,7 +134,12 @@ class HandlerBase(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def log_message(self, format: str, *args: Any) -> None:  # silence request spam
-        print(f"[http] {self.address_string()} {format % args}")
+    def log_message(self, format: str, *args: Any) -> None:  # the request line, on the same clock as every other line
+        # `print` used to answer this, so a session's every request reached
+        # /tmp/clutch-server.log with NO time on it: the one server-side record of
+        # what a client asked for could not be placed against the phone's
+        # timeline at all. Same stamp as every other line (agent/procmgr/stdio.py),
+        # same non-blocking stdout safety.
+        log(f"[http] {self.address_string()} {format % args}")
 
 

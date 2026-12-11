@@ -260,7 +260,14 @@ async function main() {
   const credulous = createLogClient({ base, timeoutMs: 120, loop: { suspendedSince: () => 0 }, note: (l) => quiet.push(l) });
   const deadSilence = await rejects(credulous.read());
   check(deadSilence && /no answer within 120ms/.test(deadSilence.message), "a watcher that saw nothing changes nothing: the sentence is unchanged");
-  check(quiet.length === 0, "…and no budget is claimed to have been the platform's");
+  // The failure IS logged (that line is the log's whole point), but it carries no
+  // re-arm: a watcher that saw no freeze cannot launder a real silence into one.
+  check(
+    quiet.filter((l) => /the engine was not running/.test(l)).length === 0,
+    "…and no budget is claimed to have been the platform's"
+  );
+  check(quiet.length === 1 && /GET .*refused|GET .*no answer/.test(quiet[0]),
+    "…while the failed read itself is still said out loud, once");
   fake.setHang(false);
 
   fake.server.close();
