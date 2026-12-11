@@ -450,3 +450,63 @@ hop 为什么会死（`fetch failed` 那一下）不在这一版里。这一版�
 ### 验收判据（真机）
 
 断线后 composer 上出现 `connection lost — reconnect`；按一下应看到 pane 的加载条（若 hop 需要密码，出现密码框），然后**同一个 tab、同一个会话**的 transcript 回来 —— 中间不出现文件列表，不需要再选 `.clc`，不需要重启。
+
+## 17. 0.2.21：这一版只加日志 —— 让链路自己说清楚它是怎么死的
+
+第六次真机测试（0.2.20）。原话：**「跑了两步就 run failed: fetch failed，再发送提示 error run failed: no session — the backend is not running，点击出现的重连按钮也持续重连失败，只能退出重进」**，并且明确要求：**先别猜原因、先别修，把手机到服务器的日志粒度加上去，用日志找根因。**
+
+照办。这一版**没有修任何东西**：没有改超时，没有改重试，没有改 claim 的判据，也没有动 hop 本身。它只做一件事——把这条链路上原本被吞掉的事实写下来。
+
+### 为什么日志不够：三句抱怨说的可能是三台不同的机器
+
+现场能拿到的全部证据只有三行：
+
+```
+[run]     run failed: fetch failed
+[backend] session … could not be asked about (http://127.0.0.1:44991); keeping the claim
+[heal]    backend unreachable through the live tunnel (closed)
+```
+
+`fetch failed` 是 node 自己的说法，它下面挂着 `cause`（`SocketError` → `read ECONNRESET` / `connect ECONNREFUSED 127.0.0.1:44991`），再下面是 `code` / `errno` / `syscall` / `address` / `port`。这些字段一层层被 `e.message` 吃掉，于是「hop 断了」「forward 还指着一个已经没人听的端口」「对端 supervisor 被回收了」这三种**完全不同**的故障，在日志里长得一模一样。三条重连也失败，日志里只有同一句话的重复——这正是上一次只能靠推断（「reaper 大概在失败前四分钟动过手」）的原因。
+
+所以先补的是**这条线**，不是判断。
+
+### 加了四层
+
+1. **一个渲染器，`ui/src/host/wire.ts`（新文件，53 个 host 模块）**。`describe(e)` 把一条错误连同它**整条 `cause` 链**和 socket 字段压成一行（`MAX=400`，`MAX_CAUSE_DEPTH=4`）；`failed()` / `answered()` 产出「`POST /api/session/heartbeat` http://127.0.0.1:44991 in 2003 ms — fetch failed: connect ECONNREFUSED 127.0.0.1:44991 code=ECONNREFUSED syscall=connect port=44991」这样的句子；`where(base)` 只报地址；`isSlow(ms)` 让「慢」也留一行。它不判断任何事，只保证**一层失败就报整条失败**。
+
+2. **跑循环那三个 fetch 与整条 claim 链都接上它**（`log-client.ts`、`tool-client.ts`、`run-session.ts`、`supervisor-client.ts`、`host-core.ts`）。`supervisorSessionAsk()` 现在把「问一句」的完整答案交出来：`{state: "alive" | "gone" | "doubt", why, ms}`——`404` 是唯一可以推翻 claim 的答案，其余都是 doubt，而**doubt 现在带着 `why`**。心跳的 doubt 行变成
+
+   `[backend] session 96dba2d09456 could not be asked about (http://127.0.0.1:44991); last good answer 12 s earlier; keeping the claim and retrying: fetch failed: connect ECONNREFUSED …`
+
+   即：问的是谁、问的是哪个地址、沉默多久、上一次好答案在几秒前、以及 node 到底报了什么。`host-core.ts` 里 `rebindSessionBackend` 的 forward 失败、`parkIfUnconfirmed` 的 `stopped.error`、`kept.verdict !== "gone"` 的保留理由、moving-off 与 `strandClaim`，全部改成带 `wire.describe(e)` 或 `verdict.why` 的整句。会话 start / stop 也各留一行（`say: log` 作为那唯一一个额外参数——claim 的作者仍然只有 supervisor-client 一个）。
+
+3. **远端那一半也进日志文件：`log-ship.ts` 的第四源**。此前 `~/.clutch/phone-logs/` 里只有手机自己的 `tunnel.log`，对端 `/tmp/clutch-server.log`（`tunnel-bootstrap.ts` 的 `START_LOG`，`>>` 追加、跨连接存活）从来没被读过——`tail -n 40` 不是日志。现在 ship 先 `wc -c` 拿远端大小、再 `tail -c +N | head -c M` 取增量（首轮取尾部 96 KiB 且对齐到整行、跳读时丢掉首个残行、读不到就不推进 offset），与本地块**同一次 append**，块头是 `=== far /tmp/clutch-server.log — bytes X..Y of SIZE ===`。于是手机的一份 log 里，两边的时钟第一次在同一条时间线上。
+
+4. **服务器侧的每一行都有 UTC 时间**。`agent/procmgr/stdio.py` 的 `_stamp()` 从本地墙钟 `%Y-%m-%d %H:%M:%S` 改成 UTC ISO 毫秒（`…T14:32:58.089Z`）——第六次那台设备比服务器慢 8 h，本地时间意味着两边要先心算时区才能比较，而手机侧本来就是 UTC ISO。`agent/api/base.py` 的 `log_message()` 从 `print` 改成 `log()`：每个 HTTP 请求行原先**没有时间**，服务器上唯一记录「客户端问过什么」的那份数据根本无法对齐到手机时间线。`agent/supervisor.py` 的 `_log_stale()` 从 `reaping stale session KEY` 变成一行说清**为什么**：
+
+   `[supervisor] reaping stale session 1506e38f1c83: silent 61.4s (window 60s), port 44991, released=False, claim a remote window (no local pid to check), child pid 3957301`
+
+   ——沉默多久、窗口多大、服务哪个端口、claim 是否已 release、claim 是本机 pid 还是远端窗口、child 是谁。这恰好是「对端是不是把会话从 claim 底下拿走了」这个问题的答案，从推断变成一个可读的句子。
+
+### 钉住它的测试
+
+- `tests/wire-log.test.js`（新）：`describe` 的 cause 链、深度上限、socket 字段、`failed`/`answered` 的单行形状、`where`、`isSlow` —— 8 组。
+- `tests/log-ship.test.js`：fake tunnel 拆成 `calls`（append）与 `asks`（全部 exec），新增 13（far 块与 delta、安静时零 append）、14（far 读无应答不推进 offset）、15（首轮取尾部且在整行起始，`farMaxBytes: 200`）、16（`FAR_LOG` 与 `tunnel-bootstrap.ts` 的 `START_LOG` 是同一个路径、`>>${log} 2>&1` 棘轮）。
+- 既有测试按新契约收紧而不是放宽：`host-core.test.js` 与 `bridge-server.test.js` 里「claim 只有一个作者」改成断言那唯一一个额外参数**就是** `say`；`log-client.test.js` 与 `host-deadline-suspension-test.js` 里「watcher 没看见冻结就不能说预算是平台的」改成断言**失败本身有一行、但没有 re-arm 的字样**；`supervisor_test.py` 的时间戳正则改成 UTC ISO；`host-built.test.js` 的模块数 52 → 53（`wire.ts`）。
+- 全量 `bash tmp/jssweep2.sh`：`passed=149 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`node tests/about-version-test.js`、`python3 -m tests.release_graph_check` 全过。
+
+### 没改的，还是没改
+
+hop 为什么死**仍然不知道**，这一版不装作知道。A（`tunnel-bootstrap.ts stopServer()` 整机 `pkill`）、B（`VERSION` 的两套策略互相覆盖）、C（`lock_reconcile.py:407` 的 `claim_host=localhost` 墓碑）照旧欠着。等日志回来，再决定修哪一处——这也是用户这次明确要求的顺序。
+
+### 验收判据（真机，第六次场景重放）
+
+复现「跑两步 → `run failed: fetch failed` → 再发 `no session` → 重连持续失败」。然后把 `~/.clutch/phone-logs/` 里**新生成的那个文件**整份给出（app 每次启动都会写一份新的）。我要在里面读到：
+
+1. `fetch failed` 那一行的**完整 cause 链**（是 `ECONNREFUSED` 还是 `ECONNRESET`，指向哪个端口）；
+2. 心跳 doubt 行的 `where`＋`last good answer … earlier`（沉默是从哪一秒开始）；
+3. `=== far /tmp/clutch-server.log — bytes X..Y of SIZE ===` 块里，对端在那一刻是 `reaping stale session …`（silent 多少秒、released 是什么、claim 是本机还是远端窗口）、还是 `[http]` 里根本没有那个请求；
+4. 重连那几次失败各自问的是哪个 base——重连持续失败到底是在拨一个死端口，还是拨通了但拿不到 session。
+
+有这四样，根因不用猜。
