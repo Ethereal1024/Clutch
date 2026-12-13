@@ -290,15 +290,98 @@ async function createSessionRun({
   const logClient  = createLogClient({ base: root, loop: watch, note: say });
   const toolClient = createToolClient({ base: root, mode: resolvedMode, note: say });
 
+  // ---- a claim that lapsed under a turn that is still open -------------------
+  //
+  // The claim on the run slot is a LEASE, and the session gives it up BY ITSELF
+  // when no heartbeat renews it for 120 s (agent/base.py LEASE_DEFAULT_S,
+  // agent/server.py claim_watch_loop's claim_watch loop). A host that is still
+  // driving the turn but has not been RUNNING — the eighth field report: the
+  // Android build froze the process for 3 m 59 s in the middle of a run — comes
+  // back holding nothing, and the append that ends the frozen step can arrive
+  // BEFORE the heartbeat that would have taken the slot back. That is exactly
+  // what happened on 2026-12-13: 12:54:35.264Z `POST /api/log` answered 409
+  // `not_running`, and 12:54:35.266Z `POST /api/run/state` answered 200 — the
+  // claim was taken again two milliseconds later (/tmp/clutch-server.log, with
+  // `[loop] the engine was not running for 3m 59s` on the phone's side).
+  //
+  // Nothing about that turn was wrong. The slot was free, this window was the
+  // one driving the turn, and the next request got it back. Yet the 409 failed
+  // the run, and the page painted "run failed: POST …/api/log answered 409: this
+  // session is not running the project; its lines belong to the run" over a turn
+  // that was one write away from continuing — which is also why leaving the
+  // session and coming back really did "fix" it: a fresh host process claims
+  // from scratch, where a live one was still holding a claim the session had
+  // dropped.
+  //
+  // So `not_running` is not read as the turn's verdict until the claim has been
+  // asked for once more. Asking again is safe by construction: every one of
+  // these refusals is answered BEFORE anything is written or executed
+  // (agent/api/log.py's and agent/api/exec.py's `_write_refusal`), so a retry can
+  // only do the work a second time if the first attempt did it — and the first
+  // attempt did not.
+  //
+  // It is `hold()` and not a bare run-state POST because a window must not help
+  // itself to a slot another window is really driving: that answers
+  // `run_elsewhere` ("another window is running this project"), which is the
+  // honest refusal of this file and has to reach the page, never be swallowed
+  // into a retry.
+  //
+  // ONCE. A second `not_running` after the claim was asked for is not this
+  // window's to heal, and it is thrown exactly as it came.
+  function claimLapsed(e: any): boolean {
+    return Boolean(e) && e.status === 409 && e.code === "not_running";
+  }
+
+  async function afterLapse(what: string, again: () => Promise<any>) {
+    say(
+      `${what}: the session no longer had this window's run claim (the lease lapsed while ` +
+        `this device was not running); taking the claim again and going on`
+    );
+    await hold(); // throws `run_elsewhere` when another window really is driving
+    return again();
+  }
+
+  // The loop's ports, with that one reading added. `read` is untouched: a GET
+  // does not write, and its own answer is the snapshot the derive needs.
+  const log = {
+    read: () => logClient.read(),
+    async append(event: any) {
+      try {
+        return await logClient.append(event);
+      } catch (e) {
+        if (!claimLapsed(e)) throw e;
+        return afterLapse("append", () => logClient.append(event));
+      }
+    },
+    async slideWindow(offset: number) {
+      try {
+        return await logClient.slideWindow(offset);
+      } catch (e) {
+        if (!claimLapsed(e)) throw e;
+        return afterLapse("slideWindow", () => logClient.slideWindow(offset));
+      }
+    },
+  };
+
   // createRunHost is synchronous; all async work is above.
   const loop = createRunHost({
-    log: logClient,
+    log,
     llm,
     tools: {
       schemas:  () => tools.schemas(),
       ui:       (name) => tools.ui(name),
       pathArg:  (name) => tools.pathArg(name),
-      run:      ({ call, signal }) => toolClient.run({ call, signal }),
+      async run({ call, signal }) {
+        try {
+          return await toolClient.run({ call, signal });
+        } catch (e) {
+          // the same lapse, caught before the tool ever ran: /api/exec refuses
+          // the claim before it dispatches (agent/api/exec.py), so the repeat
+          // cannot run the call twice
+          if (!claimLapsed(e)) throw e;
+          return afterLapse("exec", () => toolClient.run({ call, signal }));
+        }
+      },
     },
     session: {
       mode:       resolvedMode,

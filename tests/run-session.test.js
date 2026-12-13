@@ -40,6 +40,12 @@
 // 24. A tick is a TURN: start_tick is answered on the client, appends a user
 //     message every N seconds, and wakes the session to drive it — proven by a
 //     model that is asked a third time with no user behind the request.
+// 25. A claim that lapsed UNDER a live turn (the phone was frozen past the run
+//     lease, which the session drops by itself) is taken again before the step
+//     is called failed: the refused append is asked for once more and lands once.
+// 26. ...unless another window took the slot meanwhile: the retry asks for the
+//     claim first, gets `run_elsewhere`, and nothing from the refused step is
+//     written or repeated.
 //
 // Run: node tests/run-session.test.js
 "use strict";
@@ -300,6 +306,14 @@ function fakeSession(opts = {}) {
     },
     // The appends the session refused while opts.enforceClaim was on.
     refusals,
+    // The claim EXPIRING on its own (agent/server.py claim_watch_loop: no
+    // heartbeat for the lease's ttl, so the session drops the claim and the
+    // kernel lock with it). Distinct from a release in the one way that matters
+    // here: the host said nothing and still believes it holds the slot. This is
+    // what a phone frozen past the lease comes back to (section 25).
+    lapseClaim() {
+      claimed = false;
+    },
     setDeclsAnswer(a) {
       declsAnswer = a;
     },
@@ -1321,6 +1335,201 @@ async function main() {
       await new Promise((r) => setTimeout(r, 1200));
       check(ticks().length === before, `Stop silences the ticker (got ${ticks().length - before} more lines)`);
     } finally {
+      restore();
+      await close(fake.server);
+      await close(model.server);
+    }
+  }
+
+  // 25. A claim that LAPSED under a live turn is taken again before the step is
+  //     called failed. The run slot is a lease, and the session drops a claim
+  //     nobody renewed (120 s, agent/base.py; agent/server.py claim_watch_loop),
+  //     so a host that was not RUNNING for longer than that — the eighth field
+  //     report: Android froze the process for 3 m 59 s mid-run — comes back to a
+  //     slot it no longer holds. On the device the append ending the frozen step
+  //     arrived 2 ms before the heartbeat that would have taken the claim back
+  //     (12:54:35.264Z POST /api/log -> 409 not_running, .266Z POST
+  //     /api/run/state -> 200), so a turn that was one write from continuing was
+  //     failed with "run failed: POST …/api/log answered 409: this session is
+  //     not running the project; its lines belong to the run" — and leaving the
+  //     session "fixed" it, because a new host process claims from scratch. The
+  //     refused append wrote nothing (agent/api/log.py answers with
+  //     `_write_refusal` before the write), so asking once more is this turn's
+  //     own work: the line lands, once.
+  {
+    const model = fakeModel([
+      [
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "c1",
+                    type: "function",
+                    function: { name: "shell", arguments: '{"command":"ls"}' },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ],
+      [
+        { choices: [{ delta: { content: "done" }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ],
+    ]);
+    const mport = await listen(model.server);
+    const restore = stubEnv("test-model", "chat", "", `http://127.0.0.1:${mport}`);
+    const fake = fakeSession({
+      enforceClaim: true,
+      sessionBody: {
+        mode: "work",
+        shell: "posix-sh",
+        components: "",
+        contextWindowBytes: 500_000,
+        memory: { path: "/p", bytes: 1 },
+      },
+    });
+    const port = await listen(fake.server);
+    const gate = fake.holdExec();
+    const said = [];
+    try {
+      const run = await createSessionRun({
+        base: `http://127.0.0.1:${port}`,
+        project: "/p",
+        warn: (m) => said.push(String(m)),
+      });
+      await run.start("run the migration");
+      const driving = run.drive().then(
+        (out) => ({ out, err: null }),
+        (err) => ({ out: null, err })
+      );
+      for (let i = 0; i < 400 && gate.pending() === 0; i++) await new Promise((r) => setTimeout(r, 5));
+      check(gate.pending() === 1, "the drive reached the remote call: the loop is busy inside it");
+      check(fake.refusals.length === 0, "nothing has been refused yet: the claim is this window's");
+
+      // The lease runs out while the process is frozen. No release: the host
+      // never said a word, and still believes it holds the slot.
+      fake.lapseClaim();
+      const claimsBefore = fake.leaseCalls.length;
+
+      gate.release();
+      const res = await driving;
+      check(!res.err, `the turn goes on instead of failing: ${res.err && res.err.message}`);
+      check(res.out && res.out.did === "final", `and closes with its own final (got ${res.out && res.out.did})`);
+      check(
+        fake.refusals.length === 1,
+        `exactly one append was refused (the lapsed claim), got ${JSON.stringify(fake.refusals.map((r) => r.url))}`
+      );
+      const again = fake.leaseCalls.slice(claimsBefore).filter((c) => c && c.busy === true);
+      check(again.length === 1, `the claim was taken again before the retry (got ${again.length} claims after the lapse)`);
+      check(
+        said.some((l) => /taking the claim again and going on/.test(l)),
+        `and the log says why the step was repeated (said: ${JSON.stringify(said)})`
+      );
+      const results = fake.logLines.filter(
+        (l) => l.event && l.event.type === "tool_result" && l.event.tool_call_id === "c1"
+      );
+      check(results.length === 1, `the refused line was written once, not twice (got ${results.length})`);
+      const releases = fake.leaseCalls.filter((c) => c && c.busy === false);
+      check(releases.length >= 1, "the slot goes back when the turn is closed");
+    } finally {
+      gate.release(); // an unanswered parked request would keep close() waiting
+      restore();
+      await close(fake.server);
+      await close(model.server);
+    }
+  }
+
+  // 26. ...and when another window really did take the slot while ours lapsed,
+  //     that refusal IS the answer. The retry asks for the claim first
+  //     (run-session's `hold`), the session answers 409 `run_active`, and `hold`
+  //     turns that into `run_elsewhere` — "another window is running this
+  //     project" — which is what the page paints read-only. The refused append is
+  //     never repeated, because nothing was written by it.
+  {
+    const model = fakeModel([
+      [
+        {
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: "c1",
+                    type: "function",
+                    function: { name: "shell", arguments: '{"command":"ls"}' },
+                  },
+                ],
+              },
+              finish_reason: null,
+            },
+          ],
+        },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ],
+      [
+        { choices: [{ delta: { content: "done" }, finish_reason: null }] },
+        { choices: [{ delta: {}, finish_reason: "stop" }] },
+      ],
+    ]);
+    const mport = await listen(model.server);
+    const restore = stubEnv("test-model", "chat", "", `http://127.0.0.1:${mport}`);
+    const fake = fakeSession({
+      enforceClaim: true,
+      sessionBody: {
+        mode: "work",
+        shell: "posix-sh",
+        components: "",
+        contextWindowBytes: 500_000,
+        memory: { path: "/p", bytes: 1 },
+      },
+    });
+    const port = await listen(fake.server);
+    const gate = fake.holdExec();
+    try {
+      const run = await createSessionRun({ base: `http://127.0.0.1:${port}`, project: "/p" });
+      await run.start("run the migration");
+      const driving = run.drive().then(
+        (out) => ({ out, err: null }),
+        (err) => ({ out: null, err })
+      );
+      for (let i = 0; i < 400 && gate.pending() === 0; i++) await new Promise((r) => setTimeout(r, 5));
+      check(gate.pending() === 1, "the drive is busy inside the remote call");
+
+      // Ours lapses, and somebody else takes the slot before we come back.
+      fake.lapseClaim();
+      fake.setLeaseAnswer(() => ({
+        status: 409,
+        body: {
+          error: "another window is running this project",
+          code: "run_active",
+          owner: { session: "other", pid: 42, since: "2026-12-13T12:54:35.000Z" },
+        },
+      }));
+
+      gate.release();
+      const res = await driving;
+      check(
+        res.err && res.err.code === "run_elsewhere",
+        `the page is told another window runs this project (got ${res.err && res.err.code}: ${res.err && res.err.message})`
+      );
+      check(
+        fake.refusals.length === 1,
+        `the refused append was not repeated (got ${fake.refusals.length} refusals)`
+      );
+      check(
+        !fake.logLines.some((l) => l.event && l.event.type === "tool_result"),
+        "nothing from the refused step reached the log"
+      );
+    } finally {
+      gate.release();
       restore();
       await close(fake.server);
       await close(model.server);
