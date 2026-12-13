@@ -544,3 +544,50 @@ the previous session there could not be released, so it is kept for the next hop
 ### 这一版没改的
 
 hop 为什么死还是不知道（A/B/C 三项欠账照旧）。这一版只保证：hop 死了以后，下一次重试能自己走完，不必退出。
+
+## 19. 冻结超过 lease 之后，第一次写入不是 run 的失败
+
+第八次现场：跑到第二步就报
+
+```
+run failed: POST http://127.0.0.1:41175/api/log answered 409: this session is not running the project; its lines belong to the run
+```
+
+然后重连一直失败，只能退出重进。
+
+### 现场：三行就够了
+
+两份 app 日志（12:49:45 启动的那份、12:54:47 退出重进的那份）加对端 `/tmp/clutch-server.log`：
+
+```
+[loop] the engine was not running for 3m 59s (2026-12-13T12:50:35.919Z → 2026-12-13T12:54:34.964Z)
+12:54:35.264Z  POST /api/log       -> 409 not_running
+12:54:35.266Z  POST /api/run/state -> 200 busy
+```
+
+Android 把进程冻结了 3 分 59 秒。run 的 claim 是**租约**：`agent/base.py` 的 `LEASE_DEFAULT_S = 120.0`、`HEARTBEAT_S = 20.0`，`agent/server.py` 的 `claim_watch_loop` 在 120 秒没有心跳之后自己 `drop_expired_claim`，连内核锁一起放掉。进程解冻时还以为自己持有；会话早就放掉了。解冻后发出的第一个请求正好是「这一步的写入」（`POST /api/log`），它比心跳早 **2 毫秒** 到达，于是 409；2 毫秒后心跳把 claim 拿了回来（`POST /api/run/state` 200）。
+
+所以这个 409 说的不是「这个 run 不该写」，而是「两毫秒之前它还没拿回来」。退出重进之所以能好，不是重进特殊，而是新进程从零 claim，不带一个已经作废的持有感——和 §18 是同一个形状：卡住的不是会话，是宿主这边一个过时的信念。
+
+同一份现场还有 `POST /api/permission/respond` → 400：冻结期间 run 已经以 409 失败，gate 早就没了。同因，不单独修。
+
+### 修在哪里
+
+1. `ui/src/host/run-session.ts`：给 `log.append`、`log.slideWindow` 和 `tools.run` 各包一层。捕获 `status === 409 && code === "not_running"` 时，先说一句（`append: the session no longer had this window's run claim (the lease lapsed while this device was not running); taking the claim again and going on`），再 `await hold()`，然后**重试一次**同样的调用。
+2. 重试是安全的，这不靠假设：`agent/api/log.py` 的三个拒绝点与 `agent/api/exec.py` 的 `_write_refusal` 都在**写入/执行之前**返回，被拒的那一次什么都没做。所以重试既不会写两遍，也不会把工具跑两遍。
+3. 用 `hold()` 而不是裸的 `leasePost(true)`：如果这期间真的换了窗口，答案是 `run_elsewhere`（"another window is running this project"）——这是诚实的话，必须一路到页面上，不能被吞成重试。**只重试一次**，第二次还是 `not_running` 就原样抛出。
+
+### 钉住它的测试
+
+`tests/run-session.test.js` 的 fake 会话加了 `lapseClaim()`：让 claim 像真实租约那样**自己**过期——这和 release 的唯一区别是宿主一个字都没说、仍然以为自己持有，而这正是现场的形状。
+
+- 第 25 节：drive 卡在 `holdExec()` 的 tool call 上 → `lapseClaim()` → 放行 → tool result 的 append 先吃 409 → 取回 claim（过期之后恰好一次 `busy:true` 的 lease 调用）→ 同一行只写一次（`tool_result` 一条，不是两条）→ 这一轮照常写到 `final` 结束，run 没有失败。日志里如实有那句「taking the claim again」。
+- 第 26 节：如果这期间别的窗口真的把 slot 拿走了（lease 答 409 `run_active`），页面拿到的是 `run_elsewhere`；被拒的那一行**一次都没有重复**，日志里也没有任何 `tool_result`。
+
+全量 `bash tmp/jssweep2.sh`：`passed=149 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`node tests/about-version-test.js`、`python3 -m tests.release_graph_check` 全过。
+
+### 这一版没改的
+
+A（`tunnel-bootstrap.ts stopServer()` 整机 `pkill`）、B（`VERSION` 两套策略互相覆盖）、C（`lock_reconcile.py:407` 的 `claim_host=localhost` 墓碑）照旧欠着。
+
+另外要说清楚：现场「重连尝试持续失败」的那 12 秒（12:54:35→12:54:47）在已 ship 的日志里**没有对端请求**、host 侧也几乎没有字，所以那一段无法证实。这一版只修已经证实的 409 路径：冻结超过 run lease 之后，解冻后的第一次写入不再被判成整个 run 的失败。
