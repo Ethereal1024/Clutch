@@ -591,3 +591,59 @@ Android 把进程冻结了 3 分 59 秒。run 的 claim 是**租约**：`agent/b
 A（`tunnel-bootstrap.ts stopServer()` 整机 `pkill`）、B（`VERSION` 两套策略互相覆盖）、C（`lock_reconcile.py:407` 的 `claim_host=localhost` 墓碑）照旧欠着。
 
 另外要说清楚：现场「重连尝试持续失败」的那 12 秒（12:54:35→12:54:47）在已 ship 的日志里**没有对端请求**、host 侧也几乎没有字，所以那一段无法证实。这一版只修已经证实的 409 路径：冻结超过 run lease 之后，解冻后的第一次写入不再被判成整个 run 的失败。
+
+## 20. 冻结期间的等待不是耐心；被重新绑定到的新会话没有项目
+
+第十次现场，两个失败，一个已经确认到毫秒。
+
+### 第一个：30 秒的耐心，一秒都没等
+
+手机上 `tunnel.log` 的几行（时间都是 UTC，中间是一段 4 分 28 秒的冻结）：
+
+```
+14:21:27.889Z  [run] the tunnel is not serving this slot yet; waiting up to 30 s for it to come back
+14:21:29Z      （系统把进程冻住）
+14:25:57.346Z  [run] the tunnel did not serve this slot again within 30 s; the turn was not resumed
+14:25:57.888Z  [run] the session could not be reached: GET http://127.0.0.1:35431/api/log: fetch failed <- SocketError: other side closed (code=UND_ERR_SOCKET)
+```
+
+hop 在 `14:26:54Z` 就又开始服务了，`14:26:40` 新会话照常起来——链路自己会好，只是**这个等待在解冻后只看了一眼就放弃了**：`14:21:27` 说的「30 秒」在 `14:21:29` 冻结时就已经走完，解冻是 `14:25:57`，deadline 早就过去了，`while (Date.now() < startedAt + HOP_PATIENCE_MS)` 的第一句就是 false。那 30 秒里真正在等的时间是 **1.5 秒**。
+
+这已经不是第一次了：`loop-watch.ts` 存在的全部理由就是「wall clock 走过了、但进程没在跑，那段时间不是任何人的」。`llm-client.ts` 的 chunk-gap 预算、executor 的 heartbeat 都已经改成问 `suspendedSince(t)`，只有这条恢复路径还在自己看表。
+
+### 修在哪里（一）
+
+`ui/src/host/outage.ts`：
+
+1. `HOP_PATIENCE_MS` 30 s → **120 s**。取值有依据，不是「放大一点」：这里等的是**已经在飞的一次重拨**，而 `tunnel-ladder.ts` 一次 connect 尝试自己的预算就是 120 s（无应答即放弃）。等的时间不该比它等的东西更短。
+2. deadline 改成**引擎时间**：`startedAt + HOP_PATIENCE_MS + held()`，`held()` 每次循环问 `loop.suspendedSince(startedAt)`（没有 watcher、watcher 答不出来、watcher 抛异常，一律 0——没有证据不是冻结的证据，此时退回原来的墙钟耐心）。
+3. 拿回来的时间说一句，用的是 `loop-watch.describe`，和其他所有 span 同一种写法：`the engine was not running for X of the wait: the wire gets that time back`。放弃的话保持原样（`the tunnel did not serve this slot again within N s; the turn was not resumed`），因为它是真的：那一段确实是链路没回来。
+
+### 第二个：新会话没有项目
+
+冻结超过 lease 之后旧会话被 reap，页面被 `rebindSessionBackend` 重新绑到一个**新建的**会话（第十次那台：`208c83abea28`，port 36587，15:33:26；重连后的新会话同理）。`15:33:59` 页面直接打 `GET /api/session` + `GET /api/declarations` 建 run——一个刚从 new 里出来的会话 `memory.path` 是 `null`——`run-session` 的 project 校验于是抛：
+
+```
+run failed: run-session: the session has no project open, but this run names /home/ubuntu/Clutch/keep-backend.clc
+```
+
+这句话把两件不同的事实说成了一件。「**打开了别的项目**」是拒绝：一个会话只有一个开着的项目，append 不能带路径，落到别人的 `.clc` 里就是把陌生人的 transcript 画到这个页面上。「**什么都没打开**」不是拒绝，它只是还没被告知这个 turn 属于哪个 `.clc`——而这恰好是 run 只能落在没人打开过的项目上的那个时刻。
+
+`agent/api/project.py` 的 `_project_open` 说得更清楚：「Opening a project is a read」——打开项目**不取锁**，锁是「跑一个项目」才取的（所以会话上没有 run 在跑时它也不会 409；有 run 在跑才答 409 `a run is active; wait for it to finish`，这个回答原样上抛）。
+
+### 修在哪里（二）
+
+`ui/src/host/run-session.ts`：`memory.path === null` 时，先说 `this session has no project open; opening <path> for this run`，然后 POST `/api/project/open` 把 run 命名的项目打开（NDJSON 读到 `{done:true}` 才算成；`{error}` 连同它的 `code` 一起抛），再**重新取** `/api/declarations` 和 `/api/session`——打开之前的这两份回答是另一个会话的事实（工具面、workspace 事实、`memory`），用它们建出来的 loop 不是这个 run 要写进去的那一个。重取之后 `memory.path` 还是 null 就照旧抛（真的开不了），是**别的**项目就照旧抛 `this session has <那个> open, not <这个>`。
+
+### 钉住它的测试
+
+- `tests/run-unreachable-test.js`：`servingRunner` 现在注入真的 `loopWatch.describe`（从 `ui/src/host/loop-watch.ts` 切出来）和一个可控的 watcher。新用例：30 s 耐心、每次轮询花掉 5 s 墙钟（6 次就没了）、watcher 说其中 12 s 是冻结的——run 在第 **10** 次询问上被恢复；同一个 run 不给 watcher 就只有 7 次然后放弃。另外钉住字面：「耐心 + 没在跑的时间」「没有 watcher 就退回墙钟」「那句 span 用的是 describe」。
+- `tests/run-session.test.js`：fake 会话有了 `POST /api/project/open`。第 12e 节：没有项目打开 → 恰好一次 open → **之后**才再取 `/api/declarations` 与 `/api/session` → run 建起来。第 12f 节：open 答 409 → 抛错、`status` 保留、消息原样、没有一行 `/api/log` 或 `/api/exec`。
+
+全量 `bash tmp/jssweep2.sh`：`passed=149 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`node tests/about-version-test.js`、`python3 -m tests.release_graph_check` 全过。
+
+### 这一版没改的
+
+supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT_S = 120.0`）：它仍然是释放 `.clc` 锁的那个机制，而且要证的是一条**活着的**进程被误判——第十次现场没有这样的证据。客户端这两处修完，reap 变成了一件可以恢复的事；A/B/C 三项欠账照旧。
+
+还有一点只能靠现场确认：120 s 是不是够。120 s 的依据是「一次重拨自己的预算是 120 s」，但真机上从解冻到 hop 开始服务要多久（第十次是 56 秒），只有下一次切后台超过 5 分钟的实验能回答。
