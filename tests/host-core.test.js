@@ -884,6 +884,64 @@ async function main() {
     assert.strictEqual(localStops().length, 1, "and its session was told to stop");
   }
 
+  // 26e. THE SEVENTH FIELD REPORT: a session the supervisor has ANSWERED about
+  // is not "kept for the next hop".
+  //
+  // On the phone, after a foreground return, every retry said the same sentence:
+  //   keep-backend lives on ubuntu@124.220.181.209:22 — no session there right
+  //   now: the previous session there could not be released, so it is kept for
+  //   the next hop
+  // and quitting the app was the only way out — after which the task resumed. The
+  // log the 0.2.21 build shipped shows why, in three consecutive lines:
+  //   heartbeat 127.0.0.1:35939 answered 404: the supervisor holds nothing of 8855f19b68c4
+  //   stop      127.0.0.1:37939 FAILED: connect ECONNREFUSED 127.0.0.1:37939
+  //   slot … session 8855f19b68c4 release was not confirmed; keeping the claim
+  // The 404 is the ONE proof there is that the far side holds nothing; the stop
+  // then went to the base the claim was MADE through (a forward that died with
+  // the old hop) and failed by definition. Read as doubt, it parked a session
+  // already proven gone, so the next retry repeated the same three lines forever.
+  // A restart worked because a fresh process has no row left to confirm.
+  {
+    const ts = { active: true, url: FAR_BASE };
+    const { core, sessions, state } = makeCore({ tunnel: ts });
+    const OLD = FAR_BASE;
+    const NEW = "http://127.0.0.1:9999"; // the hop after the bounce: 35939 in the field
+    // a stop posted to the dead forward fails; the same call through the live hop
+    // is the supervisor's own "I hold nothing of it" — which is a release
+    sessions.supervisorSessionStop = async (base, sid) => {
+      sessions.calls.stopped.push({ base, sid });
+      return base === OLD ? { ok: false, error: "fetch failed <- connect ECONNREFUSED 127.0.0.1:38939" } : { ok: true };
+    };
+
+    const w = fakeWin(26);
+    assert.ok(await core.ensureSlotBackend(w, "keep-backend"), "the tab claims a far-side session");
+    assert.strictEqual(sessions.calls.started.length, 1);
+
+    ts.url = NEW; // the hop bounced: same far machine, new local forward
+    sessions.sessionAlive = false; // and its supervisor says it holds nothing of s1
+
+    const url = await core.ensureSlotBackend(w, "keep-backend");
+    assert.ok(url, "the retry is ANSWERED: a session the supervisor answered about is not kept for the next hop");
+    assert.strictEqual(sessions.calls.started.length, 2,
+      "a provably gone session is replaced — exactly what quitting the app achieved, without quitting");
+    assert.deepStrictEqual(
+      sessions.calls.stopped.map((s) => s.base),
+      [NEW],
+      "the release is said to the supervisor on the hop serving now, never to the dead forward the claim was made through"
+    );
+    assert(
+      !state.logs.some((l) => /release was not confirmed/.test(l)),
+      "and nothing claims a release it never asked about: " + JSON.stringify(state.logs.filter((l) => /keep-backend/.test(l)))
+    );
+    assert.strictEqual(core.slotStatus(w.id, "keep-backend").url, url, "the slot is claimed on the new session");
+    assert.strictEqual(core.slotStatus(w.id, "keep-backend").why, "", "and the old refusal is gone with it");
+
+    // the retry that follows a successful claim reuses it (one session, no churn):
+    // what the field report's repeated presses should have done after the first
+    assert.strictEqual(await core.ensureSlotBackend(w, "keep-backend"), url);
+    assert.strictEqual(sessions.calls.started.length, 2, "and the recovery did not start a third session");
+  }
+
   // 27. the executor table itself: this machine is a row like any other, and a
   //     slot that names nothing follows the hop that is serving — or this
   //     machine when none is — in ONE place instead of per caller

@@ -260,6 +260,20 @@ function createHostCore(deps) {
     // supervisor is a session that died with it
     if (!wb || !wb.remote || !wb.sessionId) return;
     if (opts && opts.leaving) return; // the app is leaving: nothing will re-bind
+    // ...and neither is a release the SUPERVISOR has already answered for. This
+    // path is only reached with `gone` set, which means the hop serving NOW
+    // answered 404 about this very session id — the one proof there is that the
+    // far side holds nothing (rebindSessionBackend's verdict). The stop below is
+    // then a call with no question left in it, and it goes to the base the claim
+    // was made through, which on this hop is a dead forward: it fails with
+    // ECONNREFUSED every time, and was read as doubt every time. That parked a
+    // session that was already proven gone, and every later claim for the slot
+    // was refused with "the previous session there could not be released, so it
+    // is kept for the next hop" until the app was restarted (the seventh field
+    // report — and the restart worked for exactly one reason: a fresh process has
+    // no row left to confirm). A stop that cannot be delivered cannot un-prove an
+    // answer.
+    if (opts && opts.gone) return;
     if (!stopped || stopped.ok !== false) return; // the supervisor stopped it
     if (windowBackends.has(key)) return; // a newer claim owns the slot
     wb.parked = true;
@@ -348,7 +362,17 @@ function createHostCore(deps) {
   // slot): the release then tells the supervisor to stop the session through
   // its SIGTERM ladder, so a `released` final is written. Awaitable so the quit
   // gate can wait for the answer instead of exiting first.
-  async function releaseSlot(winId, slotId = "", opts: { leaving?: boolean; keepStranded?: boolean } = {}) {
+  //
+  // `opts.gone` is the caller SAYING the supervisor already answered: the hop
+  // serving now returned 404 for this very session id, so the release is a fact
+  // rather than a question (parkIfUnconfirmed). `opts.stopBase` is the supervisor
+  // to say it to — the live hop's, never the dead forward the claim was made
+  // through.
+  async function releaseSlot(
+    winId,
+    slotId = "",
+    opts: { leaving?: boolean; keepStranded?: boolean; gone?: boolean; stopBase?: string | null } = {}
+  ) {
     const key = slotKey(winId, slotId);
     const wb = windowBackends.get(key);
     // The slot's session is over as far as this window is concerned, so a claim it
@@ -360,9 +384,13 @@ function createHostCore(deps) {
     if (!opts.keepStranded) dropStranded((sk) => sk.startsWith(key + "\n"));
     if (!wb) return;
     unbindBackend(key, wb, "released");
+    // the claim speaks `base` (the supervisor to post the release to); the caller
+    // says `stopBase` (the one that just ANSWERED). Translate here so no caller has
+    // to know a claim's private spelling.
+    const ask = { leaving: !!opts.leaving, base: opts.stopBase || undefined };
     let stopped;
     try {
-      stopped = await wb.stop(opts);
+      stopped = await wb.stop(ask);
     } catch (e) {
       stopped = { ok: false };
     }
@@ -487,11 +515,21 @@ function createHostCore(deps) {
         fwd.close();
         wb.url = null; // never hand out a port whose forward is gone
       },
-      stop: (opts: { leaving?: boolean } = {}) => {
+      stop: (opts: { leaving?: boolean; base?: string } = {}) => {
         wb.detach();
         // `say` is the tunnel log: a release that could not be confirmed must
-        // name the call, the port and the wait, not just fail quietly
-        return sessions.supervisorSessionStop(supBase, sessionId, { leaving: !!(opts && opts.leaving), say: log });
+        // name the call, the port and the wait, not just fail quietly.
+        //
+        // `base` is the hop serving NOW (releaseSlot's stopBase). A release after
+        // a bounce used to post to the base the claim was MADE through — a local
+        // forward that died with the old hop — so the one call that could have
+        // confirmed it never reached the supervisor at all: the seventh field log
+        // has `stop 127.0.0.1:37939 FAILED: connect ECONNREFUSED` in the same
+        // breath as `heartbeat 127.0.0.1:35939 answered 404` for the same session.
+        return sessions.supervisorSessionStop(opts && opts.base ? opts.base : supBase, sessionId, {
+          leaving: !!(opts && opts.leaving),
+          say: log,
+        });
       },
     };
     return wb;
@@ -728,7 +766,14 @@ function createHostCore(deps) {
             "so a second one was not started"
         );
       }
-      await releaseSlot(wc.id, slotId, { keepStranded: true }); // the supervisor said it no longer holds it
+      // The supervisor on the hop serving NOW answered 404 about this very
+      // session id — the one proof there is that it holds nothing — so the
+      // release below asks nobody anything: it says it to that same supervisor
+      // (`stopBase`) and is not parked on an unconfirmed stop (`gone`). Posting
+      // it to the base the claim was made through is what broke the seventh
+      // field report: that forward died with the old hop, so the release failed
+      // with ECONNREFUSED and the proven-gone session was parked as doubt.
+      await releaseSlot(wc.id, slotId, { keepStranded: true, gone: true, stopBase: ex.base() });
     }
 
     if (!ex) {
@@ -786,6 +831,7 @@ function createHostCore(deps) {
       // goes ahead, and the next claim on the old machine takes the session back
       // for the ordinary re-bind (adoptStranded).
       let parkedAside = false;
+      let goneBase = null; // the supervisor that ANSWERED "it holds nothing of this"
       if (existing.remote) {
         const from = executors.get(existing.executor);
         if (existing.stranded || !(from && from.base())) {
@@ -825,11 +871,18 @@ function createHostCore(deps) {
               `the session still running on ${existing.executor} could not be proven gone, ` +
                 "so a second one was not started"
             );
+          } else {
+            // it answered 404: the far side holds nothing of that session, so the
+            // release below has a fact to state, not a question to ask — and the
+            // machine to state it to is the one on the OLD endpoint, which is
+            // exactly the endpoint that just answered (`from`), not this slot's
+            // new one.
+            goneBase = from.base();
           }
         }
       }
       if (!parkedAside) {
-        await releaseSlot(wc.id, slotId, { keepStranded: true });
+        await releaseSlot(wc.id, slotId, { keepStranded: true, gone: !!goneBase, stopBase: goneBase });
         const parked = windowBackends.get(key);
         if (parked && parked.parked) {
           // the release was not confirmed
