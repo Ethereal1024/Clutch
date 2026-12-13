@@ -510,3 +510,37 @@ hop 为什么死**仍然不知道**，这一版不装作知道。A（`tunnel-boo
 4. 重连那几次失败各自问的是哪个 base——重连持续失败到底是在拨一个死端口，还是拨通了但拿不到 session。
 
 有这四样，根因不用猜。
+
+## 18. 404 是证明，投递不了的 stop 不能推翻它
+
+第七次现场只有三行，而且是连着出现的：
+
+```
+heartbeat 127.0.0.1:35939 answered 404: the supervisor holds nothing of 8855f19b68c4
+stop      127.0.0.1:37939 FAILED: connect ECONNREFUSED 127.0.0.1:37939
+slot … session 8855f19b68c4 release was not confirmed; keeping the claim for the next hop
+```
+
+第一行是**唯一**能推翻一条 claim 的答案：正在服务的那一跳上的 supervisor 说「8855f19b68c4 我不持有」。第二行的 stop 打的是 `37939`——claim 当初**建立时**记下的那个 forward，它已经随上一跳死了，于是必然 `ECONNREFUSED`。第三行把这次投递失败读成了「不确定」，把这个**已经被证明不存在**的 session park 起来，然后每次重试都拒绝：
+
+```
+keep-backend lives on ubuntu@124.220.181.209:22 — no session there right now:
+the previous session there could not be released, so it is kept for the next hop
+```
+
+用户点几次都是这三行的循环。退出重进就好了，原因只有一个：新进程里没有那行待确认的记录——所以「重进能连上」不是重进特殊，而是重进把唯一卡住的那个状态扔掉了。用户那句「既然重进能连上，不退出重试也应该能」正是这个 bug 的定义。
+
+### 修在哪里
+
+1. `parkIfUnconfirmed` 收 `opts.gone`：走到 `releaseSlot` 的唯一路径就是 verdict 为 `gone`（404），所以那次 release 的确认**必然**没有可问的东西。一个投递不到的 stop 不能推翻一个已经给出的答案——它直接返回，不 park。判断「不确定就保留 claim」那套原样保留：doubt（没有路由、forward 开不起来、supervisor 沉默）仍然 park，那是它存在的理由。
+2. `releaseSlot` 收 `opts.stopBase`，`sessionClaim` 的 `stop` 收 `opts.base`：release 这句话要**说给正在服务的那一跳**，不是 claim 当年建它的那个死 forward。两处调用点各给一个来源——same-endpoint 分支给 `ex.base()`，moving 分支给 `from.base()`（就是刚回答 404 的那个 endpoint）。
+
+写测试时抓到了第二个 bug：`releaseSlot` 的字段叫 `stopBase`，而 claim 的 `stop` 读的是 `opts.base`，中间那一层没有翻译，于是 `stopBase` 一路没生效——新用例第一次跑出来正是 `actual ['http://127.0.0.1:8891'] / expected ['http://127.0.0.1:9999']`。所以修的是两件事：不再 park 已证明 gone 的 claim，以及 release 真的发到活着的那一跳。只修前者也能让重试成功，但日志里会永远留一句假的 `stop FAILED`，把下一份现场报告又指错方向。
+
+### 钉住它的测试
+
+`tests/host-core.test.js` 用例 26e：claim 建立在 `FAR_BASE`，跳一换（`ts.url` 变 `9999`），supervisor 对旧 forward 的 stop 返回 `ECONNREFUSED`、对新 base 返回成功，心跳说 session 已经不在。断言三件事——重试**被回答**（不是被拒绝）、恰好起了一个新 session（等于退出的效果，但不用退出）、release 只发给新 base 且日志里没有 `release was not confirmed`。
+
+### 这一版没改的
+
+hop 为什么死还是不知道（A/B/C 三项欠账照旧）。这一版只保证：hop 死了以后，下一次重试能自己走完，不必退出。
