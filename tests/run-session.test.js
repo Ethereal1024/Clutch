@@ -23,8 +23,10 @@
 // 12. memory null (no project) and memory present (project open) are accepted.
 // 12b. A named `project` is a CLAIM: it is accepted when it is the session's
 //     open project, and refused (code project_mismatch, nothing appended or
-//     executed) when it is another file or when no project is open at all —
-//     the session has one open project and an append cannot name a path.
+//     executed) when it is another file — the session has one open project and
+//     an append cannot name a path. A session that has opened NOTHING is not a
+//     refusal: the run opens the project it names (a read, agent/api/project.py
+//     takes no lock), asks both endpoints again, and goes on.
 // 13. shell and components from the session are carried through to the run host.
 // 14. The lease: an entry point that finds nothing to do claims the run slot and
 //     gives it back — with the project it is running in and a ttl, in that order.
@@ -96,6 +98,12 @@ function fakeSession(opts = {}) {
     };
   let declsAnswer = null;
   let sessionAnswer = null;
+  // The session's ONE open project, when a test wants an OPEN to change it:
+  // POST /api/project/open records the path here and GET /api/session then
+  // answers `memory.path` with it — the same fact the real session keeps
+  // (agent/api/session.py). `openAnswer` lets a test refuse the open instead.
+  let openedProject = opts.openedProject || null;
+  let openAnswer = null;
   // The log the ports read and write: `{offset, event}` pairs, in file order.
   // A test can seed it or append to it between two entry points — that is how a
   // turn is made to end without a model.
@@ -153,7 +161,33 @@ function fakeSession(opts = {}) {
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(sessionBody));
+        res.end(
+          JSON.stringify(
+            openedProject ? { ...sessionBody, memory: { path: openedProject, bytes: 1 } } : sessionBody
+          )
+        );
+        return;
+      }
+
+      // POST /api/project/open — the run builder's own open: NDJSON, exactly the
+      // shape agent/api/project.py streams (meta, count, done), with the events
+      // left out because a builder drains and drops them.
+      if (req.method === "POST" && req.url === "/api/project/open") {
+        if (openAnswer) {
+          res.writeHead(openAnswer.status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(openAnswer.body || {}));
+          return;
+        }
+        openedProject = (body && body.path) || null;
+        res.writeHead(200, { "Content-Type": "application/x-ndjson" });
+        res.end(
+          JSON.stringify({ meta: { project: openedProject, name: "mine", workdir: "/" } }) +
+            "\n" +
+            JSON.stringify({ count: 0, older: 0 }) +
+            "\n" +
+            JSON.stringify({ done: true }) +
+            "\n"
+        );
         return;
       }
 
@@ -325,6 +359,12 @@ function fakeSession(opts = {}) {
     },
     setSessionBody(b) {
       sessionBody = b;
+    },
+    // The project this session has open (null = none), as the run builder asks
+    // it: the open it makes when a run names a project nobody has opened.
+    openedProject: () => openedProject,
+    setOpenAnswer(a) {
+      openAnswer = a;
     },
   };
 }
@@ -775,7 +815,14 @@ async function main() {
     }
   }
 
-  // 12e. A run naming a project while the session has NONE open is refused.
+  // 12e. A run naming a project while the session has NONE open OPENS it.
+  //
+  // "None open" is not "another one open": the session has not been told which
+  // .clc this turn belongs to, and opening one is a read (agent/api/project.py
+  // takes no lock — the claim is what runs a project). This is the moment the
+  // ninth field report died in: the page had just been re-bound to a NEW session
+  // (the old one was reaped while the phone was frozen) and the run it rebuilt
+  // was refused with `the session has no project open, but this run names …`.
   {
     const restore = stubEnv("test-model", "chat", "");
     const fake = fakeSession({
@@ -784,16 +831,55 @@ async function main() {
     const port = await listen(fake.server);
     try {
       let err = null;
+      let run = null;
+      try {
+        run = await createSessionRun({ base: `http://127.0.0.1:${port}`, project: "/mine" });
+      } catch (e) {
+        err = e;
+      }
+      check(!err, `a named project on a session with none open is opened, not refused: ${err && err.message}`);
+      check(fake.openedProject() === "/mine", "the session was told to open the project the run names");
+      const opens = fake.requests.filter((r) => r.method === "POST" && r.url === "/api/project/open");
+      check(opens.length === 1, `exactly one open was asked for (got ${opens.length})`);
+      const calls = fake.requests.map((r) => r.method + " " + r.url);
+      const after = calls.slice(calls.lastIndexOf("POST /api/project/open"));
+      check(
+        after.includes("GET /api/declarations") && after.includes("GET /api/session"),
+        "…and both session answers are read AGAIN afterwards: the tool surface and the memory facts must describe the session this run appends to"
+      );
+      check(run && typeof run.drive === "function", "the builder went on to wire the run");
+    } finally {
+      restore();
+      await close(fake.server);
+    }
+  }
+
+  // 12f. ...but a session that REFUSES the open is the answer the caller gets.
+  //
+  // The refusal has a reason the page must paint (the session is already running
+  // a turn: 409), so it is thrown with the session's own code rather than turned
+  // into a project_mismatch this builder invented.
+  {
+    const restore = stubEnv("test-model", "chat", "");
+    const fake = fakeSession({
+      sessionBody: { mode: "work", shell: "posix-sh", components: "", contextWindowBytes: 500_000, memory: null },
+    });
+    fake.setOpenAnswer({ status: 409, body: { error: "a run is active; wait for it to finish" } });
+    const port = await listen(fake.server);
+    try {
+      let err = null;
       try {
         await createSessionRun({ base: `http://127.0.0.1:${port}`, project: "/mine" });
       } catch (e) {
         err = e;
       }
-      check(err && err.code === "project_mismatch", "no open project + a named one is the same refusal");
-      check(
-        err && /no project open/i.test(err.message),
-        `and says there is nowhere to append: ${err && err.message}`
+      check(Boolean(err), "an open the session refuses is not swallowed");
+      check(err && err.status === 409, `…and keeps the session's status (got ${err && err.status})`);
+      check(err && /a run is active/.test(err.message), `…and its words: ${err && err.message}`);
+      const logWrites = fake.requests.filter(
+        (r) => r.method === "POST" && (r.url === "/api/log" || r.url === "/api/exec")
       );
+      check(logWrites.length === 0, "nothing was appended or executed on a session that could not open the project");
     } finally {
       restore();
       await close(fake.server);

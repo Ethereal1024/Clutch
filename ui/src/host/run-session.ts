@@ -151,6 +151,84 @@ function sessionBase(base) {
 }
 
 /**
+ * Open a project on a session that has none open — the run builder's own open.
+ *
+ * `POST /api/project/open` answers NDJSON (meta, count, every event of the
+ * window, done) because the page REPLAYS it into a pane. A run needs only the
+ * verdict — the project is open now, or the session refused — so the whole body
+ * is drained and dropped, and the first `error` line (or a non-200) is thrown
+ * with the session's own code (`not_a_project`, `no_such_file`, and the 409 of a
+ * session already running a turn). Callers must not guess at a partial open: the
+ * stream is the acknowledgment, and `done` is the only proof this was a
+ * successful one.
+ *
+ * The body is bounded: a lazy open replays the model WINDOW (since the newest
+ * compaction line), not the whole file, so one request budget covers it.
+ */
+async function openProjectHere(
+  url: string,
+  path: string,
+  { timeoutMs, loop, note }: { timeoutMs: number; loop?: any; note?: (line: string) => void }
+) {
+  const ctl = new AbortController();
+  const started = Date.now();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    let r;
+    try {
+      r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path }),
+        signal: ctl.signal,
+      });
+    } catch (e) {
+      const why = ctl.signal.aborted ? `no answer within ${timeoutMs}ms` : wire.describe(e);
+      if (typeof note === "function")
+        note(wire.failed({ what: "POST", url, ms: Date.now() - started, err: ctl.signal.aborted ? why : e }));
+      throw new Error(`POST ${url}: ${why}`);
+    }
+    const text = await r.text();
+    if (!r.ok) {
+      let parsed = null;
+      try {
+        parsed = text ? JSON.parse(text) : null;
+      } catch (e) {
+        parsed = null;
+      }
+      const why = (parsed && parsed.error) || `${r.status} ${r.statusText}`;
+      const err = new Error(`POST ${url} answered ${r.status}: ${why}`) as Error & { status?: number; code?: string | null };
+      err.status = r.status;
+      err.code = (parsed && parsed.code) || null;
+      throw err;
+    }
+    // NDJSON: one message per line, and the last one says the open landed
+    let opened = false;
+    for (const line of String(text || "").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch (e) {
+        continue; // an undecodable line is not the verdict; `done` is
+      }
+      if (!msg || typeof msg !== "object") continue;
+      if (msg.error) {
+        const err = new Error(`POST ${url}: ${msg.error}`) as Error & { code?: string | null };
+        err.code = msg.code || null;
+        throw err;
+      }
+      if (msg.done) opened = true;
+    }
+    if (!opened) throw new Error(`POST ${url}: the open did not finish (no done line)`);
+    if (typeof note === "function") note(`the session opened ${path} for this run`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * `loop` is the host's own watcher unless a caller says otherwise (see
  * loop-watch): `undefined` asks `loopWatch.shared()`, `null` turns the question
  * off. `fetchTimeoutMs` / `leaseTimeoutMs` exist because those two budgets are
@@ -195,8 +273,10 @@ async function createSessionRun({
 
   // Fetch the two session endpoints in parallel — both are cheap GETs that
   // answer in milliseconds on loopback; nothing in the loop can proceed until
-  // both arrive.
-  const [declsData, sessionData] = await Promise.all([
+  // both arrive. They are `let` because a session with NO project open gets it
+  // opened below, and both answers then describe a session that no longer exists
+  // (see "the project a run names, on a session that has none open").
+  let [declsData, sessionData] = await Promise.all([
     fetchJson(`${root}/api/declarations`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
     fetchJson(`${root}/api/session`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
   ]);
@@ -206,10 +286,67 @@ async function createSessionRun({
   if (!sessionData || typeof sessionData !== "object") {
     throw new TypeError("run-session: GET /api/session must answer an object");
   }
-  const { mode, shell, components, contextWindowBytes, memory } = sessionData;
-  if (typeof contextWindowBytes !== "number" || !Number.isFinite(contextWindowBytes) || contextWindowBytes <= 0) {
+  if (
+    typeof sessionData.contextWindowBytes !== "number" ||
+    !Number.isFinite(sessionData.contextWindowBytes) ||
+    sessionData.contextWindowBytes <= 0
+  ) {
     throw new TypeError("run-session: GET /api/session must answer a positive contextWindowBytes");
   }
+
+  // ---- the project a run names, on a session that has none open --------------
+  //
+  // The session has ONE open project, and every port appends to it implicitly
+  // (`GET/POST /api/log`, the execution endpoint) — there is no path in an
+  // append. So a caller that names a project makes a claim to be checked, not a
+  // destination to honor: with two windows on two projects sharing one session, a
+  // run that quietly landed in the other one's .clc would paint a stranger's
+  // transcript into this page. `memory.path` IS that open project
+  // (agent/api/session.py).
+  //
+  // But "none open" and "another one open" are two different facts, and only the
+  // second is a refusal. A session that has opened NOTHING has not told this run
+  // it is wrong — it has simply never been told which .clc the turn belongs to,
+  // and opening one is a READ (agent/api/project.py: no lock is taken, the claim
+  // is what runs a project). Refusing that case is how the ninth field report's
+  // 110-step turn died: `run failed: run-session: the session has no project
+  // open, but this run names /home/ubuntu/Clutch/keep-backend.clc`, on a session
+  // the page had just been re-bound to after the old one was reaped — the one
+  // moment a run can only be arriving on a project nobody has opened yet. So the
+  // named project is opened here, exactly as the page does when the user opens it
+  // by hand, and a DIFFERENT open project is still refused.
+  if (typeof project === "string" && project) {
+    let openProject = sessionData.memory && typeof sessionData.memory.path === "string" ? sessionData.memory.path : null;
+    if (openProject === null) {
+      say(`this session has no project open; opening ${project} for this run`);
+      await openProjectHere(`${root}/api/project/open`, project, {
+        timeoutMs: fetchTimeoutMs,
+        loop: watch,
+        note: say,
+      });
+      // Both answers above were read BEFORE the open, and a session with no
+      // project is a different session's worth of facts: the declarations are
+      // where "a project is open at all" is answered (tool surface, workspace
+      // facts) and `memory` is the fact this guard just used. Ask again, so the
+      // loop is wired to the session this run will really append to.
+      [declsData, sessionData] = await Promise.all([
+        fetchJson(`${root}/api/declarations`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
+        fetchJson(`${root}/api/session`, { timeoutMs: fetchTimeoutMs, loop: watch, note: say }),
+      ]);
+      openProject = sessionData && sessionData.memory && typeof sessionData.memory.path === "string" ? sessionData.memory.path : null;
+    }
+    if (openProject !== project) {
+      const why =
+        openProject === null
+          ? `the session has no project open, but this run names ${project}`
+          : `this session has ${openProject} open, not ${project}`;
+      const err = new Error(`run-session: ${why}`) as Error & { code?: string };
+      err.code = "project_mismatch";
+      throw err;
+    }
+  }
+
+  const { mode, shell, components, contextWindowBytes, memory } = sessionData;
 
   // The session's termination numbers (`limits`, agent/api/session.py): the turn
   // budget and the doom-loop guard used to be the backend loop's checks, and the
@@ -227,27 +364,6 @@ async function createSessionRun({
         abortOnDoomLoop: Boolean(rawLimits.abort_on_doom_loop),
       }
     : undefined;
-
-  // Which .clc this loop would actually append to. The session has ONE open
-  // project and every port addresses it implicitly (`GET/POST /api/log`, the
-  // execution endpoint) — there is no path in an append. So a caller that names
-  // a project makes a claim to be checked, not a destination to honor: with two
-  // windows on two projects sharing one session, a run that quietly landed in
-  // the other one's .clc would paint a stranger's transcript into this page.
-  // memory.path IS that open project (agent/api/session.py); null means none is
-  // open, which is a refusal too — there is nowhere to append.
-  if (typeof project === "string" && project) {
-    const openProject = memory && typeof memory.path === "string" ? memory.path : null;
-    if (openProject !== project) {
-      const why =
-        openProject === null
-          ? `the session has no project open, but this run names ${project}`
-          : `this session has ${openProject} open, not ${project}`;
-      const err = new Error(`run-session: ${why}`) as Error & { code?: string };
-      err.code = "project_mismatch";
-      throw err;
-    }
-  }
 
   // mode: caller override wins (allows chat sessions from the same endpoint),
   // otherwise trust the session.

@@ -266,12 +266,27 @@ check(/the tunnel is not serving this slot yet/.test(SERVING) &&
   /the tunnel is serving again/.test(SERVING) &&
   /the tunnel did not serve this slot again within/.test(SERVING),
   "…and the tunnel log says all three moments: the wait, the return, and the giving up");
-check(/if \(!\(await untilServing\(opts\.serving, say\)\)\)\s*return null;/.test(REPAIR) &&
+// The TENTH field report: the patience was spent in wall time, so a freeze that
+// covered the whole budget handed the wait back with its deadline already gone —
+// the first look after the resume was the only look it ever took. A deadline that
+// expired while the process was not running did not expire, so the budget is
+// measured in ENGINE time: the loop is asked how much of the wait it was not
+// running for, and that span is added back.
+check(/loop\.suspendedSince\(startedAt\)/.test(SERVING) &&
+  /while \(Date\.now\(\) < startedAt \+ HOP_PATIENCE_MS \+ held\(\)\)/.test(SERVING),
+  "the wait's deadline is the patience PLUS the span the host was not running for — a frozen budget is not spent");
+check(/typeof loop\.suspendedSince === "function"/.test(SERVING) && /ms = 0;/.test(SERVING),
+  "…and a wait with no watcher, or a watcher that cannot answer, gets its old wall-clock patience: no evidence is not evidence of a freeze");
+check(/the engine was not running for \$\{loopWatch\.describe\(back - given\)\} of the wait/.test(SERVING),
+  "…and the log says the span it was given back, in the one shape the host writes a duration in");
+check(/if \(!\(await untilServing\(opts\.serving, say, watch\)\)\)\s*return null;/.test(REPAIR) &&
   REPAIR.indexOf("dropForward()") < REPAIR.indexOf("await untilServing(") &&
   REPAIR.indexOf("await untilServing(") < REPAIR.indexOf("await rebase()"),
   "the repair drops the dead forward, waits for the hop, and only then claims — so the ONE claim it makes is made on a wire that can carry it");
+check(/untilServing\(opts\.serving, say, watch\)/.test(REPAIR) && /\{[^}]*\bwatch\b[^}]*\} = opts;/.test(REPAIR),
+  "and the repair hands the wait the caller's own watcher, so the budget is measured against the process that was frozen");
 
-function servingRunner({ patience = 30_000, step = 500 } = {}) {
+function servingRunner({ patience = 120_000, step = 500, loop = "null" } = {}) {
   return (0, eval)(
     runnableSnippet(
       "(function () {" +
@@ -279,8 +294,14 @@ function servingRunner({ patience = 30_000, step = 500 } = {}) {
         "let clock = 1000000; const Date = { now: () => clock };\n" +
         `const HOP_PATIENCE_MS = ${patience}; const HOP_POLL_MS = 4;\n` +
         `const sleep = () => { clock += ${step}; return Promise.resolve(); };\n` +
+        // the real describe, sliced from ui/src/host/loop-watch.ts, so the log
+        // line this asserts on is the one the host writes
+        "const loopWatch = { describe: " + slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe") + " };\n" +
+        `const loop = ${loop};\n` +
         SERVING +
-        "\nreturn untilServing;\n})()"
+        // the watcher is handed over as the ARGUMENT, the way both shells hand it:
+        // the parameter shadows anything named `loop` in this scope
+        "\nreturn (s, y) => untilServing(s, y, loop);\n})()"
     )
   );
 }
@@ -351,22 +372,45 @@ async function wire() {
   );
   check(late === true && asks === 4,
     "a hop that is still redialling is waited for: the claim is made on the ask after the wire came back, not on the failure");
-  check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 30 s/.test(l)) &&
+  check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 120 s/.test(l)) &&
     says.some((l) => /the tunnel is serving again/.test(l)),
     "…and the tunnel log carries both moments, so the 3 s between the death and the resume are explainable afterwards");
 
   says = [];
-  const never = servingRunner(); // 30 s of patience, 500 ms a poll
+  const never = servingRunner(); // 120 s of patience, 500 ms a poll
   const gone = await never(() => false, say);
   check(gone === false,
     "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang");
-  check(says.some((l) => /the tunnel did not serve this slot again within 30 s; the turn was not resumed/.test(l)),
+  check(says.some((l) => /the tunnel did not serve this slot again within 120 s; the turn was not resumed/.test(l)),
     "…and it says so instead of letting the claim's refusal stand in for the outage");
 
   says = [];
   const flaky = servingRunner();
   check((await flaky(() => { throw new Error("no status yet"); }, say)) === true,
     "a gate that cannot answer is not evidence of an outage: the claim is attempted, and the claim's own refusal is the answer");
+
+  // The tenth field report, driven: 30 s of patience, each poll costing 5 s of
+  // wall clock (six polls and the budget is gone), and a watcher that says 12 s
+  // of the wait was spent frozen. The turn is resumed on the TENTH ask — 40 s of
+  // wall clock later — because the frozen 12 s were never the wait's to spend.
+  // Without the watcher the same run gives up after seven.
+  const frozenLoop = "{ suspendedSince: (since) => (clock >= since + 12000 ? 12000 : 0) }";
+  says = [];
+  let frozenAsks = 0;
+  const frozen = servingRunner({ patience: 30_000, step: 5_000, loop: frozenLoop });
+  const survived = await frozen(() => { frozenAsks += 1; return frozenAsks > 9; }, say);
+  check(survived === true && frozenAsks === 10,
+    `a freeze inside the wait does not spend its patience: the turn is resumed after the span was given back (asks=${frozenAsks})`);
+  check(says.some((l) => /the engine was not running for 12\.0s of the wait: the wire gets that time back/.test(l)),
+    "…and the log names the span it was given back, so the extra 10 s are explainable afterwards");
+  check(!says.some((l) => /did not serve this slot again within/.test(l)),
+    "…and it is not reported as the wire's failure, because it was not the wire");
+
+  says = [];
+  let wallAsks = 0;
+  const wallOnly = servingRunner({ patience: 30_000, step: 5_000 }); // the same run, no watcher
+  check((await wallOnly(() => { wallAsks += 1; return wallAsks > 9; }, say)) === false && wallAsks === 7,
+    `without a watcher the old budget stands: six 5 s polls and the wait is over (asks=${wallAsks}) — no evidence is not evidence of a freeze`);
 }
 
 wire()

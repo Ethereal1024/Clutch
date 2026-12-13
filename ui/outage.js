@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: 05b7aaf0077c3cbaded7a47c77587d091e0ae2ee32de1efd364b7a6a7c6413cb
+// source sha256: 4f2ed9dcf67de559b6a3df1ded7e371b46216e0e5bfe5d346de011f107f12913
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -33,6 +33,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 //     session was reaped: drop the forward, re-bind the claim, and CONTINUE the
 //     turn instead of burying it.
 const mirrors = require("./mirrors");
+// the one answer to "was that silence mine?" — a deadline that expires while the
+// process was not running did not expire (see untilServing and loop-watch)
+const loopWatch = require("./loop-watch");
 // the socket's own codes count as "could not reach it" wherever they arrive: the
 // list lives in ui/mirrors.js beside the classifier that needs the same
 // distinction, so the two cannot disagree about what a socket failure looks like.
@@ -97,10 +100,14 @@ function classifyFailure(err, where) {
 // ended within this window of the failure, so the freeze IS the explanation).
 const RECENT_SPAN_MS = 120_000;
 // How long the recovery waits for the WIRE before it gives up on it, and how
-// often it asks. 30 s is a redial the ladder is already making (the field report
-// above: 22 s of no hop, and the failure 2 s before the hop came back); it is not
-// a budget for the far machine's health, which the claim's own deadline keeps.
-const HOP_PATIENCE_MS = 30_000;
+// often it asks. It is ONE redial's own budget: the wire this waits for is an
+// attempt already in flight, and an attempt that gets no answer for 120 s is the
+// one the ladder abandons (ui/src/host/tunnel-connect.ts). The tenth field report
+// is what a shorter wait costs — after a 4 m 28 s freeze the ladder's next attempt
+// began on resume and the hop was serving 56 s later, while the 30 s wait this
+// used to be had already given up 28 s before it. This is still not a budget for
+// the far machine's health, which the claim's own deadline keeps.
+const HOP_PATIENCE_MS = 120_000;
 const HOP_POLL_MS = 500;
 function sleep(ms) {
     return new Promise((resolve) => {
@@ -111,7 +118,19 @@ function sleep(ms) {
 }
 // Wait for the hop to serve again, or say that it did not. A shell with no gate
 // to ask gets the old behaviour: no wait, one attempt (the rebase is the ask).
-async function untilServing(serving, say) {
+//
+// The budget is spent in ENGINE time, not wall time — the tenth field report is
+// why. 2026-12-13 14:21:27Z: `the tunnel is not serving this slot yet; waiting up
+// to 30 s` (the app had just come back from a 2 m 21 s freeze and the hop was
+// still healing); 14:21:29Z the system froze the app again; 14:25:57Z, two
+// seconds after the resume, `the tunnel did not serve this slot again within 30 s;
+// the turn was not resumed`, `run failed: GET …/api/log … other side closed` — and
+// the hop was serving again at 14:26:54Z. Not one of those 30 s was spent WAITING:
+// the deadline expired while the process was not running, and the first look after
+// the resume was the only look it ever took. loop-watch already answers the one
+// question a timer cannot answer about itself, so this wait now gives back exactly
+// the span it was not running for and spends its budget only while it can poll.
+async function untilServing(serving, say, loop) {
     if (typeof serving !== "function")
         return true;
     let up = false;
@@ -125,9 +144,30 @@ async function untilServing(serving, say) {
         return true;
     const seconds = Math.round(HOP_PATIENCE_MS / 1000);
     say(`the tunnel is not serving this slot yet; waiting up to ${seconds} s for it to come back`);
-    const deadline = Date.now() + HOP_PATIENCE_MS;
-    while (Date.now() < deadline) {
+    const startedAt = Date.now();
+    // How much of this wait the host spent NOT RUNNING (0 without a watcher: no
+    // evidence is not evidence of a freeze).
+    const held = () => {
+        let ms = 0;
+        try {
+            if (loop && typeof loop.suspendedSince === "function")
+                ms = Number(loop.suspendedSince(startedAt)) || 0;
+        }
+        catch (e) {
+            ms = 0; // a watcher that cannot answer gives back nothing
+        }
+        return ms > 0 ? ms : 0;
+    };
+    let given = 0;
+    while (Date.now() < startedAt + HOP_PATIENCE_MS + held()) {
         await sleep(HOP_POLL_MS);
+        const back = held();
+        if (back > given) {
+            // only the part just given back, and in the same words every other deadline
+            // in the host uses for a span it did not cause
+            say(`the engine was not running for ${loopWatch.describe(back - given)} of the wait: the wire gets that time back`);
+            given = back;
+        }
         try {
             if (serving()) {
                 say("the tunnel is serving again");
@@ -206,7 +246,7 @@ async function redriveAfterOutage(opts) {
     // ...and the wire may still be re-dialing: the claim would be refused for that
     // reason alone, which is not the turn's verdict. Wait for the hop (bounded),
     // then make the ONE claim.
-    if (!(await untilServing(opts.serving, say)))
+    if (!(await untilServing(opts.serving, say, watch)))
         return null;
     let base;
     try {
