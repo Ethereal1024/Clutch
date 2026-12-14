@@ -232,6 +232,21 @@ check((REPAIR.match(/await rebase\(/g) || []).length === 1 && (REPAIR.match(/awa
 check((REPAIR.match(/await attempt\(\)/g) || []).length === 2 &&
   /if \(unreachableSession\(e\)\) throw e;/.test(REPAIR),
   "…and there are exactly TWO attempts: the first one, and one more only for a failure of the wire under it (a status is rethrown, never retried)");
+// The thirteenth field test, 2026-12-14T08:27:45Z: the hop came back between the
+// wait's last look and the claim, the claim was answered "no-route", and the repair
+// gave up — ten seconds before the bootstrap opened the forward it would have
+// needed. A refused claim is the wire's answer, so it is asked again on the same
+// patience instead of being believed.
+check(/const claimBase = async \(\): Promise<string \| null> =>/.test(REPAIR) &&
+  /answered = await rebase\(\);/.test(REPAIR) &&
+  /if \(answered\) return answered;/.test(REPAIR) &&
+  /HOP_PATIENCE_MS \+ heldSince\(watch, startedAt\)/.test(REPAIR) &&
+  /the tunnel did not hand this slot a session within/.test(REPAIR),
+  "a claim the hop refuses is waited out on the hop's own patience (in engine time) and asked again — a claim nobody answered decided nothing about the turn");
+check((REPAIR.match(/await claimBase\(\)/g) || []).length === 2 &&
+  /refused\.claim = true;/.test(REPAIR) &&
+  /the slot's claim was still refused under the turn: /.test(REPAIR),
+  "…and a base handed back with no session is marked as the CLAIM's refusal, so the log never calls it a moved forward");
 // The twelfth field test, 2026-12-14T07:14:08Z: four seconds into the recovery the
 // ladder's own re-dial re-bound the slot and closed the forward the recovery held,
 // so the resume's first write met `connect ECONNREFUSED 127.0.0.1:44851` — and the
@@ -272,6 +287,8 @@ check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAI
 // turn. `untilServing` is that wait: bounded by the module's own patience,
 // polled, and never a retry of the claim.
 const SERVING = slicer(OUTAGE_SRC).fnBody("untilServing");
+// the freeze accounting both waits are built on (engine time, not wall time)
+const HELD = slicer(OUTAGE_SRC).fnBody("heldSince");
 // the real duration formatting: every span the host writes goes through this
 const DESCRIBE = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe");
 check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) && /await sleep\(HOP_POLL_MS\)/.test(SERVING),
@@ -286,10 +303,11 @@ check(/the tunnel is not serving this slot yet/.test(SERVING) &&
 // expired while the process was not running did not expire, so the budget is
 // measured in ENGINE time: the loop is asked how much of the wait it was not
 // running for, and that span is added back.
-check(/loop\.suspendedSince\(startedAt\)/.test(SERVING) &&
-  /while \(Date\.now\(\) < startedAt \+ HOP_PATIENCE_MS \+ held\(\)\)/.test(SERVING),
+check(/while \(Date\.now\(\) < startedAt \+ HOP_PATIENCE_MS \+ held\(\)\)/.test(SERVING) &&
+  /const held = \(\) => heldSince\(loop, startedAt\);/.test(SERVING) &&
+  /typeof loop\.suspendedSince === "function"/.test(HELD),
   "the wait's deadline is the patience PLUS the span the host was not running for — a frozen budget is not spent");
-check(/typeof loop\.suspendedSince === "function"/.test(SERVING) && /ms = 0;/.test(SERVING),
+check(/typeof loop\.suspendedSince === "function"/.test(HELD) && /ms = 0;/.test(HELD),
   "…and a wait with no watcher, or a watcher that cannot answer, gets its old wall-clock patience: no evidence is not evidence of a freeze");
 check(/the engine was not running for \$\{loopWatch\.describe\(back - given\)\} of the wait/.test(SERVING),
   "…and the log says the span it was given back, in the one shape the host writes a duration in");
@@ -312,6 +330,7 @@ function servingRunner({ patience = 120_000, step = 500, loop = "null" } = {}) {
         // line this asserts on is the one the host writes
         "const loopWatch = { describe: " + DESCRIBE + " };\n" +
         `const loop = ${loop};\n` +
+        HELD +
         SERVING +
         // the watcher is handed over as the ARGUMENT, the way both shells hand it:
         // the parameter shadows anything named `loop` in this scope
@@ -331,10 +350,14 @@ function repairRunner() {
       "(function () {" +
         "const { NET_CODES, looksLikeNetwork } = globalThis.mirrors;\n" +
         `const RECENT_SPAN_MS = ${/const RECENT_SPAN_MS = ([^;]+);/.exec(OUTAGE_SRC)[1]};\n` +
-        "const HOP_PATIENCE_MS = 1000; const HOP_POLL_MS = 1;\n" +
-        "const sleep = () => Promise.resolve();\n" +
+        "const HOP_PATIENCE_MS = 1000; const HOP_POLL_MS = 1; const CLAIM_ASK_MAX_MS = 4;\n" +
+        // a fake clock, so a claim that is refused is waited out in milliseconds of
+        // test time instead of a second of the runner's own
+        "let clock = 1000000; const Date = { now: () => clock };\n" +
+        "const sleep = (ms) => { clock += Number(ms) || 1; return Promise.resolve(); };\n" +
         "const loopWatch = { describe: " + DESCRIBE + " };\n" +
         slicer(OUTAGE_SRC).fnBody("unreachableSession") +
+        HELD +
         RESUME_MOVE +
         SERVING +
         REPAIR +
@@ -461,7 +484,7 @@ async function repair() {
       new Error("POST http://127.0.0.1:44851/api/log: fetch failed <- connect ECONNREFUSED 127.0.0.1:44851"),
       { code: "ECONNREFUSED" }
     );
-  const world = (behaviour) => {
+  const world = (behaviour, extra = {}) => {
     const w = { attempts: 0, says: [], ensures: 0, drops: 0, rebases: 0 };
     const inst = {
       driving: false,
@@ -484,13 +507,14 @@ async function repair() {
       },
       rebase: async () => {
         w.rebases += 1;
-        return "/base-live";
+        return extra.rebase ? extra.rebase(w.rebases, w) : "/base-live";
       },
       ensure: async () => {
         w.ensures += 1;
-        return { inst };
+        return extra.ensure ? extra.ensure(w.ensures, w, inst) : { inst };
       },
       serving: undefined,
+      watch: extra.watch,
     };
     return { w, inst, opts };
   };
@@ -504,7 +528,7 @@ async function repair() {
     const out = await repairRunner()(opts);
     check(out && out.ok === true && out.result && out.result.steps === 3,
       "a turn whose forward was replaced mid-resume is resumed on the next attempt: the wire moved, the turn did not fail");
-    check(w.ensures === 2 && w.rebases === 1 && w.drops === 1,
+    check(w.ensures === 2 && w.rebases === 2 && w.drops === 1,
       `…with exactly one more claim and one more rebuild, and nothing dropped for the second (ensures=${w.ensures}, rebases=${w.rebases}, drops=${w.drops}) — the slot's live forward is the newer dial's`);
     check(w.says.some((l) => /a newer dial re-bound it/.test(l)),
       "…and the log says why a turn that was already being driven was driven again");
@@ -520,8 +544,8 @@ async function repair() {
     const out = await repairRunner()(opts);
     check(out === null,
       "a refusal that carries a code is the session's verdict about the turn: the repair stops instead of putting a second wheel on somebody else's work");
-    check(w.ensures === 1 && w.attempts === 1,
-      `…after ONE attempt, with no second claim (ensures=${w.ensures}, attempts=${w.attempts})`);
+    check(w.ensures === 1 && w.rebases === 1 && w.attempts === 1,
+      `…after ONE attempt, with no second claim (ensures=${w.ensures}, rebases=${w.rebases}, attempts=${w.attempts})`);
     check(w.says.some((l) => /the turn could not be resumed \(another window is running this project\)/.test(l)) &&
       !w.says.some((l) => /newer dial/.test(l)),
       "…and it is reported as the verdict it is, without inventing a moved forward");
@@ -533,12 +557,65 @@ async function repair() {
       throw REFUSED();
     });
     const out = await repairRunner()(opts);
-    check(out === null && w.ensures === 2,
-      `a wire that refuses twice is given up on: two attempts, never a loop (ensures=${w.ensures})`);
+    check(out === null && w.ensures === 2 && w.rebases === 2,
+      `a wire that refuses twice is given up on: two attempts, never a loop (ensures=${w.ensures}, rebases=${w.rebases})`);
     check(w.says.filter((l) => /a newer dial re-bound it/.test(l)).length === 1,
       "…with one line about the forward moving, not one per attempt");
     check(w.says.some((l) => /the turn could not be resumed \(POST http:\/\/127\.0\.0\.1:44851/.test(l)),
       "…and the refusal that ended it is quoted, so the next report can be read without a session");
+  }
+
+  // 4. the thirteenth field test, 2026-12-14T08:27:45Z: the hop came back between
+  //    the wait's last look and the claim, so the claim was answered "no-route" —
+  //    and the repair gave up ten seconds before the bootstrap opened the forward
+  //    it needed. A claim the wire refuses is waited out and asked again.
+  {
+    const { w, opts } = world(() => ({ steps: 1 }), {
+      rebase: (n) => (n >= 3 ? "/base-live" : null), // refused twice, the forward comes
+    });
+    const out = await repairRunner()(opts);
+    check(out && out.ok === true && out.result && out.result.steps === 1,
+      "a claim the hop refuses twice is not believed: the turn is resumed once the forward is there — a claim nobody answered decided nothing about it");
+    check(w.rebases === 3 && w.ensures === 1 && w.attempts === 1 && w.drops === 1,
+      `…after three asks for a base and ONE rebuild/drive on the one that answered (rebases=${w.rebases}, ensures=${w.ensures}, attempts=${w.attempts}, drops=${w.drops}) — waiting for a claim is not a retry of the turn`);
+    check(w.says.some((l) => /the turn was resumed after the outage/.test(l)),
+      "…and the resume is the line every other recovery writes");
+    check(!w.says.some((l) => /newer dial/.test(l)) && !w.says.some((l) => /could not be resumed|did not hand this slot a session/.test(l)),
+      "…and nothing was reported as a verdict: no moved forward, no refusal, no giving up — the wait is not an event of its own");
+  }
+
+  // 5. …and the waiting is BOUNDED: a hop that never hands the slot a session
+  //    ends on the same patience the wait for the wire gets, with a line that says
+  //    the turn was not resumed. Never a loop on a dead device.
+  {
+    const { w, opts } = world(() => ({ steps: 1 }), { rebase: () => null });
+    const out = await repairRunner()(opts);
+    check(out === null && w.ensures === 0 && w.attempts === 0,
+      `a claim refused for the whole patience ends the repair without ever rebuilding or driving (ensures=${w.ensures}, attempts=${w.attempts})`);
+    check(w.says.some((l) => /the tunnel did not hand this slot a session within 1 s; the turn was not resumed/.test(l)),
+      "…and it says so in the tunnel log, on the hop's own patience, instead of letting the last refusal stand in for the outage");
+    check(w.says.filter((l) => /did not hand this slot a session/.test(l)).length === 1,
+      "…once, not once per ask: the asks themselves are the claim's own lines");
+  }
+
+  // 6. …on the same engine-time accounting as the wait for the wire (the tenth
+  //    field report): a span the host spent not running is given back to this
+  //    deadline too, so a freeze does not end the asking.
+  {
+    const plain = world(() => ({ steps: 1 }), { rebase: () => null });
+    await repairRunner()(plain.opts);
+    // a span the watcher reports from its 50th ask on (monotone, the way a real
+    // `suspendedSince` grows): the deadline moves out by exactly that span
+    let handed = 0;
+    const frozen = world(() => ({ steps: 1 }), {
+      rebase: () => null,
+      watch: { suspendedSince: () => (handed++ >= 50 ? 5000 : 0) },
+    });
+    await repairRunner()(frozen.opts);
+    check(plain.w.rebases > 10 && frozen.w.rebases > plain.w.rebases,
+      `a freeze inside the asking does not spend its patience: the frozen run asks again after the span was given back (plain=${plain.w.rebases}, frozen=${frozen.w.rebases})`);
+    check(frozen.w.ensures === 0 && frozen.w.says.some((l) => /did not hand this slot a session within 1 s/.test(l)),
+      "…and it still ends on the deadline, with the same one line — never resumed, never rebuilt against nothing");
   }
 }
 

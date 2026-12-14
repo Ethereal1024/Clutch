@@ -26,7 +26,9 @@
 //     dead forward dropped so the next claim does not hand the same port back;
 //   * redriveAfterOutage — the recovery for a turn that was already OPEN when the
 //     session was reaped: drop the forward, re-bind the claim, and CONTINUE the
-//     turn instead of burying it.
+//     turn instead of burying it. A claim the hop refuses (it is between forwards)
+//     is waited out like the hop itself, and a base replaced under an attempt is
+//     claimed again — neither is a verdict about the turn.
 const mirrors = require("./mirrors");
 // the one answer to "was that silence mine?" — a deadline that expires while the
 // process was not running did not expire (see untilServing and loop-watch)
@@ -103,6 +105,10 @@ const RECENT_SPAN_MS = 120_000;
 // the far machine's health, which the claim's own deadline keeps.
 const HOP_PATIENCE_MS = 120_000;
 const HOP_POLL_MS = 500;
+// How far apart the asks for a base grow while a claim is being refused: every ask
+// writes the claim's own line, so a 500 ms apart ask for two minutes would bury the
+// outage in them.
+const CLAIM_ASK_MAX_MS = 4000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -110,6 +116,20 @@ function sleep(ms: number): Promise<void> {
     // poll — a process that drops it would drop the turn it is waiting for.
     setTimeout(resolve, ms);
   });
+}
+
+// How much of the span since `from` the host spent NOT RUNNING — 0 without a
+// watcher, because no evidence is not evidence of a freeze. Every deadline in
+// this module is measured in ENGINE time for the tenth field report's reason: a
+// budget that ran out while the process was not running did not run out.
+function heldSince(loop: any, from: number): number {
+  let ms = 0;
+  try {
+    if (loop && typeof loop.suspendedSince === "function") ms = Number(loop.suspendedSince(from)) || 0;
+  } catch (e) {
+    ms = 0; // a watcher that cannot answer gives back nothing
+  }
+  return ms > 0 ? ms : 0;
 }
 
 // Wait for the hop to serve again, or say that it did not. A shell with no gate
@@ -144,15 +164,7 @@ async function untilServing(
   const startedAt = Date.now();
   // How much of this wait the host spent NOT RUNNING (0 without a watcher: no
   // evidence is not evidence of a freeze).
-  const held = () => {
-    let ms = 0;
-    try {
-      if (loop && typeof loop.suspendedSince === "function") ms = Number(loop.suspendedSince(startedAt)) || 0;
-    } catch (e) {
-      ms = 0; // a watcher that cannot answer gives back nothing
-    }
-    return ms > 0 ? ms : 0;
-  };
+  const held = () => heldSince(loop, startedAt);
   let given = 0;
   while (Date.now() < startedAt + HOP_PATIENCE_MS + held()) {
     await sleep(HOP_POLL_MS);
@@ -251,20 +263,55 @@ async function redriveAfterOutage(opts: {
   // reason alone, which is not the turn's verdict. Wait for the hop (bounded),
   // then make the ONE claim.
   if (!(await untilServing(opts.serving, say, watch))) return null;
-  let base;
-  try {
-    base = await rebase();
-  } catch (e) {
-    return null;
-  }
-  if (!base) return null;
+
+  // A base this recovery may drive on. `rebase()` answers `null` for a reason that
+  // belongs to the WIRE and not to the turn: the slot's claim was refused because
+  // the hop serving it is between forwards — the ladder's own re-dial, or the
+  // bootstrap's forward that comes up seconds after a resume. Believing the first
+  // `null` is what the thirteenth field test cost (2026-12-14T08:27:45Z): an
+  // 18 m 53 s freeze ended with the session reaped, the claim answered "no-route"
+  // 0.1 s after the resume, the repair gave up — and the forward the bootstrap
+  // opened at 08:27:55 was ten seconds away. The page drew "the session could not
+  // be reached" over a turn that was drivable again before the user had let go of
+  // the screen. So a refused claim is WAITED OUT on the same patience the hop
+  // gets, and asked again — with a backoff, because every ask writes the claim's
+  // own line into the tunnel log.
+  const claimBase = async (): Promise<string | null> => {
+    const startedAt = Date.now();
+    let wait = HOP_POLL_MS;
+    for (;;) {
+      let answered = null;
+      try {
+        answered = await rebase();
+      } catch (e) {
+        answered = null; // a claim that threw answered nothing either
+      }
+      if (answered) return answered;
+      if (Date.now() >= startedAt + HOP_PATIENCE_MS + heldSince(watch, startedAt)) {
+        say(
+          `the tunnel did not hand this slot a session within ${Math.round(HOP_PATIENCE_MS / 1000)} s; ` +
+            "the turn was not resumed"
+        );
+        return null;
+      }
+      await sleep(wait);
+      wait = Math.min(wait * 2, CLAIM_ASK_MAX_MS);
+    }
+  };
 
   // ONE claim per attempt: an instance on the slot's current base, the log's own
   // move, and the drive. It is a closure because the attempt can be made TWICE —
   // for exactly one reason, below — and never with a different question.
   const attempt = async () => {
     const got = await ensure(payload);
-    if (!got || got.error || !got.inst) return null;
+    if (!got || !got.inst) {
+      // no base was handed back at all: the CLAIM was refused, which is the wire's
+      // answer about this endpoint and never a verdict about the turn. Marked so
+      // the second chance happens and so the log does not call it a moved forward.
+      const refused: any = new Error((got && got.error) || "the slot has no session to drive");
+      refused.claim = true;
+      throw refused;
+    }
     const fresh = got.inst;
     fresh.driving = true;
     try {
@@ -288,16 +335,23 @@ async function redriveAfterOutage(opts: {
   };
 
   try {
+    if (!(await claimBase())) return null;
     return await attempt();
   } catch (e) {
-    // The base this attempt held was replaced UNDER it: the ladder's own re-dial
-    // re-bound the slot a few seconds into the recovery and closed the forward the
-    // recovery had been handed (the twelfth field test, 2026-12-14 07:14:08Z — the
-    // resume wrote to a port that refused the connection 6 ms later, and the page
-    // drew the connection-lost dialog for a session that was serving). A port that
-    // refuses a connection never carried this turn, so this is not its verdict.
+    // Two things can end an attempt on the wire, and they are not the same fact.
+    //   * a base that was replaced UNDER it — the ladder's own re-dial re-bound the
+    //     slot a few seconds into the recovery and closed the forward it held (the
+    //     twelfth field test, 2026-12-14T07:14:08Z: the resume wrote to a port that
+    //     refused the connection 6 ms later, and the page drew the connection-lost
+    //     dialog for a session that was serving);
+    //   * a claim that was refused again after the wait — the hop came back but
+    //     the slot's endpoint would not take a claim through it (the thirteenth).
+    // Neither is the turn's verdict: a port that refuses a connection never carried
+    // this turn, and a claim nobody answered decided nothing about it.
     say(
-      `the slot's forward was replaced under the turn (a newer dial re-bound it): ` +
+      (e && e.claim
+        ? `the slot's claim was still refused under the turn: `
+        : `the slot's forward was replaced under the turn (a newer dial re-bound it): `) +
         `${(e && e.message) || e}`
     );
   }
@@ -306,6 +360,7 @@ async function redriveAfterOutage(opts: {
   // instead of the one this attempt lost. Nothing is dropped here on purpose: what
   // the slot holds now is the forward a newer dial opened, not the dead one.
   try {
+    if (!(await claimBase())) return null;
     return await attempt();
   } catch (e) {
     say(`the turn could not be resumed (${(e && e.message) || e})`);
