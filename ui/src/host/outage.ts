@@ -186,10 +186,12 @@ async function untilServing(
 // already knows: drop the dead forward, re-bind the claim to a live session, and
 // drive the turn the log still holds open.
 //
-// ONE attempt, and only for a transport failure: a repair that retried would keep
-// a turn waiting on a device that may not come back at all, and an answer
-// carrying a status is the session's verdict about the turn — re-driving that
-// would put a second wheel on somebody else's work.
+// ONE claim per attempt, and only for a transport failure: a repair that retried
+// freely would keep a turn waiting on a device that may not come back at all, and
+// an answer carrying a status is the session's verdict about the turn — re-driving
+// that would put a second wheel on somebody else's work. There are exactly TWO
+// attempts, and the second one is for a failure of the WIRE under the first (a
+// forward replaced by a newer dial, which is not evidence about the turn either).
 //
 // But the WIRE is not the repair, and that distinction is the second field
 // report this module answers (2026-12-10, a phone, 0.2.14 installed):
@@ -256,24 +258,58 @@ async function redriveAfterOutage(opts: {
     return null;
   }
   if (!base) return null;
-  const got = await ensure(payload);
-  if (!got || got.error || !got.inst) return null;
-  const fresh = got.inst;
-  fresh.driving = true;
+
+  // ONE claim per attempt: an instance on the slot's current base, the log's own
+  // move, and the drive. It is a closure because the attempt can be made TWICE —
+  // for exactly one reason, below — and never with a different question.
+  const attempt = async () => {
+    const got = await ensure(payload);
+    if (!got || got.error || !got.inst) return null;
+    const fresh = got.inst;
+    fresh.driving = true;
+    try {
+      const move = resumeMove(await fresh.run.state());
+      const asked = String((payload && payload.task) || "");
+      // a turn that is gone from the log has nothing to drive, and re-asking is
+      // only this caller's move when it has the words to ask with
+      if (!move || (move === "run" && !asked)) return null;
+      const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
+      say("the turn was resumed after the outage");
+      return { ok: true as const, result };
+    } catch (e) {
+      // the WIRE again, not the session's verdict: the caller below is the only
+      // one allowed to decide, and it decides exactly one more attempt
+      if (unreachableSession(e)) throw e;
+      say(`the turn could not be resumed (${(e && e.message) || e})`);
+      return null;
+    } finally {
+      fresh.driving = false;
+    }
+  };
+
   try {
-    const move = resumeMove(await fresh.run.state());
-    const asked = String((payload && payload.task) || "");
-    // a turn that is gone from the log has nothing to drive, and re-asking is
-    // only this caller's move when it has the words to ask with
-    if (!move || (move === "run" && !asked)) return null;
-    const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
-    say("the turn was resumed after the outage");
-    return { ok: true as const, result };
+    return await attempt();
+  } catch (e) {
+    // The base this attempt held was replaced UNDER it: the ladder's own re-dial
+    // re-bound the slot a few seconds into the recovery and closed the forward the
+    // recovery had been handed (the twelfth field test, 2026-12-14 07:14:08Z — the
+    // resume wrote to a port that refused the connection 6 ms later, and the page
+    // drew the connection-lost dialog for a session that was serving). A port that
+    // refuses a connection never carried this turn, so this is not its verdict.
+    say(
+      `the slot's forward was replaced under the turn (a newer dial re-bound it): ` +
+        `${(e && e.message) || e}`
+    );
+  }
+  // The second attempt claims again — both shells' `ensure` resolves the slot's
+  // CURRENT base first (ensureSlotBackend), so it is handed the live forward
+  // instead of the one this attempt lost. Nothing is dropped here on purpose: what
+  // the slot holds now is the forward a newer dial opened, not the dead one.
+  try {
+    return await attempt();
   } catch (e) {
     say(`the turn could not be resumed (${(e && e.message) || e})`);
     return null;
-  } finally {
-    fresh.driving = false;
   }
 }
 

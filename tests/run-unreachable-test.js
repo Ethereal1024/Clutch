@@ -227,8 +227,20 @@ const order = [
 ].map((s) => REPAIR.indexOf(s));
 check(order.every((i) => i >= 0) && order.every((i, n) => n === 0 || i > order[n - 1]),
   "…and it performs the recovery in the only order that works: clear the driving flag, drop the forward, re-bind, rebuild — because both builders reuse a driving instance instead of rebuilding it on the new base");
-check((REPAIR.match(/await rebase\(/g) || []).length === 1 && (REPAIR.match(/await ensure\(/g) || []).length === 1,
-  "one attempt, not a loop: a repair that retried would keep a turn waiting on a device that may not come back at all");
+check((REPAIR.match(/await rebase\(/g) || []).length === 1 && (REPAIR.match(/await ensure\(payload\)/g) || []).length === 1,
+  "the attempt is made through ONE closure with one claim and one rebuild — not a loop over rebase calls, which would keep a turn waiting on a device that may not come back at all");
+check((REPAIR.match(/await attempt\(\)/g) || []).length === 2 &&
+  /if \(unreachableSession\(e\)\) throw e;/.test(REPAIR),
+  "…and there are exactly TWO attempts: the first one, and one more only for a failure of the wire under it (a status is rethrown, never retried)");
+// The twelfth field test, 2026-12-14T07:14:08Z: four seconds into the recovery the
+// ladder's own re-dial re-bound the slot and closed the forward the recovery held,
+// so the resume's first write met `connect ECONNREFUSED 127.0.0.1:44851` — and the
+// page drew the connection-lost dialog for a session that was serving. A port that
+// refuses a connection never carried this turn.
+check(/a newer dial re-bound it/.test(REPAIR) && /ensureSlotBackend|CURRENT base/.test(REPAIR),
+  "…and the second attempt is told to claim again (the slot's CURRENT base), because what the slot holds now is the newer dial's forward");
+check(!/dropForward\(\)/.test(REPAIR.slice(REPAIR.indexOf("await attempt()"))),
+  "…without dropping what the slot holds now: the live forward is the newer dial's, and dropping it would close the base the turn is about to use");
 check(/the session it was using was reaped/.test(REPAIR) && /the engine was not running for/.test(REPAIR),
   "and the tunnel log names what happened — the platform's silence (loop-watch's span) and the reaping — instead of a bare 'fetch failed'");
 
@@ -260,6 +272,8 @@ check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAI
 // turn. `untilServing` is that wait: bounded by the module's own patience,
 // polled, and never a retry of the claim.
 const SERVING = slicer(OUTAGE_SRC).fnBody("untilServing");
+// the real duration formatting: every span the host writes goes through this
+const DESCRIBE = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe");
 check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) && /await sleep\(HOP_POLL_MS\)/.test(SERVING),
   "the wait for the wire is bounded by the module's patience constant and polls — a clock, not a retry of the repair");
 check(/the tunnel is not serving this slot yet/.test(SERVING) &&
@@ -296,12 +310,35 @@ function servingRunner({ patience = 120_000, step = 500, loop = "null" } = {}) {
         `const sleep = () => { clock += ${step}; return Promise.resolve(); };\n` +
         // the real describe, sliced from ui/src/host/loop-watch.ts, so the log
         // line this asserts on is the one the host writes
-        "const loopWatch = { describe: " + slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe") + " };\n" +
+        "const loopWatch = { describe: " + DESCRIBE + " };\n" +
         `const loop = ${loop};\n` +
         SERVING +
         // the watcher is handed over as the ARGUMENT, the way both shells hand it:
         // the parameter shadows anything named `loop` in this scope
         "\nreturn (s, y) => untilServing(s, y, loop);\n})()"
+    )
+  );
+}
+
+// The repair itself, driven from the real source: redriveAfterOutage with the
+// classifier, the resume rule and the wait it is made of, and a stub for every
+// one of the five things a shell supplies. What is being proved is a DISCIPLINE —
+// one claim, one rebuild, one drive per attempt, and exactly two attempts, the
+// second one only for a failure of the WIRE under the first.
+function repairRunner() {
+  return (0, eval)(
+    runnableSnippet(
+      "(function () {" +
+        "const { NET_CODES, looksLikeNetwork } = globalThis.mirrors;\n" +
+        `const RECENT_SPAN_MS = ${/const RECENT_SPAN_MS = ([^;]+);/.exec(OUTAGE_SRC)[1]};\n` +
+        "const HOP_PATIENCE_MS = 1000; const HOP_POLL_MS = 1;\n" +
+        "const sleep = () => Promise.resolve();\n" +
+        "const loopWatch = { describe: " + DESCRIBE + " };\n" +
+        slicer(OUTAGE_SRC).fnBody("unreachableSession") +
+        RESUME_MOVE +
+        SERVING +
+        REPAIR +
+        "\nreturn redriveAfterOutage;\n})()"
     )
   );
 }
@@ -413,7 +450,100 @@ async function wire() {
     `without a watcher the old budget stands: six 5 s polls and the wait is over (asks=${wallAsks}) — no evidence is not evidence of a freeze`);
 }
 
+// The repair, driven. The twelfth field report (2026-12-14T07:14:08Z) is the
+// first case: the recovery was four seconds into its resume when the ladder's own
+// re-dial re-bound the slot and closed the forward it had been handed, so the
+// first write after the freeze met ECONNREFUSED — and the page drew the
+// connection-lost dialog for a session that was serving.
+async function repair() {
+  const REFUSED = () =>
+    Object.assign(
+      new Error("POST http://127.0.0.1:44851/api/log: fetch failed <- connect ECONNREFUSED 127.0.0.1:44851"),
+      { code: "ECONNREFUSED" }
+    );
+  const world = (behaviour) => {
+    const w = { attempts: 0, says: [], ensures: 0, drops: 0, rebases: 0 };
+    const inst = {
+      driving: false,
+      run: {
+        state: async () => ({ phase: "driving" }),
+        drive: async () => {
+          w.attempts += 1;
+          return behaviour(w.attempts, w);
+        },
+      },
+    };
+    const opts = {
+      err: Object.assign(new Error("read ETIMEDOUT"), { code: "ETIMEDOUT" }),
+      payload: { mode: "work", project: "/p.clc" },
+      inst: { driving: true },
+      say: (l) => w.says.push(String(l)),
+      dropForward: () => {
+        w.drops += 1;
+        return true;
+      },
+      rebase: async () => {
+        w.rebases += 1;
+        return "/base-live";
+      },
+      ensure: async () => {
+        w.ensures += 1;
+        return { inst };
+      },
+      serving: undefined,
+    };
+    return { w, inst, opts };
+  };
+
+  // 1. a forward replaced under the attempt is not the turn's verdict
+  {
+    const { w, opts } = world((n) => {
+      if (n === 1) throw REFUSED();
+      return { steps: 3 };
+    });
+    const out = await repairRunner()(opts);
+    check(out && out.ok === true && out.result && out.result.steps === 3,
+      "a turn whose forward was replaced mid-resume is resumed on the next attempt: the wire moved, the turn did not fail");
+    check(w.ensures === 2 && w.rebases === 1 && w.drops === 1,
+      `…with exactly one more claim and one more rebuild, and nothing dropped for the second (ensures=${w.ensures}, rebases=${w.rebases}, drops=${w.drops}) — the slot's live forward is the newer dial's`);
+    check(w.says.some((l) => /a newer dial re-bound it/.test(l)),
+      "…and the log says why a turn that was already being driven was driven again");
+    check(w.says.some((l) => /the turn was resumed after the outage/.test(l)),
+      "…and the resume itself is the line every other recovery writes");
+  }
+
+  // 2. a status is the session's verdict: never retried, never re-driven
+  {
+    const { w, opts } = world(() => {
+      throw Object.assign(new Error("another window is running this project"), { code: "run_elsewhere" });
+    });
+    const out = await repairRunner()(opts);
+    check(out === null,
+      "a refusal that carries a code is the session's verdict about the turn: the repair stops instead of putting a second wheel on somebody else's work");
+    check(w.ensures === 1 && w.attempts === 1,
+      `…after ONE attempt, with no second claim (ensures=${w.ensures}, attempts=${w.attempts})`);
+    check(w.says.some((l) => /the turn could not be resumed \(another window is running this project\)/.test(l)) &&
+      !w.says.some((l) => /newer dial/.test(l)),
+      "…and it is reported as the verdict it is, without inventing a moved forward");
+  }
+
+  // 3. two attempts is the whole budget: the third refusal is the turn's
+  {
+    const { w, opts } = world(() => {
+      throw REFUSED();
+    });
+    const out = await repairRunner()(opts);
+    check(out === null && w.ensures === 2,
+      `a wire that refuses twice is given up on: two attempts, never a loop (ensures=${w.ensures})`);
+    check(w.says.filter((l) => /a newer dial re-bound it/.test(l)).length === 1,
+      "…with one line about the forward moving, not one per attempt");
+    check(w.says.some((l) => /the turn could not be resumed \(POST http:\/\/127\.0\.0\.1:44851/.test(l)),
+      "…and the refusal that ended it is quoted, so the next report can be read without a session");
+  }
+}
+
 wire()
+  .then(() => repair())
   .then(() => summary("run-unreachable"))
   .catch((e) => {
     console.error("run-unreachable: CRASH", e);
