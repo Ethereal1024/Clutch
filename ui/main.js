@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: fb56c864795b5c789cee4bc7eb1ee2add1b44428aa16ca69167ce74fc8d2ad78
+// source sha256: d3480978e2f522c53cae7032582f606922e1bdd8a794ecf3534b938fdca08d3e
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -95,9 +95,10 @@ const hostCore = createHostCore({
     log: tunnelLog,
 });
 // The tunnel is ONE socket and several tabs may be riding it, so the shell wires
-// the hop author's seam once: the tunnel finds the documents a hop belongs in,
-// and stays the only writer of `hop` (ui/src/host/ssh-tunnel.ts).
-tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+// the hop author's seam once: the tunnel finds the documents a hop belongs in by
+// MACHINE (a redial replaces the URL, never the machine), and stays the only
+// writer of `hop` (ui/src/host/ssh-tunnel.ts).
+tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop));
 // …and the forward author's: a local forward is ONE listener per machine and
 // serves every slot bound there, so its journal is found by EXECUTOR ID, not by
 // the URL a redial has already replaced.
@@ -1119,19 +1120,13 @@ else {
                 dropForward: () => hostCore.dropSlotForward(wc.id, slotId),
                 rebase: () => hostCore.ensureSlotBackend(wc, slotId),
                 ensure: (asked) => ensureRunInstance(wc, slotId, asked),
-                // The wire, as this slot's own endpoint reports it: a claim made while the
-                // ladder is still redialling is refused for that reason alone ("the tunnel
-                // is not up"), so the recovery waits for the hop instead of charging the
-                // turn for a redial that is already under way. An unclaimed slot has no
-                // endpoint to ask, and that is not evidence of an outage (`true`).
-                serving: () => {
-                    const id = hostCore.backendExecutor(wc.id, slotId);
-                    if (!id)
-                        return true;
-                    const ex = executors.get(id);
-                    const st = ex && typeof ex.status === "function" ? ex.status() : null;
-                    return !!(st && st.active);
-                },
+                // The wire, as this slot's OWN document reports it (host-core.journalFor):
+                // a claim made while the ladder is still redialling is refused for that
+                // reason alone ("the tunnel is not up"), so the recovery waits for the FACT
+                // that the hop is up and its supervisor route is listening — it does not ask
+                // an endpoint, and it does not poll. A slot that has said nothing yet has no
+                // outage to wait out, and the journal's fold answers that with `null`.
+                journal: hostCore.journalFor(wc, slotId),
             });
         }
         const refuseIfDriving = (inst) => inst && inst.driving

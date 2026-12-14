@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: a6b36ccd37f75ca1711fb69e4108463ff4769d57d95a74d09f6f2b63eaa8d7e4
+// source sha256: 42cc53883f36407aa6036769a2819a9854d6c168c5b12dbae758078d875a396e
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -38,6 +38,10 @@ const mirrors = require("./mirrors");
 // the one answer to "was that silence mine?" — a deadline that expires while the
 // process was not running did not expire (see untilServing and loop-watch)
 const loopWatch = require("./loop-watch");
+// the one sentence about "bound, and its session route is not listening" — read
+// from the same fold this recovery waits on, so the log names the two facts
+// instead of guessing a cause
+const { routeGap } = require("./journal");
 // the socket's own codes count as "could not reach it" wherever they arrive: the
 // list lives in ui/mirrors.js beside the classifier that needs the same
 // distinction, so the two cannot disagree about what a socket failure looks like.
@@ -101,27 +105,15 @@ function classifyFailure(err, where) {
 // A span this fresh is the outage being recovered from (the watcher's last span
 // ended within this window of the failure, so the freeze IS the explanation).
 const RECENT_SPAN_MS = 120_000;
-// How long the recovery waits for the WIRE before it gives up on it, and how
-// often it asks. It is ONE redial's own budget: the wire this waits for is an
-// attempt already in flight, and an attempt that gets no answer for 120 s is the
-// one the ladder abandons (ui/src/host/tunnel-connect.ts). The tenth field report
-// is what a shorter wait costs — after a 4 m 28 s freeze the ladder's next attempt
-// began on resume and the hop was serving 56 s later, while the 30 s wait this
-// used to be had already given up 28 s before it. This is still not a budget for
-// the far machine's health, which the claim's own deadline keeps.
+// How long the recovery waits for the WIRE before it gives up on it. It is ONE
+// redial's own budget: the wire this waits for is an attempt already in flight,
+// and an attempt that gets no answer for 120 s is the one the ladder abandons
+// (ui/src/host/tunnel-connect.ts). The tenth field report is what a shorter wait
+// costs — after a 4 m 28 s freeze the ladder's next attempt began on resume and
+// the hop was serving 56 s later, while the 30 s wait this used to be had already
+// given up 28 s before it. This is still not a budget for the far machine's
+// health, which the claim's own deadline keeps.
 const HOP_PATIENCE_MS = 120_000;
-const HOP_POLL_MS = 500;
-// How far apart the asks for a base grow while a claim is being refused: every ask
-// writes the claim's own line, so a 500 ms apart ask for two minutes would bury the
-// outage in them.
-const CLAIM_ASK_MAX_MS = 4000;
-function sleep(ms) {
-    return new Promise((resolve) => {
-        // NOT unref'd: this timer is a pending recovery's clock, not a background
-        // poll — a process that drops it would drop the turn it is waiting for.
-        setTimeout(resolve, ms);
-    });
-}
 // How much of the span since `from` the host spent NOT RUNNING — 0 without a
 // watcher, because no evidence is not evidence of a freeze. Every deadline in
 // this module is measured in ENGINE time for the tenth field report's reason: a
@@ -137,8 +129,178 @@ function heldSince(loop, from) {
     }
     return ms > 0 ? ms : 0;
 }
-// Wait for the hop to serve again, or say that it did not. A shell with no gate
-// to ask gets the old behaviour: no wait, one attempt (the rebase is the ask).
+// ---- the wire, as the slot's OWN document says it ------------------------------
+//
+// This recovery used to ASK the shell's endpoint (the executor's `status().active`)
+// and, when the answer was no, ask again every 500 ms — and then poll the claim the
+// same way. Both were a bystander narrating. The module that knows a listener has come
+// back is the forward that opened it, and it already says so: `route` for the two
+// listeners, `hop` for the socket under them, `binding` for the machine the
+// session is on. So the waits below SUBSCRIBE to the slot's journal and wake on
+// its facts; the only timer left is the deadline itself.
+//
+// Three answers, not two: `true` = the document says there is a way to the
+// session's supervisor; `false` = it says there is not (a hop down or dialling, a
+// supervisor route closed); `null` = nobody has spoken about it. No evidence is
+// not evidence of an outage, so `null` is never waited on.
+function wireState(doc) {
+    if (!doc)
+        return null;
+    const binding = doc.binding;
+    const where = binding && binding.ident && binding.ident.where;
+    // this machine has no hop to be down: its session listens on its own loopback,
+    // and the identity forward states that route (ui/src/host/executors.ts)
+    if (binding && binding.value === "bound" && where === "local")
+        return true;
+    const hop = doc.hop;
+    if (hop && hop.value === "up")
+        return true;
+    // `dialing` is an act of this hop, not the existence of a socket object: while
+    // it is being dialled or is down, a claim would be refused for that alone
+    if (hop && (hop.value === "down" || hop.value === "dialing"))
+        return false;
+    const sup = doc.route && doc.route.supervisor;
+    if (sup && sup.value === "listening")
+        return true;
+    if (sup && sup.value === "closed")
+        return false;
+    return null;
+}
+// The wire's IDENTITY — what the document says about the way to this session's
+// machine, without the slot's own forward. `route:session` is deliberately out:
+// that listener is opened by the claim this recovery is asking for, so counting
+// it would make every refused attempt look like news and turn the wait into a
+// spin. A change HERE (a hop up, a supervisor route reopened, the binding naming
+// another machine) is the one thing worth asking the claim again for.
+function wireSignature(doc) {
+    const d = doc || {};
+    const part = (entry) => entry ? `${entry.value}:${(entry.ident && (entry.ident.detail || entry.ident.url || entry.ident.where)) || ""}` : "-";
+    return [part(d.hop), part(d.route && d.route.supervisor), part(d.binding)].join("|");
+}
+// Wait until the document says something that `wake` accepts, or the budget is
+// spent. ONE subscription, ONE deadline timer, no polling: `journal.subscribe`
+// fires on every accepted fact, `loop.onGap` gives the frozen span back the
+// moment the process runs again, and the timer is the deadline itself. Answers
+// `true` when a fact woke it and `false` when the budget ran out.
+//
+// `sayGap` is the caller's log line for a span the host was not running for; the
+// deadline is ENGINE time for the tenth field report's reason (see heldSince).
+function waitForFact(journal, wake, loop, startedAt, budgetMs, sayGap) {
+    return new Promise((resolve) => {
+        let done = false;
+        let timer = null;
+        let unsub = null;
+        let unsubGap = null;
+        let given = 0;
+        const held = () => heldSince(loop, startedAt);
+        const fold = () => {
+            try {
+                return journal && typeof journal.fold === "function" ? journal.fold() : null;
+            }
+            catch (e) {
+                return null; // a document that cannot answer says nothing new
+            }
+        };
+        const noteGap = () => {
+            if (!sayGap)
+                return;
+            const back = held();
+            if (back > given) {
+                // only the part just given back, and in the same words every other
+                // deadline in the host uses for a span it did not cause
+                sayGap(`the engine was not running for ${loopWatch.describe(back - given)} of the wait: the wire gets that time back`);
+                given = back;
+            }
+        };
+        const finish = (ok) => {
+            if (done)
+                return;
+            done = true;
+            if (timer)
+                clearTimeout(timer);
+            if (unsub) {
+                try {
+                    unsub();
+                }
+                catch (e) {
+                    /* a subscription that cannot be dropped is not the wait's verdict */
+                }
+            }
+            if (unsubGap) {
+                try {
+                    unsubGap();
+                }
+                catch (e) {
+                    /* same */
+                }
+            }
+            resolve(ok);
+        };
+        // the deadline, re-armed with the span a freeze gave back. NOT unref'd: this
+        // timer is a pending recovery's clock, not a background poll — a process that
+        // dropped it would drop the turn it is waiting for.
+        const arm = () => {
+            if (done)
+                return;
+            if (timer)
+                clearTimeout(timer);
+            noteGap();
+            const left = startedAt + budgetMs + held() - Date.now();
+            if (left <= 0) {
+                finish(false);
+                return;
+            }
+            timer = setTimeout(arm, Math.ceil(left));
+        };
+        if (journal && typeof journal.subscribe === "function") {
+            try {
+                unsub = journal.subscribe((doc) => {
+                    if (done)
+                        return;
+                    let woken = false;
+                    try {
+                        woken = !!wake(doc || fold());
+                    }
+                    catch (e) {
+                        woken = false; // a fact that cannot be read is not a reason to give up
+                    }
+                    if (woken)
+                        finish(true);
+                });
+            }
+            catch (e) {
+                unsub = null;
+            }
+        }
+        if (loop && typeof loop.onGap === "function") {
+            try {
+                unsubGap = loop.onGap(() => {
+                    if (!done)
+                        arm(); // a frozen deadline did not expire: re-arm it
+                });
+            }
+            catch (e) {
+                unsubGap = null;
+            }
+        }
+        // A fact may have arrived between the caller's look and this subscription (a
+        // `rebase` was awaited in between): read the document ONCE more, then wait.
+        let wokeNow = false;
+        try {
+            wokeNow = !!wake(fold());
+        }
+        catch (e) {
+            wokeNow = false;
+        }
+        if (wokeNow)
+            finish(true);
+        else
+            arm();
+    });
+}
+// Wait for the hop to serve again, or say that it did not. A shell with no
+// document to read gets the old behaviour: no wait, one attempt (the claim is the
+// ask).
 //
 // The budget is spent in ENGINE time, not wall time — the tenth field report is
 // why. 2026-12-13 14:21:27Z: `the tunnel is not serving this slot yet; waiting up
@@ -150,44 +312,29 @@ function heldSince(loop, from) {
 // the deadline expired while the process was not running, and the first look after
 // the resume was the only look it ever took. loop-watch already answers the one
 // question a timer cannot answer about itself, so this wait now gives back exactly
-// the span it was not running for and spends its budget only while it can poll.
-async function untilServing(serving, say, loop) {
-    if (typeof serving !== "function")
+// the span it was not running for and spends its budget only while it can listen.
+async function untilServing(journal, say, loop) {
+    if (!journal || typeof journal.fold !== "function" || typeof journal.subscribe !== "function")
         return true;
-    let up = false;
+    let state;
     try {
-        up = !!serving();
+        state = wireState(journal.fold());
     }
     catch (e) {
-        return true; // a gate that cannot answer is not evidence of an outage
+        return true; // a document that cannot answer is not evidence of an outage
     }
-    if (up)
+    // `true` is the wire saying it is there; `null` is nobody having said anything,
+    // which is not an outage either. Only a document that positively says "not yet"
+    // is waited on.
+    if (state !== false)
         return true;
     const seconds = Math.round(HOP_PATIENCE_MS / 1000);
     say(`the tunnel is not serving this slot yet; waiting up to ${seconds} s for it to come back`);
     const startedAt = Date.now();
-    // How much of this wait the host spent NOT RUNNING (0 without a watcher: no
-    // evidence is not evidence of a freeze).
-    const held = () => heldSince(loop, startedAt);
-    let given = 0;
-    while (Date.now() < startedAt + HOP_PATIENCE_MS + held()) {
-        await sleep(HOP_POLL_MS);
-        const back = held();
-        if (back > given) {
-            // only the part just given back, and in the same words every other deadline
-            // in the host uses for a span it did not cause
-            say(`the engine was not running for ${loopWatch.describe(back - given)} of the wait: the wire gets that time back`);
-            given = back;
-        }
-        try {
-            if (serving()) {
-                say("the tunnel is serving again");
-                return true;
-            }
-        }
-        catch (e) {
-            /* keep waiting: one bad answer from the gate is not the wire's verdict */
-        }
+    const woke = await waitForFact(journal, (doc) => wireState(doc) === true, loop, startedAt, HOP_PATIENCE_MS, (line) => say(line));
+    if (woke) {
+        say("the tunnel is serving again");
+        return true;
     }
     say(`the tunnel did not serve this slot again within ${seconds} s; the turn was not resumed`);
     return false;
@@ -221,19 +368,20 @@ async function untilServing(serving, say, loop) {
 // A claim made at 04:45:10.4 is refused ("the tunnel is not up") because the
 // ladder's redial is still in flight — so a recovery that rebased at once would
 // hand the user the same `fetch failed` the outage did, 2 s before the wire came
-// back. `serving()` is the shell's own gate for that ("this slot's endpoint is
-// up and has somewhere to claim") and the rebase waits for it, bounded, without
-// ever retrying the claim itself.
+// back. `journal` is the gate for that: the slot's own document says when its hop
+// is up and its supervisor route is listening, so the rebase waits for that FACT,
+// bounded, without ever retrying the claim itself.
 //
-// The shell supplies the five things only it knows:
+// The shell supplies the things only it knows:
 //   say(line)          one tunnel-log body, already prefixed with `[run] slot …:`
 //   watch              its loop watcher (ui/loop-watch.js), for the span's words
 //   dropForward()      drop this slot's dead forward (host-core dropSlotForward)
 //   rebase()           re-bind the claim, answering the new base URL or null
 //   ensure(payload)    build/reuse an instance on that base ({inst} or {error})
-//   serving()          is this slot's endpoint serving again? (executor status)
+//   journal            this slot's fact document (host-core journalFor): the wire
+//                      says when it is back, so nothing here has to ask
 async function redriveAfterOutage(opts) {
-    const { err, payload, inst, watch, say, dropForward, rebase, ensure } = opts;
+    const { err, payload, inst, watch, say, dropForward, rebase, ensure, journal } = opts;
     if (!unreachableSession(err))
         return null;
     // name the platform when the watcher can: a sentence that says "the engine was
@@ -257,9 +405,9 @@ async function redriveAfterOutage(opts) {
         inst.driving = false;
     dropForward();
     // ...and the wire may still be re-dialing: the claim would be refused for that
-    // reason alone, which is not the turn's verdict. Wait for the hop (bounded),
-    // then make the ONE claim.
-    if (!(await untilServing(opts.serving, say, watch)))
+    // reason alone, which is not the turn's verdict. Wait for the fact that says it
+    // is back (bounded), then make the ONE claim.
+    if (!(await untilServing(journal, say, watch)))
         return null;
     // A base this recovery may drive on. `rebase()` answers `null` for a reason that
     // belongs to the WIRE and not to the turn: the slot's claim was refused because
@@ -270,13 +418,29 @@ async function redriveAfterOutage(opts) {
     // 0.1 s after the resume, the repair gave up — and the forward the bootstrap
     // opened at 08:27:55 was ten seconds away. The page drew "the session could not
     // be reached" over a turn that was drivable again before the user had let go of
-    // the screen. So a refused claim is WAITED OUT on the same patience the hop
-    // gets, and asked again — with a backoff, because every ask writes the claim's
-    // own line into the tunnel log.
+    // the screen. So a refused claim is WAITED OUT.
+    //
+    // Waited out on a FACT, not on a clock: the document in `journal` is where the
+    // wire says it moved (a hop up, a supervisor route reopened, the binding naming
+    // another machine), so this is ONE subscription plus ONE deadline, and the claim
+    // is asked again only when the wire has something new to say. `route:session` is
+    // deliberately out of that signature (wireSignature): that listener is what this
+    // claim opens, so counting it would make every refusal look like news and turn
+    // the wait into a spin.
+    const seconds = Math.round(HOP_PATIENCE_MS / 1000);
+    const canListen = !!(journal && typeof journal.fold === "function" && typeof journal.subscribe === "function");
+    const signature = () => {
+        try {
+            return wireSignature(journal.fold());
+        }
+        catch (e) {
+            return "-"; // a document that cannot answer is not news either
+        }
+    };
     const claimBase = async () => {
         const startedAt = Date.now();
-        let wait = HOP_POLL_MS;
         for (;;) {
+            const before = canListen ? signature() : null;
             let answered = null;
             try {
                 answered = await rebase();
@@ -286,13 +450,33 @@ async function redriveAfterOutage(opts) {
             }
             if (answered)
                 return answered;
-            if (Date.now() >= startedAt + HOP_PATIENCE_MS + heldSince(watch, startedAt)) {
-                say(`the tunnel did not hand this slot a session within ${Math.round(HOP_PATIENCE_MS / 1000)} s; ` +
-                    "the turn was not resumed");
+            // a fact landed WHILE the claim was in flight: the refusal is about a wire
+            // that no longer exists, so ask again at once instead of waiting for news
+            // that has already arrived
+            if (canListen && signature() !== before)
+                continue;
+            if (!canListen) {
+                // no document to read: the ask IS the answer, and asking again on a clock
+                // is the polling this recovery exists to delete
+                say(`the tunnel did not hand this slot a session within ${seconds} s; the turn was not resumed`);
                 return null;
             }
-            await sleep(wait);
-            wait = Math.min(wait * 2, CLAIM_ASK_MAX_MS);
+            const woke = await waitForFact(journal, (doc) => wireSignature(doc) !== before, watch, startedAt, HOP_PATIENCE_MS, (line) => say(line));
+            if (!woke) {
+                // the fold names the two facts instead of guessing a cause: bound, and its
+                // session route not listening (journal.routeGap)
+                let gap = "";
+                try {
+                    const said = routeGap(journal.fold());
+                    if (said)
+                        gap = ` (${said})`;
+                }
+                catch (e) {
+                    gap = "";
+                }
+                say(`the tunnel did not hand this slot a session within ${seconds} s; the turn was not resumed` + gap);
+                return null;
+            }
         }
     };
     // ONE claim per attempt: an instance on the slot's current base, the log's own

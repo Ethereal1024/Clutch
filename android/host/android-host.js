@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 7a0db3d00e3b411ed9de11b06c26d7cb04e82f0778044d36e5e63d1c4d54d9fc
+// source sha256: f6531c7daa00c9a2ab44b0af1858ebcd2cc731077e234b4486e69872dcc6cb9b
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -495,18 +495,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                     return got;
                 return { inst: runInsts.get(slotId) };
             },
-            // The wire, as this slot's own endpoint reports it (the same row the picker
-            // draws): while the ladder is redialling the hop is not serving, and a claim
-            // made then is refused for that reason alone — not as a verdict about the
-            // turn. No executor id means nothing was claimed, which is not an outage.
-            serving: () => {
-                const id = hostCore.backendExecutor(window.id, slotId);
-                if (!id)
-                    return true;
-                const ex = executors.get(id);
-                const st = ex && typeof ex.status === "function" ? ex.status() : null;
-                return !!(st && st.active);
-            },
+            // The wire, as this slot's OWN document reports it (host-core.journalFor):
+            // while the ladder is redialling the hop is not up, and a claim made then is
+            // refused for that reason alone — not as a verdict about the turn. The wait
+            // listens for the fact instead of asking the endpoint, and a slot that has
+            // said nothing yet is not an outage (the fold answers `null`).
+            journal: hostCore.journalFor(window, slotId),
         });
     }
     // Which hop a page's question is about: nothing = the window's own tunnel (the
@@ -1088,10 +1082,10 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
     // …and the tunnel gets its journals the way it gets everything else it cannot
     // look up for itself (ui/main.ts wires the same thing on the desktop): one
     // socket serves many slots, so the `tunnel` author speaks to every journal
-    // whose hop is the URL it just dialled, lost or closed. Written here, before
-    // `start()` can hand the page a way to dial, so no hop can come up before
-    // anyone is listening for it.
-    tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+    // whose MACHINE it just dialled, lost or closed — the URL a redial replaced is
+    // no longer what names a hop. Written here, before `start()` can hand the page
+    // a way to dial, so no hop can come up before anyone is listening for it.
+    tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop));
     // the forward author's seam (the same as the desktop): the local forward's
     // statements go to the slots bound to the machine it serves. Guarded because a
     // test's fake tunnel carries only the seams it predates.

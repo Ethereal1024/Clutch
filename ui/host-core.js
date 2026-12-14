@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 932aade54f9c84825627f2b3ed1bb299a6a64314fc997e49b281a7378fd64691
+// source sha256: 9711ebcc218a678e80289124b85b3d1f3cc0c5f89017343c7992bf37dfab162d
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -103,17 +103,40 @@ function createHostCore(deps) {
             return null;
         return journalRow(wc, slotId).journal;
     }
-    // The journals of the slots riding one hop — the tunnel is ONE socket serving
-    // several tabs, so its fact belongs in each of their documents. This hands the
-    // tunnel documents, not a vote: the tunnel is still the only author of `hop`.
-    function journalsOnHop(url) {
+    // Is this the machine that record names? The triple tunnelled ids are built
+    // from (tunnel-core's tunnelId), compared as values so an executor and a hop
+    // announcement need not agree on how they wrote the port.
+    function sameTarget(a, b) {
+        if (!a || !b)
+            return false;
+        return (String(a.host || "") === String(b.host || "") &&
+            String(a.user || "") === String(b.user || "") &&
+            (Number(a.port) || 22) === (Number(b.port) || 22));
+    }
+    // The journals of the slots riding one MACHINE — the tunnel is ONE socket
+    // serving several tabs, so its fact belongs in each of their documents. This
+    // hands the tunnel documents, not a vote: the tunnel is still the only author
+    // of `hop`.
+    //
+    // The recipient is the MACHINE, never the URL: after a redial the old URL names
+    // the dead port the new listener replaced, so a hop fact filtered by url would
+    // reach nobody exactly when it matters (a redial's `up`). `hop.id` is the
+    // tunnelId of the state that dialled and `hop.target` is the host it is for;
+    // `wb.executor` holds the same key, and `wb.target` the same triple. This is
+    // the same rule routeJournals follows, in the same key space.
+    function journalsOnHop(hop) {
         const out = [];
+        const wanted = !hop ? "" : typeof hop === "string" ? hop : hop.id ? String(hop.id) : "";
+        const target = hop && typeof hop === "object" ? hop.target || null : null;
         for (const row of journals.values()) {
             const wb = windowBackends.get(row.key);
             if (!wb || !wb.remote)
                 continue;
-            if (url && wb.tunnelUrl && wb.tunnelUrl !== url)
-                continue;
+            if (wanted || target) {
+                const sameMachine = (wanted && wb.executor === wanted) || sameTarget(wb.target, target);
+                if (!sameMachine)
+                    continue;
+            }
             out.push(row.journal);
         }
         return out;

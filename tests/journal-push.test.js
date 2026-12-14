@@ -251,11 +251,28 @@ async function main() {
     await core.ensureSlotBackend(b, "tab-b");
     await core.ensureSlotBackend(a, "tab-a"); // idempotent: still one journal
 
-    const onHop = core.journalsOnHop(FAR_BASE);
+    // the recipient is the MACHINE the hop serves — its tunnel id, or its
+    // host/user/port — and never the URL. A redial replaces the URL every few
+    // minutes, and a fact that arrived at the old one would be a fact nobody saw.
+    const onHop = core.journalsOnHop({ id: FAR_ID, target: FAR, url: FAR_BASE });
     assert.strictEqual(onHop.length, 2, "one socket, two slots riding it");
-    assert.strictEqual(core.journalsOnHop("http://127.0.0.1:9999").length, 0,
+    assert.strictEqual(core.journalsOnHop({ id: FAR_ID }).length, 2, "the tunnel id names the machine");
+    assert.strictEqual(core.journalsOnHop({ target: FAR }).length, 2, "…and so does its host/user/port");
+    assert.strictEqual(
+      core.journalsOnHop({ target: { host: "far.example", user: "me", port: 2222 } }).length,
+      0,
+      "another port is another machine"
+    );
+    assert.strictEqual(core.journalsOnHop({ id: "me@other.example:22" }).length, 0,
       "a hop no slot rides is nobody's document");
-    assert.strictEqual(core.journalsOnHop(null).length, 2, "no URL means every slot on any hop");
+    assert.strictEqual(
+      core.journalsOnHop({ id: FAR_ID, url: "http://127.0.0.1:9999" }).length,
+      2,
+      "a redial that changed the URL still reaches the same machine"
+    );
+    assert.strictEqual(core.journalsOnHop(FAR_BASE).length, 0,
+      "a bare string is a machine id: a URL names no machine and reaches nobody");
+    assert.strictEqual(core.journalsOnHop(null).length, 2, "no hop at all means every slot on any machine");
 
     const before = folds(a).length;
     for (const journal of onHop) {
@@ -292,7 +309,7 @@ async function main() {
     // tab that let its session go no longer rides the socket, so the socket's
     // next word is not its fact.
     await core.releaseSlot(b.id, "tab-b");
-    const still = core.journalsOnHop(FAR_BASE);
+    const still = core.journalsOnHop({ id: FAR_ID, target: FAR });
     assert.strictEqual(still.length, 1, "one slot left on the hop");
     assert.strictEqual(still[0].of, "7::tab-a", "the one that still holds its claim");
     assert.strictEqual(

@@ -235,14 +235,19 @@ check((REPAIR.match(/await attempt\(\)/g) || []).length === 2 &&
 // The thirteenth field test, 2026-12-14T08:27:45Z: the hop came back between the
 // wait's last look and the claim, the claim was answered "no-route", and the repair
 // gave up — ten seconds before the bootstrap opened the forward it would have
-// needed. A refused claim is the wire's answer, so it is asked again on the same
-// patience instead of being believed.
+// needed. A refused claim is the wire's answer, so it is waited out and asked
+// again — and the waiting is a subscription now: the repair asks ONCE, then the
+// document says when asking again could work.
 check(/const claimBase = async \(\): Promise<string \| null> =>/.test(REPAIR) &&
   /answered = await rebase\(\);/.test(REPAIR) &&
   /if \(answered\) return answered;/.test(REPAIR) &&
-  /HOP_PATIENCE_MS \+ heldSince\(watch, startedAt\)/.test(REPAIR) &&
-  /the tunnel did not hand this slot a session within/.test(REPAIR),
-  "a claim the hop refuses is waited out on the hop's own patience (in engine time) and asked again — a claim nobody answered decided nothing about the turn");
+  /wireSignature\(doc\) !== before/.test(REPAIR) &&
+  /waitForFact\(/.test(REPAIR) &&
+  /HOP_PATIENCE_MS/.test(REPAIR) &&
+  /routeGap\(journal\.fold\(\)\)/.test(REPAIR) &&
+  /the tunnel did not hand this slot a session within/.test(REPAIR) &&
+  !/sleep\(|HOP_POLL_MS|CLAIM_ASK_MAX_MS/.test(REPAIR),
+  "a claim the hop refuses is waited out on the hop's own patience, on the FACT that the wire moved (or on nothing, when there is no document to listen to) — never on a clock, and the giving-up line says which two facts were missing");
 check((REPAIR.match(/await claimBase\(\)/g) || []).length === 2 &&
   /refused\.claim = true;/.test(REPAIR) &&
   /the slot's claim was still refused under the turn: /.test(REPAIR),
@@ -284,87 +289,123 @@ check(/if \(!move \|\| \(move === "run" && !asked\)\)\s*return null;/.test(REPAI
 // 0.2.14 installed; the log is quoted in ui/src/host/outage.ts): the turn died
 // 2.3 s before the hop came back, and a claim made inside that window is refused
 // for the redial alone — "the tunnel is not up" — which is no verdict about the
-// turn. `untilServing` is that wait: bounded by the module's own patience,
-// polled, and never a retry of the claim.
+// turn. `untilServing` is that wait: bounded by the module's own patience, and
+// never a retry of the claim.
+//
+// It is a SUBSCRIPTION now, not a poll. The module that knows a listener is back
+// is the forward that opened it, and it has already said so — `route`, `hop`,
+// `binding` are the journal's own facts. So the wait is ONE subscription plus ONE
+// deadline timer: no 500 ms ask, no `sleep`, no `ex.status()`.
 const SERVING = slicer(OUTAGE_SRC).fnBody("untilServing");
+const WIRE_STATE = slicer(OUTAGE_SRC).fnBody("wireState");
+const WIRE_SIGNATURE = slicer(OUTAGE_SRC).fnBody("wireSignature");
+const WAIT_FOR_FACT = slicer(OUTAGE_SRC).fnBody("waitForFact");
 // the freeze accounting both waits are built on (engine time, not wall time)
 const HELD = slicer(OUTAGE_SRC).fnBody("heldSince");
+// the sentence the giving-up line can end with: the fold names the two facts
+const GAP = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "journal.ts"), "utf8")).fnBody("routeGap");
 // the real duration formatting: every span the host writes goes through this
 const DESCRIBE = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe");
-check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) && /await sleep\(HOP_POLL_MS\)/.test(SERVING),
-  "the wait for the wire is bounded by the module's patience constant and polls — a clock, not a retry of the repair");
+check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) &&
+  /journal\.fold\(\)/.test(SERVING) && /waitForFact\(/.test(SERVING) && /wireState\(/.test(SERVING),
+  "the wait for the wire is bounded by the module's patience and reads the slot's own document — a fact, not a poll");
+check(!/sleep\(|HOP_POLL_MS|CLAIM_ASK_MAX_MS|\.status\(\)/.test(OUTAGE_SRC),
+  "…and the module keeps no polling constant and no endpoint check at all: the last timer in it is a deadline");
 check(/the tunnel is not serving this slot yet/.test(SERVING) &&
   /the tunnel is serving again/.test(SERVING) &&
   /the tunnel did not serve this slot again within/.test(SERVING),
   "…and the tunnel log says all three moments: the wait, the return, and the giving up");
-// The TENTH field report: the patience was spent in wall time, so a freeze that
+// The tenth field report: the patience was spent in wall time, so a freeze that
 // covered the whole budget handed the wait back with its deadline already gone —
 // the first look after the resume was the only look it ever took. A deadline that
 // expired while the process was not running did not expire, so the budget is
 // measured in ENGINE time: the loop is asked how much of the wait it was not
-// running for, and that span is added back.
-check(/while \(Date\.now\(\) < startedAt \+ HOP_PATIENCE_MS \+ held\(\)\)/.test(SERVING) &&
-  /const held = \(\) => heldSince\(loop, startedAt\);/.test(SERVING) &&
-  /typeof loop\.suspendedSince === "function"/.test(HELD),
-  "the wait's deadline is the patience PLUS the span the host was not running for — a frozen budget is not spent");
+// running for, that span is added back, and the re-arming happens the moment the
+// process runs again (`loop.onGap`) instead of on the next poll.
+check(/journal\.subscribe\(/.test(WAIT_FOR_FACT) && /setTimeout\(arm/.test(WAIT_FOR_FACT) &&
+  !/unref\(/.test(WAIT_FOR_FACT) && !/setInterval/.test(WAIT_FOR_FACT),
+  "the wait is ONE subscription and ONE deadline timer, and the timer is not unref'd: a pending recovery's clock is not a background poll");
+check(/const held = \(\) => heldSince\(loop, startedAt\);/.test(WAIT_FOR_FACT) &&
+  /startedAt \+ budgetMs \+ held\(\)/.test(WAIT_FOR_FACT) &&
+  /typeof loop\.onGap === "function"/.test(WAIT_FOR_FACT),
+  "…and its deadline is the budget PLUS the span the host was not running for, re-armed when the process runs again — a frozen budget is not spent");
+check(/the engine was not running for \$\{loopWatch\.describe\(back - given\)\} of the wait/.test(WAIT_FOR_FACT),
+  "…and the log says the span it was given back, in the one shape the host writes a duration in");
 check(/typeof loop\.suspendedSince === "function"/.test(HELD) && /ms = 0;/.test(HELD),
   "…and a wait with no watcher, or a watcher that cannot answer, gets its old wall-clock patience: no evidence is not evidence of a freeze");
-check(/the engine was not running for \$\{loopWatch\.describe\(back - given\)\} of the wait/.test(SERVING),
-  "…and the log says the span it was given back, in the one shape the host writes a duration in");
-check(/if \(!\(await untilServing\(opts\.serving, say, watch\)\)\)\s*return null;/.test(REPAIR) &&
+// Three answers, not two: the document may say the wire is there, that it is not,
+// or nothing at all — and "nobody has spoken" is not "it is down".
+check(/if \(!doc\) return null;/.test(WIRE_STATE) &&
+  /binding && binding\.value === "bound" && where === "local"\) return true;/.test(WIRE_STATE) &&
+  /hop\.value === "up"\) return true;/.test(WIRE_STATE) &&
+  /hop\.value === "down" \|\| hop\.value === "dialing"\)\) return false;/.test(WIRE_STATE) &&
+  /sup\.value === "listening"\) return true;/.test(WIRE_STATE) &&
+  /sup\.value === "closed"\) return false;/.test(WIRE_STATE) &&
+  (WIRE_STATE.match(/return null;/g) || []).length === 2,
+  "the wire's three answers come from the facts alone: `bound` on this machine, a hop that is up and a supervisor route that is listening are TRUE; a hop down or dialling and a closed route are FALSE; an unheard channel is NULL (no evidence is not an outage)");
+check(/d\.hop/.test(WIRE_SIGNATURE) && /d\.route && d\.route\.supervisor/.test(WIRE_SIGNATURE) &&
+  /d\.binding/.test(WIRE_SIGNATURE) && !/route\.session/.test(WIRE_SIGNATURE),
+  "the signature is the wire's identity — hop, supervisor route, binding — and deliberately NOT `route:session`: that listener is what the claim itself opens, so counting it would make every refusal look like news");
+check(/if \(!\(await untilServing\(journal, say, watch\)\)\)\s*return null;/.test(REPAIR) &&
   REPAIR.indexOf("dropForward()") < REPAIR.indexOf("await untilServing(") &&
   REPAIR.indexOf("await untilServing(") < REPAIR.indexOf("await rebase()"),
-  "the repair drops the dead forward, waits for the hop, and only then claims — so the ONE claim it makes is made on a wire that can carry it");
-check(/untilServing\(opts\.serving, say, watch\)/.test(REPAIR) && /\{[^}]*\bwatch\b[^}]*\} = opts;/.test(REPAIR),
-  "and the repair hands the wait the caller's own watcher, so the budget is measured against the process that was frozen");
+  "the repair drops the dead forward, waits for the wire's own fact, and only then claims — so the ONE claim it makes is made on a wire that can carry it");
+check(/\{[^}]*\bjournal\b[^}]*\} = opts;/.test(REPAIR) && /\bwatch\b[^}]*\} = opts;/.test(REPAIR),
+  "…and both are the caller's: its own document for this slot, and its own watcher, so the budget is measured against the process that was frozen");
 
-function servingRunner({ patience = 120_000, step = 500, loop = "null" } = {}) {
-  return (0, eval)(
-    runnableSnippet(
-      "(function () {" +
-        // a fake clock, so the wait is driven in milliseconds of test time
-        "let clock = 1000000; const Date = { now: () => clock };\n" +
-        `const HOP_PATIENCE_MS = ${patience}; const HOP_POLL_MS = 4;\n` +
-        `const sleep = () => { clock += ${step}; return Promise.resolve(); };\n` +
-        // the real describe, sliced from ui/src/host/loop-watch.ts, so the log
-        // line this asserts on is the one the host writes
-        "const loopWatch = { describe: " + DESCRIBE + " };\n" +
-        `const loop = ${loop};\n` +
-        HELD +
-        SERVING +
-        // the watcher is handed over as the ARGUMENT, the way both shells hand it:
-        // the parameter shadows anything named `loop` in this scope
-        "\nreturn (s, y) => untilServing(s, y, loop);\n})()"
-    )
-  );
-}
-
-// The repair itself, driven from the real source: redriveAfterOutage with the
-// classifier, the resume rule and the wait it is made of, and a stub for every
-// one of the five things a shell supplies. What is being proved is a DISCIPLINE —
-// one claim, one rebuild, one drive per attempt, and exactly two attempts, the
-// second one only for a failure of the WIRE under the first.
-function repairRunner() {
+// The real module, in a box: the functions sliced out of ui/src/host/outage.ts,
+// driven against a fake clock, a fake timer queue and a fake slot document. Nothing
+// below paraphrases the code under test — the box only supplies the two things the
+// module is handed in production (this slot's journal, the loop watcher) and a
+// clock the test can move, because every wait in it is now a subscription.
+function sandbox({ patience = 1_000 } = {}) {
   return (0, eval)(
     runnableSnippet(
       "(function () {" +
         "const { NET_CODES, looksLikeNetwork } = globalThis.mirrors;\n" +
         `const RECENT_SPAN_MS = ${/const RECENT_SPAN_MS = ([^;]+);/.exec(OUTAGE_SRC)[1]};\n` +
-        "const HOP_PATIENCE_MS = 1000; const HOP_POLL_MS = 1; const CLAIM_ASK_MAX_MS = 4;\n" +
-        // a fake clock, so a claim that is refused is waited out in milliseconds of
-        // test time instead of a second of the runner's own
+        `const HOP_PATIENCE_MS = ${patience};\n` +
+        // a fake clock and a fake timer queue: the deadline is the ONLY timer the
+        // module uses now, so `advance` is the whole scheduler
         "let clock = 1000000; const Date = { now: () => clock };\n" +
-        "const sleep = (ms) => { clock += Number(ms) || 1; return Promise.resolve(); };\n" +
+        "let seq = 0; const timers = [];\n" +
+        "const setTimeout = (fn, ms) => { const id = ++seq; timers.push({ id, at: clock + (Number(ms) || 0), fn }); return id; };\n" +
+        "const clearTimeout = (id) => { for (let i = 0; i < timers.length; i++) if (timers[i].id === id) { timers.splice(i, 1); return; } };\n" +
+        // let every promise the last timer settled settle
+        "const flush = async () => { for (let i = 0; i < 40; i++) await null; };\n" +
+        "const advance = async (ms) => { const target = clock + (Number(ms) || 0); for (;;) { let next = -1; for (let i = 0; i < timers.length; i++) if (timers[i].at <= target && (next < 0 || timers[i].at < timers[next].at)) next = i; if (next < 0) break; const t = timers.splice(next, 1)[0]; if (t.at > clock) clock = t.at; try { t.fn(); } catch (e) {} await flush(); } if (target > clock) clock = target; await flush(); };\n" +
+        // the slot's own document, as host-core hands it over: fold() for the
+        // current reading, subscribe() for the next fact
+        "const listeners = new Set(); let doc = null;\n" +
+        "const journal = { fold: () => doc, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } };\n" +
+        "const heard = (next) => { doc = next; for (const fn of Array.from(listeners)) { try { fn(doc); } catch (e) {} } return listeners.size; };\n" +
+        // the loop watcher, as loop-watch hands it over: the span a freeze cost,
+        // and the moment the process is running again
+        "let frozen = 0; const gapWatchers = new Set();\n" +
+        "const loop = { suspendedSince: () => frozen, onGap: (cb) => { gapWatchers.add(cb); return () => gapWatchers.delete(cb); } };\n" +
+        "const freeze = async (ms) => { frozen += ms; clock += ms; for (const cb of Array.from(gapWatchers)) { try { cb(); } catch (e) {} } await flush(); };\n" +
         "const loopWatch = { describe: " + DESCRIBE + " };\n" +
+        "const routeGap = " + GAP + ";\n" +
         slicer(OUTAGE_SRC).fnBody("unreachableSession") +
         HELD +
         RESUME_MOVE +
+        WIRE_STATE +
+        WIRE_SIGNATURE +
+        WAIT_FOR_FACT +
         SERVING +
         REPAIR +
-        "\nreturn redriveAfterOutage;\n})()"
+        "\nreturn { journal, heard, freeze, advance, flush, loop, clock: () => clock, " +
+        "listeners: () => listeners.size, timers: () => timers.length, " +
+        "wireState, wireSignature, untilServing, redriveAfterOutage };\n})()"
     )
   );
 }
+
+// The repair itself is driven through `sandbox()` below: redriveAfterOutage with
+// the classifier, the resume rule and the wait it is made of, and a stub for every
+// one of the things a shell supplies. What is being proved is a DISCIPLINE — one
+// claim, one rebuild, one drive per attempt, and exactly two attempts, the second
+// one only for a failure of the WIRE under the first.
 
 // Both shells' mid-turn entry points go through it. The desktop's two are
 // `run:drive` (the page's resume of a turn) and `run:run` (a message on the turn
@@ -384,16 +425,18 @@ check(/catch \(err\)/.test(driveSite) && /if \(resumed\)\s*return resumed;\s*thr
 const phoneSitesRepair = (ANDROID_RUNS.match(/await redriveAfterOutage\(/g) || []).length;
 check(phoneSitesRepair === 3,
   `the phone's three mid-turn entries (step, drive, run) fall back to the repair (found ${phoneSitesRepair}) — the fourth field test failed in \`run\`, the one this shell never covered`);
-// Both shells hand the recovery its wire gate, asked of the SLOT's own endpoint
-// (`backendExecutor` → that executor's status, the same row the picker draws): a
-// slot on a named machine must not be judged by another hop's health, and a slot
-// with nothing claimed must not be held for an outage it cannot have.
-const servingIn = (src, winExpr) =>
-  new RegExp(
-    "serving: \\(\\) => \\{\\s*const id = hostCore\\.backendExecutor\\(" + winExpr + ", slotId\\);\\s*if \\(!id\\)\\s*return true;\\s*const ex = executors\\.get\\(id\\);"
-  ).test(src);
-check(servingIn(MAIN, "wc\\.id"), "the desktop shell hands the repair its slot's own serving gate (wc.id) — no wait, no claim on a hop that is still dialling");
-check(servingIn(ANDROID_RUNS, "window\\.id"), "the phone shell hands it the same gate (window.id): the ladder's redial is waited for, not charged to the turn");
+// Both shells hand the recovery its slot's OWN document (hostCore.journalFor): the
+// fact that the wire is back is stated by the module that owns it — the forward,
+// the tunnel, the claim — so neither shell asks an endpoint any more, and a slot on
+// a named machine cannot be judged by another hop's health.
+const journalIn = (src, winExpr) =>
+  new RegExp("journal: hostCore\\.journalFor\\(" + winExpr + ", slotId\\)").test(src);
+check(journalIn(MAIN, "wc"),
+  "the desktop shell hands the repair its slot's own journal (journalFor(wc, slotId)): the wire says when it is back");
+check(journalIn(ANDROID_RUNS, "window"),
+  "the phone shell hands it the same document (journalFor(window, slotId)): the ladder's redial is waited for, not charged to the turn");
+check(!/serving: \(\) =>/.test(MAIN) && !/serving: \(\) =>/.test(ANDROID_RUNS) && !/serving\?: \(\) => boolean/.test(OUTAGE_SRC),
+  "…and neither shell keeps a serving() gate: the recovery no longer asks a bystander, so there is nothing to ask");
 // the compiled file puts `}` and `catch` on separate lines, so every spelling here
 // has to tolerate the newline the bundler writes
 const phoneRunHandler = ANDROID_RUNS.slice(
@@ -410,67 +453,135 @@ check(/run: async \(first, second\)/.test(phoneRunHandler) &&
   /task,/.test(phoneRunHandler),
   "the phone hands the repair the same payload the press carried (mode, project, and the words, for the idle case)");
 
-// The wait, driven from the real source. A gate that never comes up must end in
-// "the turn was not resumed" — not in a turn resumed over a wire nobody checked —
-// and a gate that comes up must be waited for, not raced.
+// The facts the waits below are driven with: the exact shapes the journal's authors
+// emit (ui/src/host/journal.ts VOCABULARY / CAUSES / IDENTITY).
+const HOP_DOWN = { hop: { value: "down", cause: "closed-by-wire", epoch: 1, ident: { where: "me@far.example:22" } } };
+const HOP_UP = { hop: { value: "up", cause: "opened", epoch: 1, ident: { where: "me@far.example:22", detail: "me@far.example:22" } } };
+const ROUTE_CLOSED = { route: { supervisor: { value: "closed", cause: "hop-down", epoch: 2, ident: { target: "supervisor" } } } };
+const ROUTE_LISTENING = {
+  route: { supervisor: { value: "listening", cause: "opened", epoch: 2, ident: { target: "supervisor", url: "http://127.0.0.1:8891" } } },
+};
+const LOCAL_BOUND = { binding: { value: "bound", cause: "claimed", epoch: 1, ident: { session: "s1", where: "local" } } };
+const FAR_BOUND = { binding: { value: "bound", cause: "claimed", epoch: 1, ident: { session: "s1", where: "me@far.example:22" } } };
+
+// The wait, driven from the real source. A document that says the wire is down must
+// end in "the turn was not resumed" — not in a turn resumed over a wire nobody
+// listened to — and a document that says it is back must end the wait at once.
 async function wire() {
   let says = [];
   const say = (l) => says.push(String(l));
-  const noGate = servingRunner();
-  check((await noGate(null, say)) === true && says.length === 0,
-    "a shell that supplies no gate gets the old behaviour: no wait, one attempt (the claim is the ask)");
 
-  says = [];
-  let asks = 0;
-  const comesUp = servingRunner();
-  const late = await comesUp(
-    () => {
-      asks += 1;
-      return asks > 3; // the ladder needs three polls to re-bind the slot
-    },
-    say
-  );
-  check(late === true && asks === 4,
-    "a hop that is still redialling is waited for: the claim is made on the ask after the wire came back, not on the failure");
-  check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 120 s/.test(l)) &&
-    says.some((l) => /the tunnel is serving again/.test(l)),
-    "…and the tunnel log carries both moments, so the 3 s between the death and the resume are explainable afterwards");
+  // 1. a shell with no document: the old behaviour, one attempt
+  {
+    const box = sandbox({ patience: 120_000 });
+    says = [];
+    check((await box.untilServing(null, say, box.loop)) === true && says.length === 0,
+      "a shell that supplies no document gets the old behaviour: no wait, one attempt (the claim is the ask)");
+  }
 
-  says = [];
-  const never = servingRunner(); // 120 s of patience, 500 ms a poll
-  const gone = await never(() => false, say);
-  check(gone === false,
-    "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang");
-  check(says.some((l) => /the tunnel did not serve this slot again within 120 s; the turn was not resumed/.test(l)),
-    "…and it says so instead of letting the claim's refusal stand in for the outage");
+  // 2. unheard is not "down", and a document that cannot answer is not evidence
+  {
+    const box = sandbox({ patience: 120_000 });
+    says = [];
+    check((await box.untilServing(box.journal, say, box.loop)) === true && says.length === 0,
+      "a slot whose document says nothing about the wire is not waited on: unheard is not an outage");
+    const broken = sandbox({ patience: 120_000 });
+    broken.journal.fold = () => {
+      throw new Error("no fold");
+    };
+    check((await broken.untilServing(broken.journal, say, broken.loop)) === true && says.length === 0,
+      "…and a document that cannot answer at all is not an outage either: the claim is attempted, and the claim's own refusal is the answer");
+  }
 
-  says = [];
-  const flaky = servingRunner();
-  check((await flaky(() => { throw new Error("no status yet"); }, say)) === true,
-    "a gate that cannot answer is not evidence of an outage: the claim is attempted, and the claim's own refusal is the answer");
+  // 3. a wire the document already calls there is not waited on
+  for (const [who, doc] of [
+    ["a hop that is up", HOP_UP],
+    ["a session bound on this machine", LOCAL_BOUND],
+    ["a supervisor route that is listening", ROUTE_LISTENING],
+  ]) {
+    const box = sandbox({ patience: 120_000 });
+    box.heard(doc);
+    says = [];
+    check((await box.untilServing(box.journal, say, box.loop)) === true && says.length === 0,
+      `${who} is not waited on: the document already says the way to the session is there`);
+  }
 
-  // The tenth field report, driven: 30 s of patience, each poll costing 5 s of
-  // wall clock (six polls and the budget is gone), and a watcher that says 12 s
-  // of the wait was spent frozen. The turn is resumed on the TENTH ask — 40 s of
-  // wall clock later — because the frozen 12 s were never the wait's to spend.
-  // Without the watcher the same run gives up after seven.
-  const frozenLoop = "{ suspendedSince: (since) => (clock >= since + 12000 ? 12000 : 0) }";
-  says = [];
-  let frozenAsks = 0;
-  const frozen = servingRunner({ patience: 30_000, step: 5_000, loop: frozenLoop });
-  const survived = await frozen(() => { frozenAsks += 1; return frozenAsks > 9; }, say);
-  check(survived === true && frozenAsks === 10,
-    `a freeze inside the wait does not spend its patience: the turn is resumed after the span was given back (asks=${frozenAsks})`);
-  check(says.some((l) => /the engine was not running for 12\.0s of the wait: the wire gets that time back/.test(l)),
-    "…and the log names the span it was given back, so the extra 10 s are explainable afterwards");
-  check(!says.some((l) => /did not serve this slot again within/.test(l)),
-    "…and it is not reported as the wire's failure, because it was not the wire");
+  // 4. a closed supervisor route: ONE subscription, ONE deadline, and the forward's
+  //    own `listening` fact ends it — not a poll
+  {
+    const box = sandbox({ patience: 120_000 });
+    box.heard(ROUTE_CLOSED);
+    says = [];
+    const p = box.untilServing(box.journal, say, box.loop);
+    await box.flush();
+    check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 120 s/.test(l)) && box.listeners() === 1,
+      "a route the document says is closed is waited on, with ONE subscription to the slot's own facts");
+    check(box.timers() === 1,
+      "…and ONE deadline timer beside it: the recovery has no other clock running (no 500 ms ask, no second narrator)");
+    box.heard(ROUTE_LISTENING);
+    check((await p) === true && says.some((l) => /the tunnel is serving again/.test(l)),
+      "…and the forward's own `listening` fact ends the wait at once, with the line that says it did");
+    check(box.listeners() === 0 && box.timers() === 0, "…leaving no subscription and no timer behind");
+  }
 
-  says = [];
-  let wallAsks = 0;
-  const wallOnly = servingRunner({ patience: 30_000, step: 5_000 }); // the same run, no watcher
-  check((await wallOnly(() => { wallAsks += 1; return wallAsks > 9; }, say)) === false && wallAsks === 7,
-    `without a watcher the old budget stands: six 5 s polls and the wait is over (asks=${wallAsks}) — no evidence is not evidence of a freeze`);
+  // 5. a hop that is down (or dialling) is the same wait, woken by `hop up`
+  {
+    const box = sandbox({ patience: 120_000 });
+    box.heard(HOP_DOWN);
+    says = [];
+    const p = box.untilServing(box.journal, say, box.loop);
+    await box.flush();
+    check(says.some((l) => /waiting up to 120 s/.test(l)), "a hop the document says is down is waited for, not charged to the turn");
+    box.heard(HOP_UP);
+    check((await p) === true && says.some((l) => /the tunnel is serving again/.test(l)),
+      "…and `hop up` is the fact that ends it (a dialling hop is the same answer: the socket is not there yet)");
+  }
+
+  // 6. never: bounded by the patience, and it says so
+  {
+    const box = sandbox({ patience: 120_000 });
+    box.heard(HOP_DOWN);
+    says = [];
+    const p = box.untilServing(box.journal, say, box.loop);
+    await box.flush();
+    await box.advance(120_000);
+    check((await p) === false && says.some((l) => /the tunnel did not serve this slot again within 120 s; the turn was not resumed/.test(l)),
+      "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang, and the log says whose failure it was");
+  }
+
+  // 7. the tenth field report, driven: 30 s of patience and a 12 s freeze. Past the
+  //    budget in WALL time the wait is still open, because those 12 s were never
+  //    its to spend; without a watcher the same advance ends it.
+  {
+    const box = sandbox({ patience: 30_000 });
+    box.heard(HOP_DOWN);
+    says = [];
+    const p = box.untilServing(box.journal, say, box.loop);
+    await box.flush();
+    await box.freeze(12_000);
+    await box.advance(29_000);
+    let settled = false;
+    p.then(() => {
+      settled = true;
+    });
+    await box.flush();
+    check(settled === false,
+      "a freeze inside the wait does not spend its patience: 29 s of wall clock and a 12 s freeze later, the wait is still open");
+    check(says.some((l) => /the engine was not running for 12\.0s of the wait: the wire gets that time back/.test(l)),
+      "…and the log names the span it was given back, so the extra time is explainable afterwards");
+    box.heard(HOP_UP);
+    check((await p) === true && !says.some((l) => /did not serve this slot again within/.test(l)),
+      "…and the wire's own fact still ends it: the freeze is not reported as the wire's failure, because it was not the wire");
+
+    const wall = sandbox({ patience: 30_000 });
+    wall.heard(HOP_DOWN);
+    says = [];
+    const wp = wall.untilServing(wall.journal, say, null); // the same run, no watcher
+    await wall.flush();
+    await wall.advance(30_000);
+    check((await wp) === false && says.some((l) => /did not serve this slot again within 30 s/.test(l)),
+      "without a watcher the old budget stands: 30 s of wall clock and the wait is over — no evidence is not evidence of a freeze");
+  }
 }
 
 // The repair, driven. The twelfth field report (2026-12-14T07:14:08Z) is the
@@ -513,7 +624,9 @@ async function repair() {
         w.ensures += 1;
         return extra.ensure ? extra.ensure(w.ensures, w, inst) : { inst };
       },
-      serving: undefined,
+      // the slot's own document: absent in the cases that are about the claim and
+      // nothing else, and the box's fake journal in the cases that are about the wait
+      journal: extra.journal,
       watch: extra.watch,
     };
     return { w, inst, opts };
@@ -521,11 +634,12 @@ async function repair() {
 
   // 1. a forward replaced under the attempt is not the turn's verdict
   {
+    const box = sandbox();
     const { w, opts } = world((n) => {
       if (n === 1) throw REFUSED();
       return { steps: 3 };
     });
-    const out = await repairRunner()(opts);
+    const out = await box.redriveAfterOutage(opts);
     check(out && out.ok === true && out.result && out.result.steps === 3,
       "a turn whose forward was replaced mid-resume is resumed on the next attempt: the wire moved, the turn did not fail");
     check(w.ensures === 2 && w.rebases === 2 && w.drops === 1,
@@ -538,10 +652,11 @@ async function repair() {
 
   // 2. a status is the session's verdict: never retried, never re-driven
   {
+    const box = sandbox();
     const { w, opts } = world(() => {
       throw Object.assign(new Error("another window is running this project"), { code: "run_elsewhere" });
     });
-    const out = await repairRunner()(opts);
+    const out = await box.redriveAfterOutage(opts);
     check(out === null,
       "a refusal that carries a code is the session's verdict about the turn: the repair stops instead of putting a second wheel on somebody else's work");
     check(w.ensures === 1 && w.rebases === 1 && w.attempts === 1,
@@ -553,10 +668,11 @@ async function repair() {
 
   // 3. two attempts is the whole budget: the third refusal is the turn's
   {
+    const box = sandbox();
     const { w, opts } = world(() => {
       throw REFUSED();
     });
-    const out = await repairRunner()(opts);
+    const out = await box.redriveAfterOutage(opts);
     check(out === null && w.ensures === 2 && w.rebases === 2,
       `a wire that refuses twice is given up on: two attempts, never a loop (ensures=${w.ensures}, rebases=${w.rebases})`);
     check(w.says.filter((l) => /a newer dial re-bound it/.test(l)).length === 1,
@@ -568,54 +684,115 @@ async function repair() {
   // 4. the thirteenth field test, 2026-12-14T08:27:45Z: the hop came back between
   //    the wait's last look and the claim, so the claim was answered "no-route" —
   //    and the repair gave up ten seconds before the bootstrap opened the forward
-  //    it needed. A claim the wire refuses is waited out and asked again.
+  //    it needed. A claim the wire refuses is waited out, and the FACT that the
+  //    forward is listening is what says asking again could work.
   {
+    const box = sandbox({ patience: 1_000 });
     const { w, opts } = world(() => ({ steps: 1 }), {
-      rebase: (n) => (n >= 3 ? "/base-live" : null), // refused twice, the forward comes
+      journal: box.journal,
+      rebase: (n) => (n >= 2 ? "/base-live" : null), // refused once, then the forward comes
     });
-    const out = await repairRunner()(opts);
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    check(w.rebases === 1 && w.ensures === 0,
+      "a refused claim is asked ONCE and then waited out: the repair listens to the slot's document instead of asking again on a clock");
+    box.heard(ROUTE_LISTENING); // the bootstrap's forward comes up
+    const out = await p;
     check(out && out.ok === true && out.result && out.result.steps === 1,
-      "a claim the hop refuses twice is not believed: the turn is resumed once the forward is there — a claim nobody answered decided nothing about it");
-    check(w.rebases === 3 && w.ensures === 1 && w.attempts === 1 && w.drops === 1,
-      `…after three asks for a base and ONE rebuild/drive on the one that answered (rebases=${w.rebases}, ensures=${w.ensures}, attempts=${w.attempts}, drops=${w.drops}) — waiting for a claim is not a retry of the turn`);
-    check(w.says.some((l) => /the turn was resumed after the outage/.test(l)),
-      "…and the resume is the line every other recovery writes");
-    check(!w.says.some((l) => /newer dial/.test(l)) && !w.says.some((l) => /could not be resumed|did not hand this slot a session/.test(l)),
-      "…and nothing was reported as a verdict: no moved forward, no refusal, no giving up — the wait is not an event of its own");
+      "…and the turn is resumed on the ask that fact allowed — a claim nobody answered decided nothing about it");
+    check(w.rebases === 2 && w.ensures === 1 && w.attempts === 1 && w.drops === 1,
+      `…after ONE more ask and one rebuild/drive on the base that answered (rebases=${w.rebases}, ensures=${w.ensures}, attempts=${w.attempts}, drops=${w.drops}) — waiting for a claim is not a retry of the turn`);
+    check(w.says.some((l) => /the turn was resumed after the outage/.test(l)) &&
+      !w.says.some((l) => /newer dial|did not hand this slot a session/.test(l)),
+      "…and the log carries the resume and no invented verdict: no moved forward, no giving up");
   }
 
-  // 5. …and the waiting is BOUNDED: a hop that never hands the slot a session
-  //    ends on the same patience the wait for the wire gets, with a line that says
-  //    the turn was not resumed. Never a loop on a dead device.
+  // 4b. …and a fact that lands WHILE the claim is in flight is news the refusal has
+  //     already missed: the claim is asked again at once, without waiting for the
+  //     next fact (there may not be one — the wire has already said all it has to).
   {
-    const { w, opts } = world(() => ({ steps: 1 }), { rebase: () => null });
-    const out = await repairRunner()(opts);
+    const box = sandbox({ patience: 1_000 });
+    let asked = 0;
+    const { w, opts } = world(() => ({ steps: 2 }), {
+      journal: box.journal,
+      rebase: () => {
+        box.heard(HOP_UP); // the ladder's redial finished while the claim was in flight
+        asked += 1;
+        return asked >= 2 ? "/base-live" : null;
+      },
+    });
+    const out = await box.redriveAfterOutage(opts); // no flush, no advance: nothing waited
+    check(out && out.result && out.result.steps === 2 && w.rebases === 2,
+      "a fact that landed while the claim was in flight makes the refusal stale: the claim is asked again at once, without waiting for a second fact");
+    check(w.says.filter((l) => /did not hand this slot a session/.test(l)).length === 0,
+      "…and no wait was opened at all, so there is nothing to report by giving up");
+  }
+
+  // 5. …and the waiting is BOUNDED: a slot whose wire never says anything more ends
+  //    on the same patience the wait for the wire gets, with a line that says the
+  //    turn was not resumed. Never a loop on a dead device.
+  {
+    const box = sandbox({ patience: 1_000 });
+    const { w, opts } = world(() => ({ steps: 1 }), { journal: box.journal, rebase: () => null });
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    await box.advance(1_000);
+    const out = await p;
     check(out === null && w.ensures === 0 && w.attempts === 0,
       `a claim refused for the whole patience ends the repair without ever rebuilding or driving (ensures=${w.ensures}, attempts=${w.attempts})`);
+    check(w.rebases === 1,
+      `…after ONE ask, not a ladder of them (rebases=${w.rebases}): a refusal is not re-asked on a clock`);
     check(w.says.some((l) => /the tunnel did not hand this slot a session within 1 s; the turn was not resumed/.test(l)),
       "…and it says so in the tunnel log, on the hop's own patience, instead of letting the last refusal stand in for the outage");
     check(w.says.filter((l) => /did not hand this slot a session/.test(l)).length === 1,
       "…once, not once per ask: the asks themselves are the claim's own lines");
   }
 
+  // 5b. …and the giving-up line NAMES the two facts the fold disagrees about
+  //     (journal.routeGap): bound, and its session route not listening. A cause the
+  //     document already states is never guessed at afterwards.
+  {
+    const box = sandbox({ patience: 1_000 });
+    box.heard({
+      ...FAR_BOUND,
+      route: { session: { value: "closed", cause: "hop-down", epoch: 3, ident: { target: "session" } } },
+    });
+    const { w, opts } = world(() => ({ steps: 1 }), { journal: box.journal, rebase: () => null });
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    await box.advance(1_000);
+    await p;
+    check(
+      w.says.some((l) =>
+        /the tunnel did not hand this slot a session within 1 s; the turn was not resumed \(binding is bound for session s1 and route:session is closed\)/.test(l)
+      ),
+      "…and the line ends with what the document actually says: binding is bound for session s1 and route:session is closed"
+    );
+  }
+
   // 6. …on the same engine-time accounting as the wait for the wire (the tenth
   //    field report): a span the host spent not running is given back to this
-  //    deadline too, so a freeze does not end the asking.
+  //    deadline too, so a freeze does not end the waiting.
   {
-    const plain = world(() => ({ steps: 1 }), { rebase: () => null });
-    await repairRunner()(plain.opts);
-    // a span the watcher reports from its 50th ask on (monotone, the way a real
-    // `suspendedSince` grows): the deadline moves out by exactly that span
-    let handed = 0;
-    const frozen = world(() => ({ steps: 1 }), {
-      rebase: () => null,
-      watch: { suspendedSince: () => (handed++ >= 50 ? 5000 : 0) },
+    const box = sandbox({ patience: 1_000 });
+    const { w, opts } = world(() => ({ steps: 1 }), { journal: box.journal, rebase: () => null, watch: box.loop });
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    await box.freeze(5_000);
+    await box.advance(900); // 900 ms of a 1 s budget after a 5 s freeze
+    let settled = false;
+    p.then(() => {
+      settled = true;
     });
-    await repairRunner()(frozen.opts);
-    check(plain.w.rebases > 10 && frozen.w.rebases > plain.w.rebases,
-      `a freeze inside the asking does not spend its patience: the frozen run asks again after the span was given back (plain=${plain.w.rebases}, frozen=${frozen.w.rebases})`);
-    check(frozen.w.ensures === 0 && frozen.w.says.some((l) => /did not hand this slot a session within 1 s/.test(l)),
-      "…and it still ends on the deadline, with the same one line — never resumed, never rebuilt against nothing");
+    await box.flush();
+    check(settled === false,
+      "a freeze inside the asking does not spend this deadline either: the repair is still waiting 900 ms into a budget that a freeze covered");
+    check(w.says.some((l) => /the engine was not running for 5\.0s of the wait: the wire gets that time back/.test(l)),
+      "…and the log names the span it was given back, the one shape the host writes a duration in");
+    box.heard(HOP_UP);
+    await box.advance(200); // the 100 ms that were left, and no more
+    check((await p) === null && w.ensures === 0 && w.says.filter((l) => /did not hand this slot a session/.test(l)).length === 1,
+      "…and it still ends on that deadline, with the same one line — never resumed, never rebuilt against nothing");
   }
 }
 
