@@ -699,3 +699,66 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 ### 这一版没改的
 
 这一轮真正的**竞赛**还在：恢复在旧 hop 上 claim，而梯子的重拨正在换 hop。现在的做法是承认这个竞赛存在（被换掉就再 claim 一次），不是消除它。要消除它，得让 `serving()` 的答案在 drive 之前再看一眼 slot 的 executor 是否已经被换掉——那需要一个新的钩子，而今天没有证据说这一次重试不够。supervisor 的 reap 照旧，A/B/C 三项欠账照旧。
+
+## 22. 被拒的 claim 不是这一轮的判决
+
+0.2.25 装上后同一台机跑了两场（同一次启动，`07:51:03Z`）。
+
+**08:07 那场是干净的。** 15 分 26 秒冻结，旧会话被 reap，恢复自己把整条路走完：`the engine was not running for 15m 26s: the session it was using was reaped; re-binding and resuming the turn` → `the tunnel is not serving this slot yet; waiting up to 120 s` → 8 秒后 hop 回来 → 心跳 404 说明 supervisor 手里没有旧 session → 新会话 `812bcbdfc8c5` → slot 重绑 → `this session has no project open; opening /home/ubuntu/Clutch/keep-backend.clc for this run` → 续跑。**从报错到续跑 9 秒，没有弹框。**
+
+**08:27 那场还是弹了框。** 18 分 53 秒冻结（`08:08:50` → `08:27:42`）：
+
+```
+08:27:42.839Z  [run] ... the engine was not running for 18m 53s: the session it was using was reaped; re-binding and resuming the turn
+08:27:42.9xxZ  [run] ... the tunnel is serving again
+08:27:45.xxxZ  [run] ... [backend] kept session 812bcbdfc8c5 (no-route); a second one was not started
+08:27:45.xxxZ  [run] the session could not be reached: POST http://127.0.0.1:35409/api/log ... ECONNREFUSED     ← 弹框
+08:27:55.161Z  [phase] local forward listening 127.0.0.1:37501 -> remote :...
+08:27:55.9xxZ  [heal] ... slot 重绑，新会话 9a349e14fb33
+08:28:12      exec 恢复
+```
+
+恢复在**解冻后 3 秒**就去 claim，那时 hop 活着、但 slot 正处在两次 forward 之间（bootstrap 的 forward `37501` 要到 `08:27:55` 才起来），于是 `ensureSlotBackend` → `rebindSessionBackend` 答 `{verdict:"doubt", why:"no-route"}`，`ensure` 返回 null。旧代码把第一个 `null` 当成判决，`return null`——**比这个 turn 真正可用早 10 秒放弃**。页面于是把原始错误画成断线；随后既有的 `[heal]` 路 11 秒把链路救回来，但框已经弹出去了。
+
+### 修在哪里
+
+`rebase()` 的 `null` 说的是一件**线的事情**：这个 slot 现在没有一条能承载 claim 的 forward。它不是「这一轮失败了」，和第十二场那个 `ECONNREFUSED` 是同一类事实——一个还没有承载过这一轮的入口。
+
+`ui/src/host/outage.ts` 新增 `claimBase()`，两个 chance 都先经过它：
+
+1. 反复 `await rebase()`，答出 base 就返回；抛异常一律当作「没答」。
+2. 到点才放弃，deadline 和 `untilServing` 完全同一个算法：`startedAt + HOP_PATIENCE_MS + heldSince(watch, startedAt)`——**工程时间**，进程没在跑的那段还回来（第十场报告的教训，这一条不许在新等待里退回去）。
+3. 到点说 `the tunnel did not hand this slot a session within 120 s; the turn was not resumed`，然后才是 `return null`。
+4. 两次询问之间退避 `HOP_POLL_MS` 起、翻倍、封顶 `CLAIM_ASK_MAX_MS = 4000`：每一次 ask 都会写 claim 自己的一行日志，两分钟里每 500 ms 问一次会把整场 outage 埋掉。
+
+`attempt()` 里 `ensure` 没给出实例时，原来 `return null`，现在抛一个 `refused.claim = true` 的错误，于是它走的是**第二次 chance**（而不是结束）。catch 里按这个标记分两种说法，两种都不是判决：
+
+- `the slot's claim was still refused under the turn: …`（等过之后又被拒）
+- `the slot's forward was replaced under the turn (a newer dial re-bound it): …`（被换掉的 base，第十二场）
+
+### 纪律没有放宽
+
+- 带 status/code 的失败一次都不重试，原话上抛。
+- attempt 仍然恰好两次，第二次仍然不 `dropForward()`。
+- 等 claim 的那两分钟里**不**重建、不驱动：日志里没有多出来的 build，`ensures=0`（测试钉住）。
+
+### 钉住它的测试
+
+`tests/run-unreachable-test.js` 的 `repairRunner()` 现在带假时钟和假 `sleep`（`HOP_PATIENCE_MS=1000`、`HOP_POLL_MS=1`、`CLAIM_ASK_MAX_MS=4`），并被注入了切自真源码的 `heldSince`；`servingRunner()` 同样注入它（原来那条「耐心 + 没在跑的时间」的源码检查改为对 `held()` 断言）。`repair()` 现在是六个用例：
+
+1. forward 在第一次 attempt 里被换掉 → 第二次成功，`ensures=2, rebases=2, drops=1`（每个 chance 各一次 claim），有「newer dial」也有「the turn was resumed after the outage」；
+2. 带 code 的拒绝 → 只跑一次（`ensures=1, rebases=1, attempts=1`），原话报出，不许编造移动过的 forward；
+3. 两次都 `ECONNREFUSED` → 恰好两次，移动那句只说一次，结束的拒绝被原文引用；
+4. **第十三场**：`rebase` 先拒两次、第三次答出 base → 只驱动一次就续跑（`rebases=3, ensures=1, attempts=1`），日志里既没有「newer dial」，也没有「could not be resumed」——等 claim 本身不是一个事件；
+5. `rebase` 一直拒 → 在 1 s 耐心上结束，`ensures=0, attempts=0`，日志恰好一句 `the tunnel did not hand this slot a session within 1 s; the turn was not resumed`（不是每问一次说一句）；
+6. watcher 从第 50 次询问起报 5 s 冻结 → 询问次数从 253 涨到 1503，仍然在 deadline 上结束——工程时间、而且仍然是有限的。
+
+全量 `bash tmp/jssweep2.sh`：`passed=149 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`node tests/about-version-test.js`、`python3 -m tests.release_graph_check` 全过。
+
+### 这一版没改的
+
+- **supervisor 的 reap 照旧**（`_stale`、`LEASE_DEFAULT_S = 120.0`）。这一轮又出现两次 reap：`07:56:30` `ab2eb6068fb7` silent 300.7 s、`08:13:47` `812bcbdfc8c5` silent 300.4 s。两次都落在「窗口静默 **且** 子进程自己报没有在飞的东西」上，没有一条「活着的进程被误判」的证据，所以不改。
+- **`35409` 的确切来源没有定位**：`08:27` 那次 `classifyFailure` 拿到的是原 drive 的旧 base（`07:51` 那一代的 forward），不是第二次 attempt 的。新修法不依赖这条溯源（两次 attempt 都重新 claim），留着。
+- **竞赛仍在**：恢复在旧 hop 上 claim，梯子的重拨同时在换 hop。这一版是吸收（被拒就等、被换就再 claim），不是消除。要消除得让 `serving()` 在 drive 之前再看一眼 slot 的 executor 是否已被换掉——今天没有证据说这不够。
+
+只能靠现场确认的还是一件事：下一次「运行中切后台超过 5 分钟再回来」是否还弹框。如果还弹，要的是 `the slot's claim was still refused under the turn` / `the turn could not be resumed` / `the tunnel did not hand this slot a session within` 这三句里的哪一句，加上时间戳。
