@@ -762,3 +762,46 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 - **竞赛仍在**：恢复在旧 hop 上 claim，梯子的重拨同时在换 hop。这一版是吸收（被拒就等、被换就再 claim），不是消除。要消除得让 `serving()` 在 drive 之前再看一眼 slot 的 executor 是否已被换掉——今天没有证据说这不够。
 
 只能靠现场确认的还是一件事：下一次「运行中切后台超过 5 分钟再回来」是否还弹框。如果还弹，要的是 `the slot's claim was still refused under the turn` / `the turn could not be resumed` / `the tunnel did not hand this slot a session within` 这三句里的哪一句，加上时间戳。
+
+## 23. 本地 forward 自己说自己的 route（第一刀：纯增量）
+
+上一节末尾留的是现场确认（切后台 >5 分钟是否还弹框），但在那之前先动的是已经诊断清楚的东西：自愈/恢复链路上仍然有「互相猜」的模块，而事实源 `ui/src/host/journal.ts` 没有本地 forward 的声音。
+
+第八场真机已经把这个缺口写成了一行日志：`hop` 宣布 `up` 之后 **13 秒**，`[phase] local forward listening` 才出现。这 13 秒里 `hop: up` 是真的、`binding: bound` 是真的，但 **没有任何模块能回答「本地 listener 在不在听」**——于是恢复只能从错误码猜、从轮询问、从 `{verdict:"doubt", why:"no-route"}` 推理。这一版把第六个 channel `route` 交给唯一知道答案的作者：**本地 forward 的主人**。
+
+这是约定好的三刀里的第一刀，**纯增量、不改任何现有行为**：
+
+### `route` 的定义（`journal.ts`）
+
+- 作者：`forward`；唯一写入点是 `ui/src/host/tunnel-lifecycle.ts`（`tests/journal-authors.test.js` 的 `SITE` 表把 `forward` 钉在文件上，其它文件不能写）。
+- 词表：`["listening", "closed"]`。原因：`["opened", "released", "replaced", "hop-down"]`——`opened`（自己开）、`released`（自己放）、`replaced`（同一端口被重绑换掉）、`hop-down`（hop 结束带走了它）。没有 `"dropped"`（它在 `tests/journal-view.test.js` 的结论词黑名单里）。
+- 身份：`["target", "url", "via"]`——哪个 listener（`supervisor` | `session`）、它服务的本地 URL、它通往的机器（`tunnelId`，与 executor/binding 同一套键）。`listening` 必须带 `target` + `url`；`closed` 必须带 `target`。`target` 不是这两个之一会在存在性检查之后抛 `not-a-target`。
+- **一个 channel、两个 listener**：fold 按 `route:<target>` 分别保留 epoch 与最新条目，`doc.route = { supervisor, session }`。`unheard` 对缺失的 listener 报 `route:supervisor` / `route:session`（排在最后），`stale` 返回 `{stale:true, channel:"route:<target>", epoch, current}`。
+- 新导出纯函数 `routeGap(doc)`：`binding` 为 `bound` 且 `route.session` 不是 `listening` 时，给出「bound for session X 而 route:session 是 closed / 还没听说」这一句；否则 `null`。**这一版只加函数与测试，不做消费**——第二刀才让恢复订阅它，不再问 `rebindSessionBackend`。
+
+### 谁在什么时候说（接线）
+
+- `openSessionForward(remotePort, journal?)`：入口先分 epoch（在 `freePort/listen` 之前，晚到的旧 close 不能覆盖新 listener），listen 成功后向该 slot 的 journal 发 `listening/opened`（带真实 localPort、`via` 机器）；`close()` 发 `closed/released`；`stopTunnel` 对每个 session forward 发 `closed/hop-down`（只关 route 记录，server 照旧关）。
+- `openSupervisorRoute(url)` / `closeSupervisorRoute(cause)`：`tunnel-connect.ts` 在 `local forward listening` 日志之后、health gate 之前发 `listening/opened`；`reopenForward` 换 listener 前发 `closed/replaced`；`tunnelGone` 和 `stopTunnel` 在清掉 `state.target/currentUrl` 之前发 `closed/hop-down`。`state.routeOpen = { url, via, epoch }` 记住这次开的 listener，close 时用它，不在 teardown 之后再读已清空的字段。`routeWhere()` 依次读 `state.target` → `state.id` → `"the window's own tunnel"`，不编造主机。
+- 收件人：`host-core.routeJournals(info)` 按**机器**选 journal（`info.target === "supervisor" && info.via && wb.remote && wb.executor === info.via`），**不按 url**——redial 会换 url，旧的 url 指向的是已经被替换掉的死端口。`main.ts` 与 android host 通过 `setRouteJournalSource` 注入；`tunnel-lifecycle.ts` 不反向 require `host-core`（模块图不变）。
+- 本地 slot：local executor 的 `forward` 经 `tunnel.openSessionRoute("http://127.0.0.1:" + port, LOCAL_ID, journal)` 也会说 `route:session`，`via` 为 `local`。「bound 却没有 route」必须意味着真的有问题，而不是「本机根本不需要 listener」。没有 `openSessionRoute` 的旧假件仍走原路（有 `typeof` 守卫）。
+- `tunnel-connect.ts` 的 `tunnelGone` 不走 `stopTunnel`，所以它额外对 `state.sessionForwards` 逐个 `closeSessionRoute(..., "hop-down")`，保持「hop 没了，它带走的 listener 都说了」。
+- `compatSurface("lifecycle", [...])` 与 attach 返回对象同步加入新名字；`ssh-tunnel.ts` facade 暴露 `setRouteJournalSource` / `openSessionRoute`。
+
+### 页面只照抄（`ui/src/renderer/journal-view.ts`）
+
+`ORDER` 变成六个 channel（`route` 在 `hop` 之后），`factsOf` 对 `route` 逐 target 出 `route:supervisor` / `route:session` 两行；`saidOf` 新增 `label` 参数并把 `ident.url` 画成 `at <url>`、`ident.via` 画成 `via <via>`。页面仍然没有计时器、没有第二个流、没有自己的结论词；两个 listener 都 unheard 时画 `route:supervisor: not heard · route:session: not heard`。
+
+### 钉住它的测试
+
+- `tests/journal.test.js`：新增整段 `5b`——缺身份、`not-a-target`、`not-this-channels`、双 target 共存、per-target epoch stale（`channel: "route:session"`）、`routeGap` 四态（bound+closed / bound+unheard 两句全文）。
+- `tests/journal-route.test.js`（新）：真起 `tunnel-lifecycle.attach`（`stateFor` 的状态对象）+ 真 `net` listener——supervisor 的 open/close/replaced/hop-down 与 `via` 的三种来源（target id、`state.id`、无名 hop）；session forward 只告诉自己的 journal、`released` 只发一次、`stopTunnel` 对两个 listener 都发 `hop-down`；local executor 经 `openSessionRoute` 说 `via=local`；旧假件没有 `openSessionRoute` 仍然正常 forward。
+- `tests/journal-view.test.js`：两行 `route:*` 的 `said`/`title`（含 `at <url>`、`via <via>`）、整串 `factsLine(null)`、结论词黑名单。
+- `tests/journal-push.test.js`：unheard 七项、push 计数、`routeJournals` 按机器/无视 url 的 6 段。
+- `tests/journal-authors.test.js`：`EXPECTED` 四张表加 `route`、`SITE.forward`、导出清单加 `routeGap`；`tests/host-core.test.js` 的 unheard 期望同步。
+- 全量 `bash tmp/jssweep2.sh`：`passed=150 failed=0`（上一版 149，新增的正是 `journal-route.test.js`）；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`python3 -m tests.release_graph_check` 全过。
+
+### 这一版没改的
+
+- **行为零变化**：`outage.ts` 的 `unreachableSession` / `classifyFailure` / `untilServing` / `claimBase` / `rebindSessionBackend` 一行没动，`routeGap` 还没有调用方。
+- 第二刀（恢复从「问」改成「订阅 `route`」）与第三刀（恢复文案归作者）留给后续版本；真机确认清单照旧：下一次切后台 >5 分钟若还弹框，要三句原话之一与时间戳。
