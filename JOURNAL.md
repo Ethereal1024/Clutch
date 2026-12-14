@@ -647,3 +647,55 @@ run failed: run-session: the session has no project open, but this run names /ho
 supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT_S = 120.0`）：它仍然是释放 `.clc` 锁的那个机制，而且要证的是一条**活着的**进程被误判——第十次现场没有这样的证据。客户端这两处修完，reap 变成了一件可以恢复的事；A/B/C 三项欠账照旧。
 
 还有一点只能靠现场确认：120 s 是不是够。120 s 的依据是「一次重拨自己的预算是 120 s」，但真机上从解冻到 hop 开始服务要多久（第十次是 56 秒），只有下一次切后台超过 5 分钟的实验能回答。
+
+## 21. 恢复途中被换掉的 forward，不是这一轮的判决
+
+第十一次现场（0.2.24 装上后的第一次）：App 冻了 38 分 50 秒，回来后两条新东西都生效了——
+
+```
+07:13:49.576Z  [run] ... the engine was not running for 38m 50s of the last 38m 50s: the request's silence was not the session's, waiting again
+07:13:49.625Z  [run] ... the tunnel is not serving this slot yet; waiting up to 120 s for it to come back
+07:14:02.641Z  [run] ... the tunnel is serving again                  ← 13 秒，旧版 30 秒的耐心也够，这次是真在等
+07:14:03.185Z  [run] ... this session has no project open; opening /home/ubuntu/Clutch/keep-backend.clc for this run
+07:14:03.487Z  [run] ... the session opened /home/ubuntu/Clutch/keep-backend.clc for this run
+```
+
+然后运行三步之后，页面还是弹出了「重新连接」：
+
+```
+07:14:06.171Z  [phase] local forward listening 127.0.0.1:35055 -> remote 127.0.0.1:8890   ← 新的 hop
+07:14:06.408Z  [connect] OK url=http://127.0.0.1:35055
+07:14:06.571Z  [session] forward 127.0.0.1:32969 -> remote :37055                          ← ladder 自己把 slot 重绑到新 hop
+07:14:08.477Z  [run] ... [wire] POST 127.0.0.1:44851/api/log FAILED after 6 ms: connect ECONNREFUSED 127.0.0.1:44851
+07:14:08.481Z  [run] ... the turn could not be resumed (POST http://127.0.0.1:44851/api/log: ... ECONNREFUSED)
+07:14:08.482Z  [run] the session could not be reached: GET http://127.0.0.1:40945/api/log: ... ETIMEDOUT   ← 原始错误，弹框
+```
+
+一小时前的旧 hop 是 `43691`，恢复在 `07:14:02.866` 通过它把 slot 绑到 `44851`→`:37055`；`07:14:06` 梯子自己的重拨完成，换了一条 SSH 连接、新的 hop forward `35055`，于是把 slot 重绑成 `32969`——旧 hop 连同 `44851` 一起没了。恢复手里那个 base 在被使用之前就已经属于上一段链路，写入在 6 毫秒内被 `ECONNREFUSED` 拒绝。
+
+这个拒绝不是「这一轮失败了」，也不是「会话没有了」：**一个拒绝连接的端口从来没有承载过这一轮**。而 `redriveAfterOutage` 的纪律是「一次尝试，只对传输失败」，于是它把第一个传输失败吞进 `return null`，页面只好把原始错误画成断线。
+
+### 修在哪里
+
+`ui/src/host/outage.ts`：恢复的动作收进一个 `attempt()` 闭包（一次 claim、一次 rebuild、一次 drive，逐字不变），外面最多跑**两次**：
+
+1. 第一次照旧；`drive()`/`state()` 里若又是传输失败（`unreachableSession`），**不**当作判决，说一句 `the slot's forward was replaced under the turn (a newer dial re-bound it): …`。
+2. 第二次直接再跑一次 `attempt()`：两个 shell 的 `ensure` 第一步都是 `ensureSlotBackend`，所以它拿到的是 slot **当前**的 base（`32969`），不是刚才丢的那个；`inst.driving` 在第一次的 `finally` 里已经落回 false，所以 builder 会按新 base 重建实例。
+3. 第二次**不** `dropForward()`：slot 现在手里那个 forward 是新拨号开的、活的，丢掉它等于关掉这一轮马上要用的入口。
+4. 带状态码的失败（`run_elsewhere`、`project_mismatch`…）一次都不重试，原话上抛——那才是「这一轮该怎么办」的判决。两次都传输失败就报出来，预算到顶，绝不成环。
+
+### 钉住它的测试
+
+`tests/run-unreachable-test.js` 新增 `repairRunner()`：把 `unreachableSession`、`resumeMove`、`untilServing`、`redriveAfterOutage` 从真源码切出来拼在一起跑，五个 shell 侧依赖全是桩。三个用例：
+
+- forward 在第一次 attempt 里被换掉 → 第二次成功，`ensures=2, rebases=1, drops=1`，日志有「newer dial re-bound it」也有「the turn was resumed after the outage」；
+- 带 code 的拒绝 → 只跑一次、不重建、原话报出，且没有「newer dial」这句（不许编造一个移动过的 forward）；
+- 两次都 `ECONNREFUSED` → 放弃，恰好两次，移动那句话只说一次，结束的那条拒绝被原文引用。
+
+另加三条源码检查：`await attempt()` 恰好两次、`if (unreachableSession(e)) throw e;` 在（带状态的失败被重新抛出而不是重试）、第二次之后没有 `dropForward()`。
+
+全量 `bash tmp/jssweep2.sh`：`passed=149 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；两个 `tsc --noEmit` 无输出；`node tests/about-version-test.js`、`python3 -m tests.release_graph_check` 全过。
+
+### 这一版没改的
+
+这一轮真正的**竞赛**还在：恢复在旧 hop 上 claim，而梯子的重拨正在换 hop。现在的做法是承认这个竞赛存在（被换掉就再 claim 一次），不是消除它。要消除它，得让 `serving()` 的答案在 drive 之前再看一眼 slot 的 executor 是否已经被换掉——那需要一个新的钩子，而今天没有证据说这一次重试不够。supervisor 的 reap 照旧，A/B/C 三项欠账照旧。
