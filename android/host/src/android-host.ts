@@ -1113,6 +1113,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
   tunnel.setJournalSource((hop) =>
     hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null)
   );
+  // the forward author's seam (the same as the desktop): the local forward's
+  // statements go to the slots bound to the machine it serves. Guarded because a
+  // test's fake tunnel carries only the seams it predates.
+  if (typeof (tunnel as any).setRouteJournalSource === "function") {
+    (tunnel as any).setRouteJournalSource((info) => hostCore.routeJournals(info));
+  }
 
   async function start() {
     // kill a STALE ready marker BEFORE binding: the Kotlin shell polls this

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: 13bb80128d72551a721fd8059396daff72a31d7d5b8cea8484c4ee9e8bceec23
+// source sha256: fb56c864795b5c789cee4bc7eb1ee2add1b44428aa16ca69167ce74fc8d2ad78
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -98,6 +98,10 @@ const hostCore = createHostCore({
 // the hop author's seam once: the tunnel finds the documents a hop belongs in,
 // and stays the only writer of `hop` (ui/src/host/ssh-tunnel.ts).
 tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+// …and the forward author's: a local forward is ONE listener per machine and
+// serves every slot bound there, so its journal is found by EXECUTOR ID, not by
+// the URL a redial has already replaced.
+tunnel.setRouteJournalSource((info) => hostCore.routeJournals(info));
 // ---- what a failed run:* answer says ----------------------------------------
 //
 // A run that could not REACH its session is not a run that failed. Node's fetch

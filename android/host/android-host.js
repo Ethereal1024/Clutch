@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: bf73fe7af6c62cf2f3e956dfb435289f1e001ba35a018e7f3eccf1ad361735e3
+// source sha256: 7a0db3d00e3b411ed9de11b06c26d7cb04e82f0778044d36e5e63d1c4d54d9fc
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -1092,6 +1092,12 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
     // `start()` can hand the page a way to dial, so no hop can come up before
     // anyone is listening for it.
     tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+    // the forward author's seam (the same as the desktop): the local forward's
+    // statements go to the slots bound to the machine it serves. Guarded because a
+    // test's fake tunnel carries only the seams it predates.
+    if (typeof tunnel.setRouteJournalSource === "function") {
+        tunnel.setRouteJournalSource((info) => hostCore.routeJournals(info));
+    }
     async function start() {
         // kill a STALE ready marker BEFORE binding: the Kotlin shell polls this
         // file every 150ms, and a marker left by a previous process life would be

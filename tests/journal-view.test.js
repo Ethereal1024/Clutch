@@ -77,7 +77,7 @@ const entry = (channel, value, o = {}) => ({
   seq: o.seq || 1,
   at: 1,
   of: "1::",
-  author: { viewer: "page", hop: "tunnel", turn: "loop", binding: "session", claim: "lock" }[channel],
+  author: { viewer: "page", hop: "tunnel", route: "forward", turn: "loop", binding: "session", claim: "lock" }[channel],
   channel,
   value,
   cause: o.cause || null,
@@ -89,6 +89,18 @@ const foldOf = (parts = {}) => {
   for (const channel of ["viewer", "hop", "turn", "binding", "claim"]) {
     doc[channel] = parts[channel] ? entry(channel, parts[channel][0], parts[channel][1]) : null;
     if (!doc[channel]) doc.unheard.push(channel);
+  }
+  // `route` is one channel folded per listener: the hop's supervisor forward
+  // and each slot's session forward each say whether their own listener is up.
+  doc.route = {};
+  const routes = parts.route || {};
+  for (const target of ["supervisor", "session"]) {
+    const r = routes[target];
+    const o = (r && r[1]) || {};
+    doc.route[target] = r
+      ? entry("route", r[0], { ...o, ident: { target, ...(o.ident || {}) } })
+      : null;
+    if (!doc.route[target]) doc.unheard.push("route:" + target);
   }
   return doc;
 };
@@ -162,8 +174,40 @@ async function main() {
       check(!new RegExp(`\\b${bad}\\b`, "i").test(line), `"${bad}" cannot appear in a painted line`);
     }
     check(page.ctx.factsLine(null) ===
-      "viewer: not heard · hop: not heard · turn: not heard · binding: not heard · claim: not heard",
+      "viewer: not heard · hop: not heard · route:supervisor: not heard · route:session: not heard · " +
+      "turn: not heard · binding: not heard · claim: not heard",
       "a page that has heard nothing paints nothing but absences");
+  }
+
+  // ---- 1b. route: one channel, two listeners, painted as two lines ----
+  {
+    const page = makePage();
+    const doc = foldOf({
+      route: {
+        supervisor: ["listening", { cause: "opened", ident: { url: "http://127.0.0.1:43123", via: "me@far:22" } }],
+        session: ["closed", { cause: "hop-down", ident: { url: "http://127.0.0.1:43124", via: "local" } }],
+      },
+    });
+    const facts = page.ctx.factsOf(doc);
+    const byChannel = Object.fromEntries(facts.map((f) => [f.channel, f]));
+    check(byChannel["route:supervisor"].said === "listening (opened)",
+      "the supervisor forward says it is listening, in its own words");
+    check(byChannel["route:session"].said === "closed (hop-down)",
+      "a session forward closed by the hop going down says which cause closed it");
+    check(byChannel["route:supervisor"].title ===
+      "route:supervisor: listening (opened)\nat http://127.0.0.1:43123\nvia me@far:22",
+      "the tooltip carries the listener's own address and machine");
+    check(byChannel["route:session"].title.indexOf("at http://127.0.0.1:43124") >= 0 &&
+      byChannel["route:session"].title.indexOf("via local") >= 0,
+      "…for the session forward too");
+
+    const line = page.ctx.factsLine(doc);
+    check(line.indexOf("route:supervisor: listening (opened)") >= 0 &&
+      line.indexOf("route:session: closed (hop-down)") >= 0,
+      "the strip carries both listeners' lines");
+    for (const bad of CONCLUSIONS) {
+      check(!new RegExp(`\\b${bad}\\b`, "i").test(line), `"${bad}" cannot appear in a painted route line`);
+    }
   }
 
   // ---- 2. nothing here can conclude: no clock, no stream, no words of its own ----

@@ -2,10 +2,11 @@
 //
 // Every window fact has an author on the host (ui/src/host/journal.ts): the page
 // itself says whether it is watching, the tunnel says whether its hop is up, the
-// loop says whether a turn is open, the session says which session it is bound
-// to, the lock's acquirer says whether it holds the .clc claim. Each one is
-// pushed here as a FOLD — the newest entry per channel — on ONE channel
-// (`journal:fold`), and this module is the whole of the page's opinion about it.
+// local forward says whether its route is listening, the loop says whether a turn
+// is open, the session says which session it is bound to, the lock's acquirer
+// says whether it holds the .clc claim. Each one is pushed here as a FOLD — the
+// newest entry per channel — on ONE channel (`journal:fold`), and this module is
+// the whole of the page's opinion about it.
 //
 // What this module deliberately does NOT have:
 //
@@ -32,16 +33,26 @@
 // `restored`). The host used to infer them from a quiet stream, which is how
 // "the user put the phone down" became "connection lost".
 
-// The five channels, in the order the strip reads them: what the page is doing,
-// what the hop is doing, what the loop is doing, which session this is, who holds
-// the lock. A fixed order is the renderer's business (it is how a strip is laid
-// out); the WORDS still come from the entries.
-const ORDER = ["viewer", "hop", "turn", "binding", "claim"];
+// The six channels, in the order the strip reads them: what the page is doing,
+// what the hop is doing, whether the local forward is listening (one line per
+// listener: the hop's supervisor forward and each slot's session forward), what
+// the loop is doing, which session this is, who holds the lock. A fixed order is
+// the renderer's business (it is how a strip is laid out); the WORDS still come
+// from the entries.
+const ORDER = ["viewer", "hop", "route", "turn", "binding", "claim"];
+
+// The two listeners `route` holds at once — the same pair the host's journal
+// folds (journal.ts ROUTE_TARGETS), restated here because the renderer does not
+// require the host module.
+const ROUTE_TARGETS = ["supervisor", "session"];
 
 // The fold projection the strip paints. `said` is the author's own sentence,
 // composed only of what the entry carries; `unheard` is `said` without an entry.
-function saidOf(channel, entry) {
-  if (!entry) return { channel, heard: false, said: "not heard", title: channel + ": not heard" };
+// `label` names the line: pipeline channels use their own name, a route uses the
+// listener it is about (`route:supervisor`, `route:session`).
+function saidOf(channel, entry, label?) {
+  const name = label || channel;
+  if (!entry) return { channel: name, heard: false, said: "not heard", title: name + ": not heard" };
   const parts = [String(entry.value)];
   if (entry.cause) parts.push("(" + entry.cause + ")");
   const ident = entry.ident || {};
@@ -52,20 +63,31 @@ function saidOf(channel, entry) {
   const detail = [];
   if (ident.session) detail.push("session " + ident.session);
   if (ident.where) detail.push("on " + ident.where);
+  if (ident.url) detail.push("at " + ident.url);
+  if (ident.via) detail.push("via " + ident.via);
   if (ident.project) detail.push("project " + ident.project);
   if (ident.detail) detail.push(String(ident.detail));
   if (ident.slot) detail.push("slot " + ident.slot);
   return {
-    channel,
+    channel: name,
     heard: true,
     said,
-    title: channel + ": " + said + (detail.length ? "\n" + detail.join("\n") : ""),
+    title: name + ": " + said + (detail.length ? "\n" + detail.join("\n") : ""),
   };
 }
 
 function factsOf(fold) {
   const out = [];
-  for (const channel of ORDER) out.push(saidOf(channel, fold ? fold[channel] : null));
+  for (const channel of ORDER) {
+    if (channel === "route") {
+      for (const target of ROUTE_TARGETS) {
+        const entry = fold && fold.route ? fold.route[target] : null;
+        out.push(saidOf("route:" + target, entry, "route:" + target));
+      }
+      continue;
+    }
+    out.push(saidOf(channel, fold ? fold[channel] : null));
+  }
   return out;
 }
 

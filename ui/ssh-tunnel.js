@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/ssh-tunnel.ts and run `npm run build:host`.
-// source sha256: 239e21134383f0b298e53cce4a4fbdff9dfb333e0af126fe321bd6c676acda65
+// source sha256: add74c44e6821fa4a48cf348bc38dc2e4d9afa0d044a1b4eb2021ed37131ec59
 
 "use strict";
 // SSH tunnel (ssh2) to a remote clutch-server, embedded in the Electron main
@@ -307,6 +307,13 @@ module.exports = {
     // find the documents a hop belongs in (hostCore.journalsOnHop). Injected, not
     // required: see the note above sayHop.
     setJournalSource,
+    // the `route` author's seam: the local forward's own statements go to the
+    // slot documents bound to the machine the listener serves (hostCore.routeJournals)
+    setRouteJournalSource: (fn) => primaryTunnel().lifecycle.setRouteJournalSource(fn),
+    // a local executor's session listens on this machine already; its identity
+    // forward states that route itself through here (the one `forward` writer lives
+    // in tunnel-lifecycle, so the facade only delegates)
+    openSessionRoute: (...a) => primaryTunnel().lifecycle.openSessionRoute(...a),
     tunnelStatus: (...a) => primaryTunnel().lifecycle.tunnelStatus(...a),
     uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
     openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),

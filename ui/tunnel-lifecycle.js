@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: f80d90dd0137279168d0a83e70e9c364a1ef0e11ce646c972477bab209e20706
+// source sha256: 7328b5bc91ead91846616d78d43bd3b743b3a2a7b4ffd649b861c1e1a7da2ced
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -17,8 +17,84 @@
 // the end: the renderer must never keep posting into a port nobody serves.
 Object.defineProperty(exports, "__esModule", { value: true });
 const net = require("net");
-const { tunnelLog, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
+const { tunnelLog, tunnelId, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
 const { freePort, listen, waitForServer, probeServer, joinSocket } = require("./tunnel-net");
+// ---- the `forward` author (journal.ts) --------------------------------------
+//
+// `hop` says the way to the machine is up; that says nothing about the LOCAL
+// listener that actually carries the traffic, and the field knows the gap: a
+// hop announced `up` 13 s before its local forward existed. Two listeners make
+// up the route, each with its own lifetime — the hop's supervisor forward (one
+// per hop) and each slot's session forward (one per claimed slot). Both are
+// opened and closed HERE (`establishForwardAndHealth` opens the supervisor's
+// through this module, `openSessionForward` is this module's own), so the
+// forward is the one author that knows whether a route is listening and why it
+// stopped.
+//
+// The journals are INJECTED (setRouteJournalSource), exactly as the hop's are:
+// this module may not require host-core (host-core -> executors -> ssh-tunnel is
+// the direction). The shell hands over `hostCore.routeJournals`, which picks
+// every slot bound to the MACHINE the listener serves — by executor id, never
+// by URL: after a redial the old URL names the dead port the new listener
+// replaced.
+let routeJournalSource = null;
+// The generation of the route facts this module writes. Process-wide, not per
+// hop: a slot can be re-bound across machines, and a late `closed` from an older
+// listener must be dropped by the journal (journal.ts `epoch`) rather than
+// folded over the route that replaced it.
+let routeEpoch = 0;
+function setRouteJournalSource(fn) {
+    routeJournalSource = typeof fn === "function" ? fn : null;
+}
+// One route statement, to the journals that ride that listener. `journals` is
+// the slot's own document for a session forward; the supervisor's forward is
+// addressed by machine through the injected source (a hop that lost its URL has
+// no URL to filter by, only its target).
+function emitRoute(info, value, cause, journals, epoch) {
+    const ident = { target: info.target };
+    if (info.url)
+        ident.url = String(info.url);
+    if (info.via)
+        ident.via = String(info.via);
+    let list = journals;
+    if (!list || !list.length) {
+        if (!routeJournalSource || info.target !== "supervisor")
+            return;
+        try {
+            list = routeJournalSource(info) || [];
+        }
+        catch (e) {
+            return; // a document that cannot be found is not the listener's problem
+        }
+    }
+    for (const journal of list) {
+        if (!journal || typeof journal.writer !== "function")
+            continue;
+        try {
+            journal.writer("forward").emit(value, { ident, cause, epoch });
+        }
+        catch (e) {
+            /* display only: the listener is what it is, whether or not a page hears */
+        }
+    }
+}
+// A session route whose forward is THIS machine's own loopback (nothing is
+// opened: the session already listens here). The identity forward of the local
+// executor calls this so a local slot states `route:session` as loudly as a
+// tunnelled one — "bound with no route" must mean something is wrong, not that
+// no listener was ever needed.
+function openSessionRoute(url, via, journal) {
+    const epoch = ++routeEpoch;
+    const info = { target: "session", url: String(url), via: via == null ? null : String(via) };
+    emitRoute(info, "listening", "opened", journal ? [journal] : null, epoch);
+    let closed = false;
+    return () => {
+        if (closed)
+            return;
+        closed = true;
+        emitRoute(info, "closed", "released", journal ? [journal] : null, epoch);
+    };
+}
 // ---- the instance ----
 // One bound tunnel's teardown, session forwards and healing. The state, the wire
 // and the far side's bootstrap all come from `ctx`, and the exec bridge is this
@@ -32,6 +108,46 @@ function attach(ctx) {
     const { remoteExec } = ctx.remote;
     const { startCommand, stopServer, remoteServingState, remoteRunsInFlight } = ctx.bootstrap;
     const stopExecBridge = () => ctx.bridge.stop();
+    // ---- the two listeners' statements (journal.ts `route`) --------------------
+    //
+    // `routeOpen` on the state is the supervisor forward this hop last announced as
+    // listening ({ url, via, epoch }), and `sessionRoutes` is the same record for each
+    // slot's session forward, keyed by its server. Both are kept so a close can name
+    // the listener it closed — with the machine it served — even after the teardown
+    // cleared state.target and state.currentUrl.
+    const sessionRoutes = new Map();
+    // Which machine a listener serves, in the same key space executors and bindings
+    // use (tunnelId). Read LIVE: a hop that has lost its target still answers for the
+    // id it was named with, and a state nobody has named says so instead of inventing
+    // a host.
+    function routeWhere() {
+        const t = state.target;
+        if (t && t.host)
+            return tunnelId(t.host, t.user, t.port);
+        if (state.id)
+            return String(state.id);
+        return "the window's own tunnel";
+    }
+    function openSupervisorRoute(url) {
+        const epoch = ++routeEpoch;
+        const via = routeWhere();
+        state.routeOpen = { url: String(url), via, epoch };
+        emitRoute({ target: "supervisor", url: state.routeOpen.url, via }, "listening", "opened", null, epoch);
+    }
+    function closeSupervisorRoute(cause) {
+        const open = state.routeOpen;
+        if (!open)
+            return;
+        state.routeOpen = null;
+        emitRoute({ target: "supervisor", url: open.url, via: open.via }, "closed", cause, null, open.epoch);
+    }
+    function closeSessionRoute(srv, cause) {
+        const rec = sessionRoutes.get(srv);
+        if (!rec)
+            return;
+        sessionRoutes.delete(srv);
+        emitRoute({ target: "session", url: rec.url, via: rec.via }, "closed", cause, rec.journal ? [rec.journal] : null, rec.epoch);
+    }
     // `notify` is for teardowns the RENDERER did not ask for. Its own disconnect
     // (the SSH picker, window close) is caller-managed: the renderer clears its
     // flag and re-claims a local session itself, in the same turn. A teardown it
@@ -53,11 +169,14 @@ function attach(ctx) {
         const endedId = state.id;
         const endedUrl = state.currentUrl;
         stopHealing();
+        // the listener dies before its socket does, and says so in its own words
+        closeSupervisorRoute("hop-down");
         if (state.localSrv) {
             state.localSrv.close();
             state.localSrv = null;
         }
         for (const srv of state.sessionForwards) {
+            closeSessionRoute(srv, "hop-down");
             try {
                 srv.close();
             }
@@ -233,17 +352,27 @@ function attach(ctx) {
             }
         });
     }
-    function openSessionForward(remotePort) {
+    function openSessionForward(remotePort, journal) {
         return new Promise((resolve, reject) => {
+            // the generation is allocated at ENTRY, before the port is picked and the
+            // listener opens: a slower forward that locks a larger epoch after a faster
+            // one closed must not leave the older listening able to overwrite it (and the
+            // journal drops an epoch older than the route's current one)
+            const epoch = ++routeEpoch;
             freePort().then((localPort) => {
                 const srv = forwardServer(remotePort);
                 listen(srv, localPort).then(() => {
                     state.sessionForwards.add(srv);
+                    const url = `http://127.0.0.1:${localPort}`;
+                    const rec = { url, via: routeWhere(), journal: journal || null, epoch };
+                    sessionRoutes.set(srv, rec);
+                    emitRoute({ target: "session", url, via: rec.via }, "listening", "opened", rec.journal ? [rec.journal] : null, epoch);
                     tunnelLog(`[session] forward 127.0.0.1:${localPort} -> remote :${remotePort}`);
                     resolve({
                         localPort,
                         close: () => {
                             state.sessionForwards.delete(srv);
+                            closeSessionRoute(srv, "released");
                             try {
                                 srv.close();
                             }
@@ -390,6 +519,7 @@ function attach(ctx) {
                 return true;
             }
         }
+        closeSupervisorRoute("replaced");
         const old = state.localSrv;
         state.localSrv = null;
         if (old) {
@@ -409,6 +539,7 @@ function attach(ctx) {
             state.localSrv = null;
             return false;
         }
+        openSupervisorRoute("http://127.0.0.1:" + localPort);
         tunnelLog(`[phase] local forward rebound 127.0.0.1:${localPort} -> remote 127.0.0.1:${REMOTE_API_PORT}`);
         // the same patience after the rebind: the fresh listener has to dial the far
         // side through the same wire, and a 3 s verdict on it re-opened the very
@@ -619,6 +750,11 @@ function attach(ctx) {
         healOnce,
         startHealing,
         stopHealing,
+        openSupervisorRoute,
+        closeSupervisorRoute,
+        closeSessionRoute,
+        openSessionRoute,
+        setRouteJournalSource,
     };
 }
 // The old direct-require names resolve against the primary tunnel; `attach` is
@@ -638,4 +774,9 @@ module.exports = require("./tunnel-core").compatSurface("lifecycle", [
     "healOnce",
     "startHealing",
     "stopHealing",
+    "openSupervisorRoute",
+    "closeSupervisorRoute",
+    "closeSessionRoute",
+    "openSessionRoute",
+    "setRouteJournalSource",
 ], { attach });

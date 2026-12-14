@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-connect.ts and run `npm run build:host`.
-// source sha256: de5956e23f234e5b88dcbc6b48bc66b2b4e36df24834f15497a3a75d613cda29
+// source sha256: 7eb1e8cfdcbbdb6a4a666c916329dfb52b61527ec0a0e0c96f2295141dd47c2b
 
 "use strict";
 // one connect attempt — auth, the forwards, the health gate
@@ -32,7 +32,7 @@ function attach(ctx) {
     const state = ctx.st;
     const { remoteExec } = ctx.remote;
     const { PROBE_CMD, parseProbe, installServer, installComponents, remoteServingState, } = ctx.bootstrap;
-    const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing, announceHop, noteOk } = ctx.lifecycle;
+    const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing, announceHop, noteOk, openSupervisorRoute, closeSupervisorRoute, closeSessionRoute, } = ctx.lifecycle;
     const startExecBridge = () => ctx.bridge.start();
     const stopExecBridge = () => ctx.bridge.stop();
     // How long a dial that was reset before the handshake waits before its one more
@@ -627,6 +627,10 @@ function attach(ctx) {
                 // name its own hop makes every other hop's windows drop their claims
                 const endedId = state.id;
                 const endedUrl = state.currentUrl;
+                // the route facts die with the wire, before the target they name is gone
+                closeSupervisorRoute("hop-down");
+                for (const srv of state.sessionForwards)
+                    closeSessionRoute(srv, "hop-down");
                 state.sshClient = null;
                 state.target = null; // the host this hop belonged to went with it
                 state.usedSecret = undefined; // …and so did how it authenticated
@@ -1026,6 +1030,10 @@ function attach(ctx) {
         });
         await listen(state.localSrv, localPort);
         tunnelLog(`[phase] local forward listening 127.0.0.1:${localPort} -> remote 127.0.0.1:${REMOTE_API_PORT}`);
+        // the supervisor route exists the moment the listener does — before the health
+        // gate, because "listening" is what the socket is doing, not what the far side
+        // answered (a gate that then fails closes it through stopTunnel, `hop-down`)
+        openSupervisorRoute("http://127.0.0.1:" + localPort);
         // Nothing for the plugin path here: it is installed by the first claim of a
         // session on this hop (ui/plugin-link.js offer, from main.js's api:base).
         const up = await waitForServer("http://127.0.0.1:" + localPort + "/api/health", CONNECT_TIMEOUT_MS);

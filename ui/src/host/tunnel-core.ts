@@ -47,6 +47,11 @@ function createTunnelState(id = null, pinned = false) {
     // a picker switch share the one answer.
     target: null,
     localSrv: null,
+    // The supervisor forward that is LISTENING on this hop right now, as the
+    // `forward` author last stated it: { url, via, epoch } or null. It is kept on
+    // the state so a teardown (stopTunnel, a wire death) can say which route it
+    // closed, with the machine it served, even after state.target is gone.
+    routeOpen: null as any,
     sftpHandle: null,
     sftpUnavailable: false, // the current host has no SFTP subsystem: use exec uploads
     currentUrl: null,

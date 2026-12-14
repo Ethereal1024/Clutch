@@ -1,4 +1,4 @@
-// ui/journal.js is the one place that says what a FACT is: five channels, one
+// ui/journal.js is the one place that says what a FACT is: six channels, one
 // author each, a closed vocabulary of acts, and a fold that reports a channel it
 // was never told about as `null` instead of guessing. These checks drive the real
 // module, because every rule below is the reason the reform can be a deletion:
@@ -8,7 +8,7 @@
 //
 // Run: node tests/journal.test.js
 const { check, summary } = require("./harness.js");
-const { AUTHORS, VOCABULARY, CAUSES, IDENTITY, TURN_STATUS, createJournal } = require("../ui/journal.js");
+const { AUTHORS, VOCABULARY, CAUSES, IDENTITY, TURN_STATUS, createJournal, routeGap } = require("../ui/journal.js");
 
 // the error a call throws, as `journal:<code>` — the code IS the assertion: a
 // refusal that happens for the wrong reason (a TypeError, a typo) must not pass
@@ -64,7 +64,7 @@ function main() {
     // the author table is a bijection, so `page` cannot be handed two facts
     const authors = Object.values(AUTHORS);
     check(new Set(authors).size === authors.length, "one channel per author (no author appears twice)");
-    check(new Set(Object.keys(AUTHORS)).size === 5, "one author per channel (five channels, five authors)");
+    check(new Set(Object.keys(AUTHORS)).size === 6, "one author per channel (six channels, six authors)");
   }
 
   // ---- 2. the vocabulary holds acts, and nothing else ----
@@ -77,7 +77,7 @@ function main() {
     const lock = j.writer("lock");
 
     // a bystander's word for somebody else's health is not an act any of these
-    // five can perform — for EVERY channel, not just the one in the report
+    // six can perform — for EVERY channel, not just the one in the report
     for (const [channel, author] of Object.entries(AUTHORS)) {
       const w = j.writer(author);
       for (const word of ["lost", "dead", "failed", "unknown", "gone", "offline", "unreachable", "another window"]) {
@@ -159,11 +159,15 @@ function main() {
     const empty = j.fold();
     check(empty.of === "slot-1", "the document names the slot it is about");
     check(empty.seq === 0 && empty.at === 0, "and is empty before anything was said");
-    check(empty.unheard.length === 5, "with all five channels unheard");
+    check(empty.unheard.length === 7, "with all seven channel readings unheard (route is two listeners)");
     for (const channel of ["viewer", "hop", "turn", "binding", "claim"]) {
       check(empty[channel] === null, `an unheard ${channel} folds to null, not to a negative`);
       check(empty.unheard.includes(channel), `and ${channel} is listed as unheard`);
     }
+    check(empty.route.supervisor === null && empty.route.session === null,
+      "and so does each route listener, folded per target");
+    check(empty.unheard.includes("route:supervisor") && empty.unheard.includes("route:session"),
+      "with both listener readings listed as unheard");
 
     const page = j.writer("page");
     const hop = j.writer("tunnel");
@@ -178,7 +182,8 @@ function main() {
     check(doc.turn.value === "opened", "and the turn's");
     check(doc.seq === 4, "seq counts every accepted entry, in the order they happened");
     check(doc.at === 5040, "and the document is stamped with the newest entry's own clock");
-    check(doc.binding === null && doc.unheard.join(",") === "binding,claim", "only the channels never heard are unheard");
+    check(doc.binding === null && doc.unheard.join(",") === "binding,claim,route:supervisor,route:session",
+      "only the channels never heard are unheard");
 
     // a fold is a NEW document each time: a page that kept the old one and
     // painted over it would be the second narrator this module removes
@@ -220,6 +225,66 @@ function main() {
     check(j.fold().hop.value === "dialing", "and a new generation takes over");
     check(hop.emit("up", { epoch: 2 }).stale === true, "after which the old one is stale forever");
     check(j.fold().hop.value === "dialing", "the new hop was not overwritten by the dead one's opinion");
+  }
+
+  // ---- 5b. route: two listeners in one channel, each with its own generation ----
+  {
+    const j = createJournal({ of: "slot-1" });
+    const fwd = j.writer("forward");
+    check(refusal(() => fwd.emit("listening", { ident: { target: "session" } })) === "journal:no-identity",
+      "a listening route must name where it listens");
+    check(refusal(() => fwd.emit("closed", { ident: {} })) === "journal:no-identity",
+      "a closed route must name which listener closed");
+    check(refusal(() => fwd.emit("listening", { ident: { target: "elsewhere", url: "http://127.0.0.1:1" } })) === "journal:not-a-target",
+      "a route is one of the two listeners, not an invented third");
+    check(
+      refusal(() => fwd.emit("listening", { ident: { target: "supervisor", url: "http://127.0.0.1:1", where: "x" } })) ===
+        "journal:not-this-channels",
+      "a route names only the listener, its url and the machine"
+    );
+
+    const sup = fwd.emit("listening", {
+      ident: { target: "supervisor", url: "http://127.0.0.1:40000", via: "me@far:22" },
+      cause: "opened",
+      epoch: 2,
+    });
+    const ses = fwd.emit("listening", {
+      ident: { target: "session", url: "http://127.0.0.1:40001", via: "me@far:22" },
+      cause: "opened",
+      epoch: 1,
+    });
+    check(sup && ses && sup.channel === "route" && ses.channel === "route", "both statements are the route channel");
+    const doc = j.fold();
+    check(doc.route.supervisor.value === "listening" && doc.route.supervisor.ident.target === "supervisor",
+      "the supervisor forward is kept under its target");
+    check(doc.route.session.value === "listening" && doc.route.session.ident.url === "http://127.0.0.1:40001",
+      "the session forward is kept beside it, not over it");
+    check(doc.unheard.join(",") === "viewer,hop,turn,binding,claim", "both listeners stated: nothing of route is unheard");
+
+    // the two generations are independent: closing the session route cannot touch the supervisor's
+    const stale = fwd.emit("closed", { cause: "released", ident: { target: "session" }, epoch: 0 });
+    check(stale.stale === true && stale.channel === "route:session" && stale.current === 1,
+      "an older session route generation is dropped, and names the listener it was about");
+    check(doc.route.supervisor.seq === sup.seq, "the other listener is never disturbed by it");
+    fwd.emit("closed", { cause: "released", ident: { target: "session" }, epoch: 1 });
+    fwd.emit("closed", { cause: "replaced", ident: { target: "supervisor" }, epoch: 2 });
+    check(j.fold().route.session.value === "closed" && j.fold().route.session.cause === "released",
+      "a released session forward says so");
+    check(j.fold().route.supervisor.cause === "replaced", "and a rebound supervisor forward names its replacement");
+
+    // routeGap: the one sentence about binding and its route, read from the fold
+    check(routeGap(null) === null, "no document, no gap");
+    check(routeGap(j.fold()) === null, "an unbound slot has no gap to report");
+    const b = j.writer("session");
+    b.emit("bound", { cause: "claimed", ident: { session: "s-9", where: "local" }, epoch: 1 });
+    check(routeGap(j.fold()) === "binding is bound for session s-9 and route:session is closed",
+      "a bound slot whose session route is closed is a gap, named by the two facts");
+    fwd.emit("listening", { cause: "opened", ident: { target: "session", url: "http://127.0.0.1:40001" }, epoch: 2 });
+    check(routeGap(j.fold()) === null, "once the session route is listening there is no gap");
+    const fresh = createJournal({ of: "slot-2" });
+    fresh.writer("session").emit("bound", { cause: "claimed", ident: { session: "s-10", where: "local" }, epoch: 1 });
+    check(routeGap(fresh.fold()) === "binding is bound for session s-10 and route:session has not been heard",
+      "a silent route is said to be unheard, not called closed");
   }
 
   // ---- 6. a subscriber's crash is not the actor's problem ----

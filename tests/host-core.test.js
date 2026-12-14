@@ -173,8 +173,11 @@ async function main() {
     assert.strictEqual(folds.length, 1, "one accepted fact, one push");
     assert.deepStrictEqual(folds[0][1].fold.binding.ident, { session: "s1", where: LOCAL_ID },
       "the binding names the session the supervisor handed back and the machine it runs on");
-    assert.deepStrictEqual(folds[0][1].fold.unheard, ["viewer", "hop", "turn", "claim"],
-      "the channels nobody has spoken about are unheard, not false");
+    assert.deepStrictEqual(
+      folds[0][1].fold.unheard,
+      ["viewer", "hop", "turn", "claim", "route:supervisor", "route:session"],
+      "the channels nobody has spoken about are unheard, not false"
+    );
     assert.deepStrictEqual(
       w.sent.filter(([ch]) => ch !== "journal:fold"),
       [["backend:base-changed", url]],

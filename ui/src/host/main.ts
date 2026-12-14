@@ -107,6 +107,10 @@ const hostCore = createHostCore({
 // the hop author's seam once: the tunnel finds the documents a hop belongs in,
 // and stays the only writer of `hop` (ui/src/host/ssh-tunnel.ts).
 tunnel.setJournalSource((hop) => hostCore.journalsOnHop(hop && hop.url ? String(hop.url) : null));
+// …and the forward author's: a local forward is ONE listener per machine and
+// serves every slot bound there, so its journal is found by EXECUTOR ID, not by
+// the URL a redial has already replaced.
+tunnel.setRouteJournalSource((info) => hostCore.routeJournals(info));
 
 // ---- what a failed run:* answer says ----------------------------------------
 //

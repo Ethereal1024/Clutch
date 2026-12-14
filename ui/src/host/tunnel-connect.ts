@@ -35,7 +35,18 @@ const {
   installComponents,
   remoteServingState,
 } = ctx.bootstrap;
-const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing, announceHop, noteOk } = ctx.lifecycle;
+const {
+  stopTunnel,
+  reopenForward,
+  notifyEnd,
+  startHealing,
+  stopHealing,
+  announceHop,
+  noteOk,
+  openSupervisorRoute,
+  closeSupervisorRoute,
+  closeSessionRoute,
+} = ctx.lifecycle;
 const startExecBridge = () => ctx.bridge.start();
 const stopExecBridge = () => ctx.bridge.stop();
 
@@ -645,6 +656,9 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
       // name its own hop makes every other hop's windows drop their claims
       const endedId = state.id;
       const endedUrl = state.currentUrl;
+      // the route facts die with the wire, before the target they name is gone
+      closeSupervisorRoute("hop-down");
+      for (const srv of state.sessionForwards) closeSessionRoute(srv, "hop-down");
       state.sshClient = null;
       state.target = null; // the host this hop belonged to went with it
       state.usedSecret = undefined; // …and so did how it authenticated
@@ -1066,6 +1080,10 @@ async function establishForwardAndHealth(localPort, client, secret = "") {
   });
   await listen(state.localSrv, localPort);
   tunnelLog(`[phase] local forward listening 127.0.0.1:${localPort} -> remote 127.0.0.1:${REMOTE_API_PORT}`);
+  // the supervisor route exists the moment the listener does — before the health
+  // gate, because "listening" is what the socket is doing, not what the far side
+  // answered (a gate that then fails closes it through stopTunnel, `hop-down`)
+  openSupervisorRoute("http://127.0.0.1:" + localPort);
   // Nothing for the plugin path here: it is installed by the first claim of a
   // session on this hop (ui/plugin-link.js offer, from main.js's api:base).
   const up = await waitForServer("http://127.0.0.1:" + localPort + "/api/health", CONNECT_TIMEOUT_MS);

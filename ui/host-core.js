@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/host-core.ts and run `npm run build:host`.
-// source sha256: 4e93c7a1b1e93a01d596780297ae55b97d14ed89dd3eee9ed591d3267d5f4489
+// source sha256: 932aade54f9c84825627f2b3ed1bb299a6a64314fc997e49b281a7378fd64691
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -113,6 +113,25 @@ function createHostCore(deps) {
             if (!wb || !wb.remote)
                 continue;
             if (url && wb.tunnelUrl && wb.tunnelUrl !== url)
+                continue;
+            out.push(row.journal);
+        }
+        return out;
+    }
+    // The journals of the slots riding one MACHINE — the forward author's own
+    // recipient list (journal.ts `route`). By executor id, never by URL: after a
+    // redial the old URL names the dead port the new listener replaced, so a route
+    // fact filtered by url would reach nobody exactly when it matters. `info.via` is
+    // the tunnelId of the listener's hop; `wb.executor` holds the same key.
+    function routeJournals(info) {
+        if (!info || info.target !== "supervisor" || !info.via)
+            return [];
+        const out = [];
+        for (const row of journals.values()) {
+            const wb = windowBackends.get(row.key);
+            if (!wb || !wb.remote)
+                continue;
+            if (wb.executor !== info.via)
                 continue;
             out.push(row.journal);
         }
@@ -557,10 +576,10 @@ function createHostCore(deps) {
     // that proved it is alive, an error for a start). A forward that arrives AFTER
     // the deadline serves nobody and is closed here instead of being leaked.
     const FORWARD_DEADLINE_MS = Number(clocks.forwardMs) > 0 ? Number(clocks.forwardMs) : 20000;
-    async function forwardWithin(ex, port, ms = FORWARD_DEADLINE_MS) {
+    async function forwardWithin(ex, port, journal = null, ms = FORWARD_DEADLINE_MS) {
         let timer = null;
         let won = false;
-        const ask = Promise.resolve().then(() => ex.forward(port));
+        const ask = Promise.resolve().then(() => ex.forward(port, journal));
         const deadline = new Promise((_res, reject) => {
             timer = setTimeout(() => reject(new Error(`the forward had not opened within ${Math.round(ms / 1000)} s`)), ms);
             if (timer && typeof timer.unref === "function")
@@ -632,7 +651,7 @@ function createHostCore(deps) {
             return { error: res.error };
         let fwd;
         try {
-            fwd = await forwardWithin(ex, res.port);
+            fwd = await forwardWithin(ex, res.port, journalFor(wc, slotId));
         }
         catch (e) {
             log(`[backend] slot ${key} session ${res.sessionId} forward failed: ${(e && e.message) || e}`);
@@ -694,7 +713,7 @@ function createHostCore(deps) {
             return { verdict: "gone" };
         let fwd;
         try {
-            fwd = await forwardWithin(ex, existing.sessionPort);
+            fwd = await forwardWithin(ex, existing.sessionPort, journalFor(wc, slotId));
         }
         catch (e) {
             const why = wire.describe(e);
@@ -1319,6 +1338,7 @@ function createHostCore(deps) {
         // author writes through, and the session id a claim has to name
         journalFor,
         journalsOnHop,
+        routeJournals,
         sessionIdFor,
         slotStatus,
         // how many live claims this host holds (diagnostics and tests)

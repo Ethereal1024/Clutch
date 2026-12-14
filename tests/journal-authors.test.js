@@ -29,14 +29,15 @@ const ROOT = path.join(__dirname, "..");
 // ---- the table, quoted so a diff to it is a diff to this file -----------------
 //
 // Written out rather than derived: a test that describes the table from the
-// table would agree with any edit to it. These are the five facts and their one
-// author each, and adding a sixth is a decision that has to be argued here.
+// table would agree with any edit to it. These are the six facts and their one
+// author each, and adding a seventh is a decision that has to be argued here.
 const EXPECTED_AUTHORS = {
   viewer: "page", //   whether the page is watching
   hop: "tunnel", //    whether the socket to the session machine is up
   turn: "loop", //     whether a turn is open, and how it ended
   binding: "session", // WHICH session this window is talking to
   claim: "lock", //    who holds the .clc write claim
+  route: "forward", // whether the local forward is listening, and why it closed
 };
 
 // Only ACTS. Every word below is something its author does (or checks by
@@ -48,6 +49,7 @@ const EXPECTED_VOCABULARY = {
   turn: ["opened", "stepped", "closed"],
   binding: ["bound", "unbound"],
   claim: ["acquired", "released"],
+  route: ["listening", "closed"],
 };
 
 // The closer's own answer to "who closed it", per channel.
@@ -57,6 +59,7 @@ const EXPECTED_CAUSES = {
   turn: ["user_message", "step", "final"],
   binding: ["claimed", "replaced", "released"],
   claim: ["run", "released", "expired"],
+  route: ["opened", "released", "replaced", "hop-down"],
 };
 
 // What an entry may be identified BY, per channel: the identity is how a reader
@@ -67,6 +70,7 @@ const EXPECTED_IDENTITY = {
   turn: ["status"],
   binding: ["session", "where"],
   claim: ["session", "slot", "project"],
+  route: ["target", "url", "via"],
 };
 
 // An act that would otherwise leave its subject unnamed.
@@ -74,6 +78,8 @@ const EXPECTED_REQUIRED = {
   "binding:bound": ["session"],
   "claim:acquired": ["session", "project"],
   "turn:closed": ["status"],
+  "route:listening": ["target", "url"],
+  "route:closed": ["target"],
 };
 
 // agent/events.py FinalEvent.status, quoted — the journal may not invent an
@@ -112,6 +118,7 @@ const SITE = {
   loop: ["ui/src/host/run.ts"],
   session: ["ui/src/host/host-core.ts"],
   lock: ["ui/src/host/run-session.ts"],
+  forward: ["ui/src/host/tunnel-lifecycle.ts"],
 };
 
 // every source tree that could speak for a window
@@ -134,14 +141,14 @@ function rel(full) {
 }
 
 function main() {
-  // ---- 1. five facts, one author each, and no sixth ----
+  // ---- 1. six facts, one author each, and no seventh ----
   {
     check(
       JSON.stringify(AUTHORS) === JSON.stringify(EXPECTED_AUTHORS),
-      "the author table is exactly the five facts and their authors"
+      "the author table is exactly the six facts and their authors"
     );
-    check(Object.keys(AUTHORS).length === 5, "five channels, no more");
-    check(new Set(Object.values(AUTHORS)).size === 5, "and five distinct authors (the bijection)");
+    check(Object.keys(AUTHORS).length === 6, "six channels, no more");
+    check(new Set(Object.values(AUTHORS)).size === 6, "and six distinct authors (the bijection)");
 
     const derived = Object.keys(AUTHORS).map((channel) => ({ channel, author: AUTHORS[channel] }));
     check(JSON.stringify(CHANNELS) === JSON.stringify(derived), "CHANNELS is derived from the table, not kept beside it");
@@ -187,8 +194,18 @@ function main() {
     const exports = Object.keys(require("../ui/journal.js")).sort();
     check(
       JSON.stringify(exports) ===
-        JSON.stringify(["AUTHORS", "CAUSES", "CHANNELS", "IDENTITY", "REQUIRED", "TURN_STATUS", "VOCABULARY", "createJournal"]),
-      "the module exports the tables and the factory, and nothing else (no second way in)"
+        JSON.stringify([
+          "AUTHORS",
+          "CAUSES",
+          "CHANNELS",
+          "IDENTITY",
+          "REQUIRED",
+          "TURN_STATUS",
+          "VOCABULARY",
+          "createJournal",
+          "routeGap",
+        ]),
+      "the module exports the tables, the factory and the gap reading, and nothing else (no second way in)"
     );
     check(typeof createJournal === "function", "createJournal is the factory");
     check(typeof createJournal({ of: "slot-1" }).fold === "function", "and a journal folds");

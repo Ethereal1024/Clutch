@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-core.ts and run `npm run build:host`.
-// source sha256: c8ead7f0cd4a9d6b56dcd746b2d2c4ce2f6f6fa6d4abaddcd68b2e232412b47a
+// source sha256: 7c8595e604182b1a15eafd07db60ca662adc03a68d39dcd5ba6fd14746db17d7
 
 "use strict";
 // the tunnel's state object, its wire constants, and the log every phase writes to
@@ -50,6 +50,11 @@ function createTunnelState(id = null, pinned = false) {
         // a picker switch share the one answer.
         target: null,
         localSrv: null,
+        // The supervisor forward that is LISTENING on this hop right now, as the
+        // `forward` author last stated it: { url, via, epoch } or null. It is kept on
+        // the state so a teardown (stopTunnel, a wire death) can say which route it
+        // closed, with the machine it served, even after state.target is gone.
+        routeOpen: null,
         sftpHandle: null,
         sftpUnavailable: false, // the current host has no SFTP subsystem: use exec uploads
         currentUrl: null,

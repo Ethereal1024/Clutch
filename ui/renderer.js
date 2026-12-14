@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: f56ff97d64142bf1f08c7b24cbc305b6cc920ffd7fb6190502fe7f97d8169764
+// sources sha256: cf0e445eb20a8f3780f26f13071f1dd38a408551839f5b00e2d6b5e156103194
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -9034,9 +9034,11 @@
   }
 
   // src/renderer/journal-view.ts
-  var ORDER = ["viewer", "hop", "turn", "binding", "claim"];
-  function saidOf(channel, entry) {
-    if (!entry) return { channel, heard: false, said: "not heard", title: channel + ": not heard" };
+  var ORDER = ["viewer", "hop", "route", "turn", "binding", "claim"];
+  var ROUTE_TARGETS = ["supervisor", "session"];
+  function saidOf(channel, entry, label) {
+    const name = label || channel;
+    if (!entry) return { channel: name, heard: false, said: "not heard", title: name + ": not heard" };
     const parts = [String(entry.value)];
     if (entry.cause) parts.push("(" + entry.cause + ")");
     const ident = entry.ident || {};
@@ -9045,19 +9047,30 @@
     const detail = [];
     if (ident.session) detail.push("session " + ident.session);
     if (ident.where) detail.push("on " + ident.where);
+    if (ident.url) detail.push("at " + ident.url);
+    if (ident.via) detail.push("via " + ident.via);
     if (ident.project) detail.push("project " + ident.project);
     if (ident.detail) detail.push(String(ident.detail));
     if (ident.slot) detail.push("slot " + ident.slot);
     return {
-      channel,
+      channel: name,
       heard: true,
       said,
-      title: channel + ": " + said + (detail.length ? "\n" + detail.join("\n") : "")
+      title: name + ": " + said + (detail.length ? "\n" + detail.join("\n") : "")
     };
   }
   function factsOf(fold) {
     const out = [];
-    for (const channel of ORDER) out.push(saidOf(channel, fold ? fold[channel] : null));
+    for (const channel of ORDER) {
+      if (channel === "route") {
+        for (const target of ROUTE_TARGETS) {
+          const entry = fold && fold.route ? fold.route[target] : null;
+          out.push(saidOf("route:" + target, entry, "route:" + target));
+        }
+        continue;
+      }
+      out.push(saidOf(channel, fold ? fold[channel] : null));
+    }
     return out;
   }
   function factsLine(fold) {

@@ -1,16 +1,17 @@
 // GENERATED FILE — do not edit; edit src/host/journal.ts and run `npm run build:host`.
-// source sha256: e18076810d129189534af48133bc3503158d8b9fea45ea77d4396dd4f7ed47b9
+// source sha256: 0e2c743afc816ef6cd8e3217afbd9270669528db62f217006220396118cee535
 
 "use strict";
 // The window's facts, AUTHORED — one narrator per fact, and a vocabulary that
 // cannot hold a conclusion.
 //
-// Five things are true of a window at any moment: whether its page is watching,
+// Six things are true of a window at any moment: whether its page is watching,
 // whether its hop is up, whether a turn is open, WHICH SESSION it is bound to,
-// and who holds the .clc write claim. Each of them is an ACT somebody performs:
-// the page hides itself, the tunnel closes its socket, the loop writes a durable
-// line, the session says its own id, the acquirer takes the lock. So each of
-// them already has an author, and an author knows what it did.
+// who holds the .clc write claim, and whether its LOCAL FORWARD is listening.
+// Each of them is an ACT somebody performs: the page hides itself, the tunnel
+// closes its socket, the loop writes a durable line, the session says its own
+// id, the acquirer takes the lock, the forward binds (or closes) a listener. So
+// each of them already has an author, and an author knows what it did.
 //
 // What this tree did instead was let BYSTANDERS narrate: a stream that went
 // quiet was read as "the server died" (sse-stream.ts, sseDegrade), a failed
@@ -80,6 +81,7 @@ const AUTHORS = {
     turn: "loop", // the loop writes the durable line that opens and closes a turn
     binding: "session", // the session says which session it is, in band
     claim: "lock", // the acquirer of the .clc write claim says it took it
+    route: "forward", // the local forward binds and closes its listener
 };
 const CHANNELS = Object.keys(AUTHORS).map((channel) => ({
     channel,
@@ -97,6 +99,7 @@ const VOCABULARY = {
     turn: ["opened", "stepped", "closed"],
     binding: ["bound", "unbound"],
     claim: ["acquired", "released"],
+    route: ["listening", "closed"],
 };
 // The closer's own answer to "who closed it" — the only question a socket's
 // owner can answer, and the reason a bystander never has to guess whether an
@@ -107,6 +110,9 @@ const CAUSES = {
     turn: ["user_message", "step", "final"],
     binding: ["claimed", "replaced", "released"],
     claim: ["run", "released", "expired"],
+    // opened / released (its owner let it go) / replaced (a rebind put a new
+    // listener on the same port) / hop-down (the hop ended and took it with it)
+    route: ["opened", "released", "replaced", "hop-down"],
 };
 // The identities an entry may carry, per channel — and no others. A claim that
 // names no session cannot be written (`claim.acquired` without `session` throws),
@@ -120,21 +126,32 @@ const IDENTITY = {
     turn: ["status"], // the durable `final`'s own word, quoted
     binding: ["session", "where"],
     claim: ["session", "slot", "project"],
+    // which listener (supervisor | session), the local url it serves, and the
+    // machine (tunnelId) it reaches — "listening where" without a verdict
+    route: ["target", "url", "via"],
 };
 // The turn's ending as the log writes it (agent/events.py FinalEvent.status).
 // Quoted, never invented: this file may not decide that a turn failed.
 const TURN_STATUS = ["completed", "error", "aborted"];
+// The two listeners a route channel holds at once: the hop's supervisor forward
+// and each slot's session forward. They have two lifetimes — a rebind replaces
+// the first, releasing a claim closes the second — so the document keeps one
+// statement per target instead of letting the newer one erase the older one.
+const ROUTE_TARGETS = ["supervisor", "session"];
 // the identities each act must carry, so the missing one is impossible to forget
 const REQUIRED = {
     "binding:bound": ["session"],
     "claim:acquired": ["session", "project"],
     "turn:closed": ["status"],
+    "route:listening": ["target", "url"],
+    "route:closed": ["target"],
 };
 // The tables ARE the design, so they are closed at load: without this a module
 // that requires the journal early could add the very conclusion the vocabulary
 // was built to forbid (`VOCABULARY.hop.push("lost")`) and every later reader
 // would inherit it. A "temporary" entry added that way is how the old tree grew
 // its six detectors.
+Object.freeze(ROUTE_TARGETS);
 for (const table of [AUTHORS, VOCABULARY, CAUSES, IDENTITY, REQUIRED, TURN_STATUS]) {
     Object.freeze(table);
     for (const value of Object.values(table)) {
@@ -175,6 +192,9 @@ function assertAct(channel, value, cause, ident) {
             throw fail("no-identity", `"${value}" on ${channel} must name its ${key}`);
         }
     }
+    if (channel === "route" && ROUTE_TARGETS.indexOf(ident && ident.target) < 0) {
+        throw fail("not-a-target", `a route is one of ${ROUTE_TARGETS.join(", ")}, not "${String(ident && ident.target)}"`);
+    }
 }
 // ---- the journal: an append-only total order, and a fold ----------------------
 //
@@ -199,12 +219,16 @@ function createJournal(opts = {}) {
         }
         const ident = o.ident || null;
         assertAct(channel, value, o.cause, ident);
-        const epoch = Number.isInteger(o.epoch) ? o.epoch : epochs.get(channel) || 0;
-        const current = epochs.get(channel) || 0;
+        // `route` is one channel with two listeners (the hop's supervisor forward and
+        // each slot's session forward): both live in the same document, keyed by the
+        // target the author names, so one closing never erases the other's statement
+        const key = channel === "route" ? "route:" + ident.target : channel;
+        const epoch = Number.isInteger(o.epoch) ? o.epoch : epochs.get(key) || 0;
+        const current = epochs.get(key) || 0;
         if (epoch < current)
-            return { stale: true, channel, epoch, current };
+            return { stale: true, channel: key, epoch, current };
         if (epoch > current)
-            epochs.set(channel, epoch);
+            epochs.set(key, epoch);
         seq += 1;
         const entry = Object.freeze({
             seq,
@@ -218,7 +242,7 @@ function createJournal(opts = {}) {
             epoch,
         });
         entries.push(entry);
-        last.set(channel, entry);
+        last.set(key, entry);
         const doc = fold();
         for (const fn of Array.from(subscribers)) {
             try {
@@ -254,6 +278,17 @@ function createJournal(opts = {}) {
     function fold() {
         const doc = { of, seq, at: entries.length ? entries[entries.length - 1].at : 0, unheard: [] };
         for (const c of CHANNELS) {
+            if (c.channel === "route") {
+                const routes = {};
+                for (const target of ROUTE_TARGETS) {
+                    const entry = last.get("route:" + target);
+                    routes[target] = entry || null;
+                    if (!entry)
+                        doc.unheard.push("route:" + target);
+                }
+                doc.route = Object.freeze(routes);
+                continue;
+            }
             const entry = last.get(c.channel);
             doc[c.channel] = entry || null;
             if (!entry)
@@ -277,4 +312,24 @@ function createJournal(opts = {}) {
         history: () => entries.slice(),
     };
 }
-module.exports = { AUTHORS, CHANNELS, VOCABULARY, CAUSES, IDENTITY, REQUIRED, TURN_STATUS, createJournal };
+// The gap between two authors, stated as what it is: the session says this
+// window is BOUND, and the forward that is supposed to carry it has not said its
+// session route is listening. This is a sentence about what has NOT been said —
+// never a verdict about the session — and it is a pure reading of the document,
+// so a caller that needs "is this slot bound without a route?" asks the fold
+// itself instead of re-reading `binding` and `route` in its own way.
+function routeGap(doc) {
+    if (!doc)
+        return null;
+    const binding = doc.binding;
+    if (!binding || binding.value !== "bound")
+        return null;
+    const route = doc.route && doc.route.session ? doc.route.session : null;
+    if (route && route.value === "listening")
+        return null;
+    const id = binding.ident && binding.ident.session ? " for session " + binding.ident.session : "";
+    if (!route)
+        return "binding is bound" + id + " and route:session has not been heard";
+    return "binding is bound" + id + " and route:session is " + route.value;
+}
+module.exports = { AUTHORS, CHANNELS, VOCABULARY, CAUSES, IDENTITY, REQUIRED, TURN_STATUS, createJournal, routeGap };

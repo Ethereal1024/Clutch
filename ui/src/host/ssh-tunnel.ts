@@ -302,6 +302,13 @@ module.exports = {
   // find the documents a hop belongs in (hostCore.journalsOnHop). Injected, not
   // required: see the note above sayHop.
   setJournalSource,
+  // the `route` author's seam: the local forward's own statements go to the
+  // slot documents bound to the machine the listener serves (hostCore.routeJournals)
+  setRouteJournalSource: (fn) => primaryTunnel().lifecycle.setRouteJournalSource(fn),
+  // a local executor's session listens on this machine already; its identity
+  // forward states that route itself through here (the one `forward` writer lives
+  // in tunnel-lifecycle, so the facade only delegates)
+  openSessionRoute: (...a) => primaryTunnel().lifecycle.openSessionRoute(...a),
   tunnelStatus: (...a) => primaryTunnel().lifecycle.tunnelStatus(...a),
   uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
   openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),

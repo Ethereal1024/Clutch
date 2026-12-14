@@ -100,8 +100,22 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => {} } = 
         }
         return local.wake();
       },
-      // the session listens on a port of THIS machine: nothing to forward
-      forward: async (port) => ({ localPort: port, close: () => {} }),
+      // the session listens on a port of THIS machine: nothing to forward — and
+      // that is still a ROUTE, so the document is told a session route is
+      // listening: "bound with no route" must mean something is wrong, not that
+      // this machine never needed a listener
+      forward: async (port, journal = null) => {
+        let close = null;
+        if (tunnel && typeof tunnel.openSessionRoute === "function") {
+          close = tunnel.openSessionRoute("http://127.0.0.1:" + port, LOCAL_ID, journal);
+        }
+        return {
+          localPort: port,
+          close: () => {
+            if (typeof close === "function") close();
+          },
+        };
+      },
     };
   }
 
@@ -148,7 +162,7 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => {} } = 
           return { ok: false, code: "unknown", error: `restarting ${id} failed: ${(e && e.message) || e}` };
         }
       },
-      forward: (port) => hop().lifecycle.openSessionForward(port),
+      forward: (port, journal = null) => hop().lifecycle.openSessionForward(port, journal),
     };
   }
 

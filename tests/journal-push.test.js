@@ -98,14 +98,17 @@ const folds = (w) => w.sent.filter(([ch]) => ch === "journal:fold").map(([, p]) 
 const other = (w) => w.sent.filter(([ch]) => ch !== "journal:fold");
 
 async function main() {
-  // 0. a slot nothing was said about: five nulls, no push
+  // 0. a slot nothing was said about: seven null readings, no push
   {
     const { core } = makeCore();
     const w = fakeWin(1);
     const journal = core.journalFor(w, "");
     const fold = journal.fold();
-    assert.deepStrictEqual(fold.unheard, ["viewer", "hop", "turn", "binding", "claim"],
-      "every channel is unheard before anybody speaks");
+    assert.deepStrictEqual(
+      fold.unheard,
+      ["viewer", "hop", "turn", "binding", "claim", "route:supervisor", "route:session"],
+      "every channel is unheard before anybody speaks"
+    );
     assert.strictEqual(fold.viewer, null, "unheard is null, never false");
     assert.deepStrictEqual(w.sent, [], "reading the document is not an event");
     assert.strictEqual(core.journalFor(w, ""), journal, "one slot, one journal");
@@ -129,26 +132,37 @@ async function main() {
     assert.strictEqual(pushed[0].fold.viewer.cause, "hidden", "and the cause the page named");
     assert.strictEqual(pushed[0].fold.of, "2::tab-1", "the document names the slot it belongs to");
 
-    // five authors, five facts, five pushes: the channel is the document, not a diff
+    // six authors, six facts, seven pushes (route holds two listeners): the
+    // channel is the document, not a diff
     const hop = journal.writer("tunnel").emit("down", { cause: "closed-by-peer", ident: { where: FAR_ID, detail: "ECONNRESET" } });
     const turn = journal.writer("loop").emit("closed", { cause: "final", ident: { status: "completed" } });
     const binding = journal.writer("session").emit("bound", { cause: "claimed", ident: { session: "s1", where: LOCAL_ID } });
     const claim = journal.writer("lock").emit("acquired", { cause: "run", ident: { session: "s1", slot: "tab-1", project: "/p" } });
-    assert.ok(hop && turn && binding && claim, "each author can state its own fact");
+    const supRoute = journal
+      .writer("forward")
+      .emit("listening", { cause: "opened", ident: { target: "supervisor", url: FAR_BASE, via: FAR_ID } });
+    const sesRoute = journal
+      .writer("forward")
+      .emit("listening", { cause: "opened", ident: { target: "session", url: "http://127.0.0.1:41001", via: FAR_ID } });
+    assert.ok(hop && turn && binding && claim && supRoute && sesRoute, "each author can state its own fact");
 
     pushed = folds(w);
-    assert.strictEqual(pushed.length, 5, "five facts, five pushes");
+    assert.strictEqual(pushed.length, 7, "seven facts, seven pushes");
     assert.deepStrictEqual(
       pushed.map((p) => p.seq),
-      [first.seq, hop.seq, turn.seq, binding.seq, claim.seq].sort((a, b) => a - b),
+      [first.seq, hop.seq, turn.seq, binding.seq, claim.seq, supRoute.seq, sesRoute.seq].sort((a, b) => a - b),
       "…in the order the authors spoke"
     );
     const last = pushed[pushed.length - 1].fold;
-    assert.deepStrictEqual(last.unheard, [], "after five authors nothing is unheard");
+    assert.deepStrictEqual(last.unheard, [], "after six authors nothing is unheard");
     assert.strictEqual(other(w).length, 0, "the journal pushes on ONE channel and nothing else");
     // the document is a FOLD: one entry per channel, not a log the page has to replay
-    assert.strictEqual(Object.keys(last).filter((k) => last[k] && last[k].channel).length, 5,
-      "five channels, one entry each");
+    const channels = Object.keys(last).filter((k) => last[k] && last[k].channel);
+    assert.strictEqual(channels.length, 5, "five single-entry channels, one entry each");
+    assert.strictEqual(last.route.supervisor.channel, "route", "and the route fold keeps the supervisor listener");
+    assert.strictEqual(last.route.supervisor.ident.target, "supervisor");
+    assert.strictEqual(last.route.session.channel, "route", "beside the session listener");
+    assert.strictEqual(last.route.session.ident.target, "session");
   }
 
   // 2. the vocabulary is enforced at the wire, not by convention
@@ -251,6 +265,29 @@ async function main() {
     assert.strictEqual(folds(a).at(-1).fold.hop.value, "up");
     assert.strictEqual(folds(b).at(-1).fold.hop.value, "up", "…and so was the other one");
 
+    // the forward author's recipient list: by MACHINE (executor id), never by
+    // the URL a redial has already replaced
+    assert.strictEqual(
+      core.routeJournals({ target: "supervisor", via: FAR_ID, url: "http://127.0.0.1:1" }).length,
+      2,
+      "the supervisor route reaches every slot bound to that machine"
+    );
+    assert.strictEqual(
+      core.routeJournals({ target: "supervisor", via: "me@other.example:22" }).length,
+      0,
+      "…and no slot bound to another machine"
+    );
+    assert.strictEqual(
+      core.routeJournals({ target: "supervisor", via: FAR_ID, url: "http://127.0.0.1:9999" }).length,
+      2,
+      "the recipient is the machine, not the URL a redial replaced"
+    );
+    assert.strictEqual(
+      core.routeJournals({ target: "session", via: FAR_ID }).length,
+      0,
+      "a session route goes to its own slot's journal, never to the machine's list"
+    );
+
     // …and the reach of the hop follows the CLAIM, not the journal's existence: a
     // tab that let its session go no longer rides the socket, so the socket's
     // next word is not its fact.
@@ -258,6 +295,11 @@ async function main() {
     const still = core.journalsOnHop(FAR_BASE);
     assert.strictEqual(still.length, 1, "one slot left on the hop");
     assert.strictEqual(still[0].of, "7::tab-a", "the one that still holds its claim");
+    assert.strictEqual(
+      core.routeJournals({ target: "supervisor", via: FAR_ID }).length,
+      1,
+      "and a released slot no longer rides the machine's listener"
+    );
   }
 
   // 7. a destroyed window is not pushed to
