@@ -889,3 +889,39 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 - supervisor 的 reap（`_stale`、`LEASE_DEFAULT_S = 120.0`）、`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 的归属、`stopServer()` 整机 pkill，照旧留着。
 
 现场验证仍然只能等下一次「运行中切后台超过 5 分钟再回来」：日志里应当看到自己的动作句后跟 `(<作者原话>)`，而不是 `the session it was using was reaped` 或 `a newer dial re-bound it`。
+
+## 26. supervisor 不再回答时，先恢复回答者，再问同一个问题（0.2.30）
+
+现场故障（`phone-659a55-2026-12-16T17-57-34-864Z.log` + `/tmp/clutch-server.log`）：手机冻结 6m27s，期间 supervisor 以 silent 301.4s reap 了会话 `f6f2dd921843`，43 秒后 `idle, exiting`。恢复后 heartbeat 经 forward 打到 supervisor 端口只得到 `other side closed`（没人可答），`rebindSessionBackend` 把 null 当作 doubt 保留 `bound` claim；之后每次重连都被旧 claim 的 `kept session (unreachable)` 挡住，恢复订阅的 `wireSignature` 只含 `hop|route:supervisor|binding`、不含 `route:session`，等满 120s 超时，用户只能退出重进。
+
+根因是把「supervisor 没回答」当成了关于会话的判决。supervisor 是唯一能回答会话的人；它 reap 掉会话再自己退出，就没人可问。而恢复链路只会等事实，从不去恢复这个回答者；heal 要 15s 一轮，重启又会被下一次冻结或 teardown 打断。
+
+### 先恢复回答者，再问同一个问题（`ui/src/host/host-core.ts`）
+
+- `startSessionOn`：`supBase` 改为 `let`，restart 成功后 `supBase = ex.base() || supBase` 再重试 start（原先 `ex.base() || supBase` 会把重启后可能已变化的地址换回旧值）。
+- `rebindSessionBackend`：heartbeat 返回 null（unreachable）且 `ex.restart` 可用时，先记 `session <id> could not be asked about (<why>); asking <ex.id> to recover its supervisor`，调一次 `ex.restart()`（异常包成 `{ok:false,code:"unknown",error}`）；成功则 `supBase = ex.base() || supBase` 并用**同一个问题**再问一次 `supervisorSessionHeartbeat`——第二次的 false（404）走既有 `gone` 路径，释放旧 claim、`binding unbound`、起新会话；仍为 null 则更新 doubt 的 why。restart 被拒（例如远端有 run）或仍无回答时保留 doubt，不起第二个会话，日志 `session <id> not asked again: <ex.id> was not recovered: <error>`。
+
+### 恢复 supervisor 是一个动作，不是一次重启（`tunnel-lifecycle.ts` / `executors.ts` / `ssh-tunnel.ts`）
+
+- `restartRemoteServer` 按 hop 单飞：原逻辑改名 `restartOnce()`，`restartInFlight` 让并发调用共享同一个 promise 并在结束后清理。heal 与一个等不到回答的 claim 可能同时发问，两个 stop/start 竞速会把第一个刚拉起来的 server 再杀掉。
+- 新增单飞 `recoverSupervisor()`（`recoverInFlight`）：先用 `remoteServingState(state.lastProbe || {}, HEAL_EXEC_MS)` 经 exec 问远端**自己**（一条 forward 不经过的路径）是 SERVING / WEDGED / DOWN，日志 `far side reports <verdict> (a claim could not ask its supervisor)`：
+  - `SERVING` / `UNMEASURABLE`：绝不 pkill，只 `reopenForward({kind:"closed"|"unknown"})`，成功 `{ok:true}`，失败 `{ok:false, code:"forward", error}`；
+  - `DOWN` / `WEDGED`：交 `restartRemoteServer()`（它自己的 `remoteRunsInFlight` 检查仍会在远端有 run 或问不到时返回 `{ok:false, code:"busy"}`）；
+  - 抛异常：`{ok:false, code:"wire", error}`。
+- `executors.ts` 的 tunnel executor `restart()` 优先调 `hop().lifecycle.recoverSupervisor()`，没有则回退 `restartRemoteServer()`（fake lifecycle 测试仍走旧路）。`ssh-tunnel.ts` facade 与 `tunnel-lifecycle.ts` 顶部导出/compatSurface 名称表加入 `recoverSupervisor`。
+
+### 钉住它的测试
+
+- `tests/host-core.test.js`：18 的 heartbeat base 断言更新为 `[FAR_BASE, FAR_BASE, "http://127.0.0.1:9999"]`（恢复后多问一次才换 hop），19 的 sid 断言更新为 `["s1","s1","s1"]`；新增 18b 模拟 reap 后 idle-exit（heartbeat 返回 null、`dropSlotForward`、`ensureSlotBackend`）：restart 恰好一次、`sessions.calls.started.length === 2`、binding session 变成 `s2`、日志含 `asking me@far.example:22 to recover its supervisor`。
+- `tests/tunnel-reconnect.test.js` 新增 6e-bis 覆盖 `recoverSupervisor`：(a) 远端 SERVING → `ok:true`、`started===0`、`stopped===0`（只修 forward，不杀 server）；(b) 远端 DOWN 且 idle → `ok:true`、`started===1`、`stopped>=1`；(c) 远端 `runs=1` → `{ok:false, code:"busy"}` 且 `stopped===0`、`started===0`（运行中的远端不碰）。
+
+### 验证
+
+`bash tmp/jssweep2.sh`：`passed=150 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；`python3 -m tests.release_graph_check` 全过；ui host 与 android host（用 ui 的 tsc）`--noEmit` 退出 0；`node build-host.js` / `build-renderer.js` / `android/build-host.js` 重建为 host 53 模块、renderer 39 模块、android 4 模块。
+
+### 这一版没改的
+
+- `wireSignature` 仍不含 `route:session`，`wireState` 在 `hop.value === "up"` 时直接返回 true：若 restart 被拒（远端有 run）或恢复后仍无回答，claim 会保留 `bound`，`claimBase` 仍可能白等满 120s 才报 `routeGap`。下一刀应让「binding 处于 doubt/unreachable」本身成为恢复会醒来的事实，或把 `route:session` 纳入签名。
+- 历史欠账照旧：`stopServer()` 整机 pkill、`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 归属、supervisor 的 reap/`silent 300s`、`tests/tunnel-reuse.test.js` fakeLifecycle 缺方法、页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 未改用 `journal.wordsOf`。
+
+现场验证等下一次「运行中切后台超过 5 分钟再回来」：日志应先出现 `session <id> could not be asked about (<why>); asking <ex> to recover its supervisor` 与 `far side reports …`，随后第二次 heartbeat 拿到 404 就释放旧 claim、起新会话；若远端已死且空闲则一次重启后同样拿到 404。不该再出现一直 `kept session (unreachable)` 直到 120s 超时。
