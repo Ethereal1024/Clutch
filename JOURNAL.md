@@ -842,3 +842,50 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 - supervisor 的 reap（`_stale`、`LEASE_DEFAULT_S = 120.0`）、`VERSION` 的两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 的归属，照旧留着。
 
 还是只能靠现场确认：下一次「运行中切后台超过 5 分钟再回来」是否还弹框。若还弹，要的是 `the tunnel did not serve this slot again within` / `the tunnel did not hand this slot a session within` / `the turn could not be resumed` 这三句里的哪一句，加上时间戳。
+
+## 25. 恢复只说自己做的事，wire 的事引用作者原话（第三刀：文案归作者）
+
+前两刀把「wire 在不在」变成了唯一的 fold 事实。但恢复链路的日志里还剩一批**没有作者的话**：`the session it was using was reaped`、`(a newer dial re-bound it)`。这两句都不是任何模块说过的，是恢复自己替 session / 梯子下的结论。这一版把这条规则做成机械的：**恢复只陈述自己做的动作（等、没等下来、续跑、没续跑），凡是关于 hop / forward / binding 的内容，一律引用事实源里作者自己的话。**
+
+### 作者的词与引用（`ui/src/host/journal.ts`）
+
+新增两个纯函数并导出：
+
+- `wordsOf(entry)`：把一个 fact 拼成作者原话 `value` + 可选 `" (cause)"` + 可选 `" [ident...]"`，ident 按 `status, session, where, url, via, project, slot, detail` 的固定顺序列出；**跳过 `target`**（route 的 target 已经由 `route:supervisor` / `route:session` 这行承担，重复写等于说两遍）。非字符串 value 或空 entry 返回 `null`。
+- `wireWords(doc)`：只取与 wire 有关的四条线——`hop`、`route:supervisor`、`route:session`、`binding`——输出 `"<channel> <words>"`，用 ` · ` 连接；**只有被说过的 channel 才出现**（没人说过就是缺席，不是 `unknown`）；四条全无返回 `null`，让调用方直接省掉括号而不是打印空括号。
+
+### 恢复里只有两种句子（`ui/src/host/outage.ts`）
+
+- `wireQuote(journal)`：`try journal.fold() → wireWords(doc)`，任何异常返回 `null`（不能回答的文档不是关于 wire 的事实）。
+- `withWire(sentence, journal)`：有引用就 `sentence (引用)`，没有就是 `sentence`。
+
+恢复自己的行为句保持原样并由恢复说：`waiting up to N s`、`the tunnel is serving again`、`the tunnel did not serve this slot again within N s; the turn was not resumed`、`the tunnel did not hand this slot a session within N s; the turn was not resumed`、`the turn was resumed after the outage`、`the turn could not be resumed`。所有陈述 wire 事实的句子末尾都过 `withWire`：
+
+- `untilServing` 的三句（开始等、回来、放弃）各带一份 `(<wire words>)`，引用的就是让它醒来/让它超时的那份文档；`waitForFact` 给的冻结退还句 `the engine was not running for X of the wait: the wire gets that time back` 不变。
+- `classifyFailure` 的 `where` 增加可选 `journal`，不可达那句变成 `the session could not be reached: <err> (<wire>)`；`fold` 抛错时退回裸句（测试钉住）。
+- `claimBase` 超时优先 `routeGap(journal.fold())`（bound + session route 没在听，这两条事实并排说出），没有 gap 形状时退回 `wireWords(journal.fold())`；代码里保留 `routeGap(journal.fold())` 字面量，shape 测试直接断言它。
+- `redriveAfterOutage` 的开场白不再推断 session 的下场：有近期冻结 span 说 `the engine was not running for <X>`，没有说 `the session answered nothing (<err>)`，整句拼接为 `<why>; re-binding and resuming the turn (<wire>)`。**删掉 `the session it was using was reaped`**（是否被 reap 只有 supervisor/session 自己知道，而且要由 fold 里的事实说）。
+- 两次 attempt 之间的那条也不再点名作者：`the session could not be reached under the turn: <msg>`（或 claim 没下来时 `the slot's claim was still refused under the turn: <msg>`），附带 `wireWords` 引用。**删掉 `(a newer dial re-bound it)`**——是谁换了 forward 不是恢复该猜的。
+
+### 两个 shell 把 slot 的文档交给分类器
+
+`ui/src/host/main.ts` 的 `runFailure` 现在把 `where.journal` 传给 `outage.classifyFailure`，且 `dropForward` 只在真的有 `winId` 时给；五处 `e.sender` 的 `runFailure` 调用、base lookup 的 catch、`ensureRunInstance` 的失败路径都传 `hostCore.journalFor(<wc/e.sender>, slotId)`（不能传假 `{id}`：`journalRow` 会用传入对象覆盖 `row.wc`）。`android/host/src/android-host.ts` 的 `runFailure` 同样在 `slotId` 是字符串时传 `hostCore.journalFor(window, slotId)`。两边都构建产物已重新生成（host 53 模块、renderer 39 模块、android 4 模块）。
+
+### 钉住它的测试
+
+- `tests/journal.test.js` 5b：`wordsOf({value:"closed", cause:"hop-down", ident:{target:"session"}}) === "closed (hop-down)"`（跳过 target）、`binding bound (claimed) [session s-9, where local]`、`wireWords(j.fold())` 拼出 `route:supervisor … · route:session … · binding …`、空文档/`null` 返回 `null`。
+- `tests/journal-authors.test.js`：导出清单加入 `wireWords` / `wordsOf`；作者的作者表与结论词黑名单照旧。
+- `tests/run-unreachable-test.js`：`sandbox()` 注入从真源码切出的 `wordsOf` / `wireWords` / `wireQuote` / `withWire`；classifier 用例断言不可达日志确实带 `(route:supervisor …)` 且 `fold` 抛错退回裸句；wire 用例断言三句等待/回来/放弃都引用作者原话（`route:supervisor closed (hop-down)`、`hop up (opened) [where …, detail …]` 等）；repair 用例新增「无 routeGap 时超时句退回 wireWords」与「有近期 span 时 why 句为 `the engine was not running for 6m 12s; re-binding and resuming the turn (<wire>)` 且全日志不含 `reaped` / `newer dial`」；shape 断言断言 `withWire(` 存在、旧结论短语不在源码里。`tests/resume-turn-test.js` 的 `run:state` 断言同步到带 journal 的 `runFailure` 形状（5 处计数不变）。
+
+### 验证
+
+`bash tmp/jssweep2.sh`：`passed=150 failed=0`；`python3 -m tests.release_graph_check` 全过；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；ui host 与 android host（用 ui 的 tsc）`--noEmit` 均退出 0；`node build-host.js` / `build-renderer.js` / `android/build-host.js` 重建后 `tests/host-built.test.js` 的 `--check` 通过。
+
+### 这一版没改的
+
+- **竞赛仍然只是被吸收，没有消除**：恢复仍可能在一条正在被重拨换掉的 hop 上 claim；事实一到就立刻重试已经做到，但要真正消除，得让 claim 的目标 hop 本身成为一个事实。
+- `strandClaim` 之后 binding 仍然说 `bound`（「不完整事实」仍在）；这一版只是让恢复把 `routeGap` 与 `wireWords` 并排引用出来。
+- 页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 仍是自己的一套 value+cause+ident 模板（它显示的仍是同一份 fold，但还没改用 `journal.wordsOf`）；刀 3 只收口了恢复链路的日志。
+- supervisor 的 reap（`_stale`、`LEASE_DEFAULT_S = 120.0`）、`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 的归属、`stopServer()` 整机 pkill，照旧留着。
+
+现场验证仍然只能等下一次「运行中切后台超过 5 分钟再回来」：日志里应当看到自己的动作句后跟 `(<作者原话>)`，而不是 `the session it was using was reaped` 或 `a newer dial re-bound it`。
