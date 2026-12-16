@@ -204,8 +204,10 @@ function main() {
           "VOCABULARY",
           "createJournal",
           "routeGap",
+          "wireWords",
+          "wordsOf",
         ]),
-      "the module exports the tables, the factory and the gap reading, and nothing else (no second way in)"
+      "the module exports the tables, the factory, the gap reading and the authors' own words, and nothing else (no second way in)"
     );
     check(typeof createJournal === "function", "createJournal is the factory");
     check(typeof createJournal({ of: "slot-1" }).fold === "function", "and a journal folds");

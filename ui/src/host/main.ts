@@ -138,8 +138,13 @@ function runFailure(err, where?): { ok: false; error: string; code: string | nul
   return outage.classifyFailure(err, {
     // only a failure to REACH the session drops the forward; the session's own
     // verdicts (project_mismatch, run_elsewhere, run_active) leave the claim alone
-    dropForward: where ? () => hostCore.dropSlotForward(where.winId, slotOf(where.slotId)) : null,
+    dropForward: where && where.winId != null
+      ? () => hostCore.dropSlotForward(where.winId, slotOf(where.slotId))
+      : null,
     say: (line) => tunnelLog(`[run] ${line}`),
+    // the wire's own words (journal.wireWords): the line quotes the forward and
+    // the tunnel instead of naming a cause nobody authored
+    journal: (where && where.journal) || null,
   });
 }
 
@@ -1079,7 +1084,7 @@ if (!app.requestSingleInstanceLock()) {
         currentBase = await hostCore.ensureSlotBackend(wc, slotId);
       } catch (err) {
         tunnelLog(`[run] base lookup failed for slot ${key}: ${err && err.message}`);
-        return runFailure(err);
+        return runFailure(err, { journal: hostCore.journalFor(wc, slotId) });
       }
       if (!currentBase) {
         // the one failure the page must treat as a lost session (it lands in
@@ -1153,7 +1158,7 @@ if (!app.requestSingleInstanceLock()) {
         return { inst: fresh };
       } catch (err) {
         tunnelLog(`[run] createSessionRun failed for slot ${key}: ${err && err.message}`);
-        const failure = runFailure(err, { winId, slotId });
+        const failure = runFailure(err, { winId, slotId, journal: hostCore.journalFor(wc, slotId) });
         return { error: failure.error, code: failure.code, owner: failure.owner };
       }
     }
@@ -1238,7 +1243,7 @@ if (!app.requestSingleInstanceLock()) {
         await got.inst.run.start(task);
         return { ok: true };
       } catch (err) {
-        return runFailure(err, { winId: e.sender.id, slotId });
+        return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
       } finally {
         got.inst.driving = false;
       }
@@ -1271,7 +1276,7 @@ if (!app.requestSingleInstanceLock()) {
         const result = await inst.run.step();
         return { ok: true, result };
       } catch (err) {
-        return runFailure(err, { winId: e.sender.id, slotId });
+        return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
       } finally {
         inst.driving = false;
       }
@@ -1301,7 +1306,7 @@ if (!app.requestSingleInstanceLock()) {
           throw err;
         }
       } catch (err) {
-        return runFailure(err, { winId: e.sender.id, slotId });
+        return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
       } finally {
         inst.driving = false;
       }
@@ -1345,7 +1350,7 @@ if (!app.requestSingleInstanceLock()) {
           throw err;
         }
       } catch (err) {
-        return runFailure(err, { winId: e.sender.id, slotId });
+        return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
       } finally {
         got.inst.driving = false;
       }
@@ -1373,7 +1378,7 @@ if (!app.requestSingleInstanceLock()) {
         // second wheel got on it.
         return { ok: true, result, driven: !!got.inst.driving };
       } catch (err) {
-        return runFailure(err, { winId: e.sender.id, slotId });
+        return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
       }
     });
 

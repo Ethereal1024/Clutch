@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/main.ts and run `npm run build:host`.
-// source sha256: d3480978e2f522c53cae7032582f606922e1bdd8a794ecf3534b938fdca08d3e
+// source sha256: 55103bf9cbf027aa7d362583a9714c321c5df3e90a639bb979670e96fddd1e0b
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -127,8 +127,13 @@ function runFailure(err, where) {
     return outage.classifyFailure(err, {
         // only a failure to REACH the session drops the forward; the session's own
         // verdicts (project_mismatch, run_elsewhere, run_active) leave the claim alone
-        dropForward: where ? () => hostCore.dropSlotForward(where.winId, slotOf(where.slotId)) : null,
+        dropForward: where && where.winId != null
+            ? () => hostCore.dropSlotForward(where.winId, slotOf(where.slotId))
+            : null,
         say: (line) => tunnelLog(`[run] ${line}`),
+        // the wire's own words (journal.wireWords): the line quotes the forward and
+        // the tunnel instead of naming a cause nobody authored
+        journal: (where && where.journal) || null,
     });
 }
 // What to do with the turn once its session has been re-bound after an outage is
@@ -994,7 +999,7 @@ else {
             }
             catch (err) {
                 tunnelLog(`[run] base lookup failed for slot ${key}: ${err && err.message}`);
-                return runFailure(err);
+                return runFailure(err, { journal: hostCore.journalFor(wc, slotId) });
             }
             if (!currentBase) {
                 // the one failure the page must treat as a lost session (it lands in
@@ -1071,7 +1076,7 @@ else {
             }
             catch (err) {
                 tunnelLog(`[run] createSessionRun failed for slot ${key}: ${err && err.message}`);
-                const failure = runFailure(err, { winId, slotId });
+                const failure = runFailure(err, { winId, slotId, journal: hostCore.journalFor(wc, slotId) });
                 return { error: failure.error, code: failure.code, owner: failure.owner };
             }
         }
@@ -1154,7 +1159,7 @@ else {
                 return { ok: true };
             }
             catch (err) {
-                return runFailure(err, { winId: e.sender.id, slotId });
+                return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
             }
             finally {
                 got.inst.driving = false;
@@ -1191,7 +1196,7 @@ else {
                 return { ok: true, result };
             }
             catch (err) {
-                return runFailure(err, { winId: e.sender.id, slotId });
+                return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
             }
             finally {
                 inst.driving = false;
@@ -1220,7 +1225,7 @@ else {
                 }
             }
             catch (err) {
-                return runFailure(err, { winId: e.sender.id, slotId });
+                return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
             }
             finally {
                 inst.driving = false;
@@ -1262,7 +1267,7 @@ else {
                 }
             }
             catch (err) {
-                return runFailure(err, { winId: e.sender.id, slotId });
+                return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
             }
             finally {
                 got.inst.driving = false;
@@ -1291,7 +1296,7 @@ else {
                 return { ok: true, result, driven: !!got.inst.driving };
             }
             catch (err) {
-                return runFailure(err, { winId: e.sender.id, slotId });
+                return runFailure(err, { winId: e.sender.id, slotId, journal: hostCore.journalFor(e.sender, slotOf(slotId)) });
             }
         });
         // tell every renderer the moment a tunnel dies, so it can drop a stale API

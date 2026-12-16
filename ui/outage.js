@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: 42cc53883f36407aa6036769a2819a9854d6c168c5b12dbae758078d875a396e
+// source sha256: 0110a4b24d303e3d8f7fe0fbc9a3654b2b412ae454a7c1d7c47b65623e5d5715
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -40,12 +40,36 @@ const mirrors = require("./mirrors");
 const loopWatch = require("./loop-watch");
 // the one sentence about "bound, and its session route is not listening" — read
 // from the same fold this recovery waits on, so the log names the two facts
-// instead of guessing a cause
-const { routeGap } = require("./journal");
+// instead of guessing a cause — and the authors' own words for the wire, which
+// every sentence about somebody else's fact quotes (see wireQuote/withWire)
+const { routeGap, wireWords } = require("./journal");
 // the socket's own codes count as "could not reach it" wherever they arrive: the
 // list lives in ui/mirrors.js beside the classifier that needs the same
 // distinction, so the two cannot disagree about what a socket failure looks like.
 const { NET_CODES, looksLikeNetwork } = mirrors;
+// ---- a fact about the wire is QUOTED, never paraphrased -----------------------
+//
+// This recovery performs two acts of its own — it waits, and it resumes (or does
+// not) — and those it states in its own voice. Everything it says about the hop,
+// the forward or the binding is somebody else's fact, and the module that owns
+// that fact has already put it into words (journal.wireWords). So the rule here
+// is mechanical: the sentence says what THIS module did, and the parens beside it
+// carry the authors' words. That is how "the session it was using was reaped"
+// (a conclusion no actor ever wrote) stops being expressible in this file: no
+// sentence below names a cause the document did not state.
+function wireQuote(journal) {
+    try {
+        const doc = journal && typeof journal.fold === "function" ? journal.fold() : null;
+        return wireWords(doc);
+    }
+    catch (e) {
+        return null; // a document that cannot answer is not a fact about the wire
+    }
+}
+function withWire(sentence, journal) {
+    const said = wireQuote(journal);
+    return said ? `${sentence} (${said})` : sentence;
+}
 // A failure with no HTTP status and no code the loop invented is a failure to
 // REACH the session, not a verdict about the turn. undici says only "fetch
 // failed" and hangs the socket's own words off `cause`; a shell that wrapped one
@@ -78,7 +102,9 @@ function resumeMove(state) {
     return phase === "idle" ? "run" : "drive";
 }
 // The answer a failed send gets. `where` is the shell's: a function that drops
-// this slot's dead forward, and a function that writes the shell's log line.
+// this slot's dead forward, a function that writes the shell's log line, and the
+// slot's journal so the line quotes what the wire's authors said instead of
+// describing the socket in the classifier's own words.
 //
 //   * a transport failure → `no_session`, and the claim's dead forward is
 //     dropped so the next claim re-binds the SAME session through the live hop
@@ -96,8 +122,9 @@ function classifyFailure(err, where) {
                 /* a forward that cannot be dropped changes the next claim, not this answer */
             }
         }
-        if (where && typeof where.say === "function")
-            where.say(`the session could not be reached: ${error}`);
+        if (where && typeof where.say === "function") {
+            where.say(withWire(`the session could not be reached: ${error}`, where && where.journal));
+        }
         return { ok: false, error, code: "no_session", owner: null };
     }
     return { ok: false, error, code: (err && err.code) || null, owner: (err && err.owner) || null };
@@ -329,14 +356,14 @@ async function untilServing(journal, say, loop) {
     if (state !== false)
         return true;
     const seconds = Math.round(HOP_PATIENCE_MS / 1000);
-    say(`the tunnel is not serving this slot yet; waiting up to ${seconds} s for it to come back`);
+    say(withWire(`the tunnel is not serving this slot yet; waiting up to ${seconds} s for it to come back`, journal));
     const startedAt = Date.now();
     const woke = await waitForFact(journal, (doc) => wireState(doc) === true, loop, startedAt, HOP_PATIENCE_MS, (line) => say(line));
     if (woke) {
-        say("the tunnel is serving again");
+        say(withWire("the tunnel is serving again", journal));
         return true;
     }
-    say(`the tunnel did not serve this slot again within ${seconds} s; the turn was not resumed`);
+    say(withWire(`the tunnel did not serve this slot again within ${seconds} s; the turn was not resumed`, journal));
     return false;
 }
 // The recovery for a turn that was already open when its session was reaped.
@@ -385,19 +412,22 @@ async function redriveAfterOutage(opts) {
     if (!unreachableSession(err))
         return null;
     // name the platform when the watcher can: a sentence that says "the engine was
-    // not running for 6m 37s" is the difference between a mystery and a fact
+    // not running for 6m 37s" is the difference between a mystery and a fact. What
+    // happened to the far session in that span is NOT this file's to say — the
+    // session, the binding and the forward say it themselves, in the quotation the
+    // sentence ends with (withWire).
     let why = `the session answered nothing (${(err && err.message) || err})`;
     try {
         const spans = watch && typeof watch.shared === "function" ? watch.shared().spans() : [];
         const last = spans && spans.length ? spans[spans.length - 1] : null;
         if (last && Date.now() - last.to <= RECENT_SPAN_MS) {
-            why = `the engine was not running for ${watch.describe(last.ms)}: the session it was using was reaped`;
+            why = `the engine was not running for ${watch.describe(last.ms)}`;
         }
     }
     catch (e) {
         /* a watcher that cannot answer changes the wording, not the recovery */
     }
-    say(`${why}; re-binding and resuming the turn`);
+    say(withWire(`${why}; re-binding and resuming the turn`, journal));
     // The old instance must not look like a live driver to the builder: it is
     // driving a session that is gone, and both shells' builders REUSE a driving
     // instance instead of rebuilding it on the new base.
@@ -464,10 +494,11 @@ async function redriveAfterOutage(opts) {
             const woke = await waitForFact(journal, (doc) => wireSignature(doc) !== before, watch, startedAt, HOP_PATIENCE_MS, (line) => say(line));
             if (!woke) {
                 // the fold names the two facts instead of guessing a cause: bound, and its
-                // session route not listening (journal.routeGap)
+                // session route not listening (journal.routeGap) — or, when that gap is
+                // not the shape of it, the authors' own words about the wire (wireWords)
                 let gap = "";
                 try {
-                    const said = routeGap(journal.fold());
+                    const said = routeGap(journal.fold()) || wireWords(journal.fold());
                     if (said)
                         gap = ` (${said})`;
                 }
@@ -532,11 +563,14 @@ async function redriveAfterOutage(opts) {
         //   * a claim that was refused again after the wait — the hop came back but
         //     the slot's endpoint would not take a claim through it (the thirteenth).
         // Neither is the turn's verdict: a port that refuses a connection never carried
-        // this turn, and a claim nobody answered decided nothing about it.
-        say((e && e.claim
+        // this turn, and a claim nobody answered decided nothing about it. WHO moved
+        // the forward is not this file's to guess (it used to name another dial as the
+        // cause): the line quotes the error and the wire's own authors (withWire) and
+        // asks for a fresh base.
+        say(withWire((e && e.claim
             ? `the slot's claim was still refused under the turn: `
-            : `the slot's forward was replaced under the turn (a newer dial re-bound it): `) +
-            `${(e && e.message) || e}`);
+            : `the session could not be reached under the turn: `) +
+            `${(e && e.message) || e}`, journal));
     }
     // The second attempt claims again — both shells' `ensure` resolves the slot's
     // CURRENT base first (ensureSlotBackend), so it is handed the live forward

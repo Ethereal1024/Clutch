@@ -46,13 +46,24 @@ const OUTAGE_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "outage.
 const ANDROID_RUNS = fs.readFileSync(path.join(ROOT, "android", "host", "android-host.js"), "utf8"); // the phone
 const EVENTS = fs.readFileSync(path.join(ROOT, "ui", "src", "renderer", "render-events.ts"), "utf8");
 const { looksLikeNetwork, NET_CODES } = require(path.join(ROOT, "ui", "mirrors.js"));
+// the authors' own words, sliced from the fact source: a sentence about the wire
+// QUOTES them (journal.wireWords) instead of translating them, and the classifier
+// slice needs them the same way it needs the real mirrors list below
+const JOURNAL_SRC = fs.readFileSync(path.join(ROOT, "ui", "src", "host", "journal.ts"), "utf8");
+const WORDS_OF = slicer(JOURNAL_SRC).fnBody("wordsOf");
+const WIRE_WORDS = slicer(JOURNAL_SRC).fnBody("wireWords");
 
 // ---- 1. one classifier, and BOTH shells answer through it ----
 check(/const outage = require\("\.\/outage"\);/.test(MAIN) && /outage\.classifyFailure\(err, \{/.test(MAIN),
   "the desktop's runFailure IS ui/src/host/outage.ts's classifier — it names the window, the forward and the log line, and decides nothing itself");
-const sites = (MAIN.match(/return runFailure\(err, \{ winId: e\.sender\.id, slotId \}\)/g) || []).length;
+const sites = (MAIN.match(/return runFailure\(err, \{ winId: e\.sender\.id, slotId, journal: hostCore\.journalFor\(e\.sender, slotOf\(slotId\)\) \}\)/g) || []).length;
 check(sites === 5,
   "all five desktop run:* sends (start, step, drive, run, and the guarded stop path) answer a failed send through runFailure — no entry point keeps its own spelling of the code");
+check(
+  /journal: hostCore\.journalFor\(e\.sender, slotOf\(slotId\)\)/.test(MAIN) &&
+    /journal: typeof slotId === "string" \? hostCore\.journalFor\(window, slotId\) : null/.test(ANDROID_RUNS),
+  "…and both shells hand the classifier their slot's own journal, so the line quotes the wire's authors instead of describing the socket in its own words"
+);
 check(!/function unreachableSession|function resumeMove/.test(MAIN),
   "…and this shell keeps no copy of the classifier or of the resume rule: a copy is what let the phone ship without them");
 
@@ -105,6 +116,8 @@ global.mirrors = { NET_CODES, looksLikeNetwork }; // the real list, from the sam
 const api = (0, eval)(
   runnableSnippet(
     "(function () {" +
+      "const wordsOf = " + WORDS_OF + ";\n" +
+      "const wireWords = " + WIRE_WORDS + ";\n" +
       CLASSIFIER +
       "\nreturn { unreachableSession, classifyFailure };\n})()"
   )
@@ -202,6 +215,47 @@ r = api.classifyFailure(new TypeError("fetch failed"), {
 check(r.code === "no_session",
   "a forward that could not be dropped changes the next claim, never the answer the page gets");
 
+// when the slot's journal is handed over, the sentence QUOTES the wire's authors
+// (journal.wireWords) instead of describing the wire in the classifier's own words
+// — and a document that cannot answer leaves the bare sentence, never a crash
+reset();
+const foldOfWire = {
+  fold: () => ({
+    hop: { value: "down", cause: "closed-by-wire", ident: { where: "me@far.example:22" } },
+    route: {
+      supervisor: { value: "closed", cause: "hop-down", ident: { target: "supervisor" } },
+      session: { value: "closed", cause: "hop-down", ident: { target: "session" } },
+    },
+    binding: { value: "bound", cause: "claimed", ident: { session: "s1", where: "me@far.example:22" } },
+  }),
+};
+r = api.classifyFailure(new TypeError("fetch failed"), {
+  dropForward: () => drops.push("dropped"),
+  say: (l) => logged.push(l),
+  journal: foldOfWire,
+});
+check(
+  logged.some(
+    (l) =>
+      l ===
+      "the session could not be reached: fetch failed (hop down (closed-by-wire) [where me@far.example:22] · route:supervisor closed (hop-down) · route:session closed (hop-down) · binding bound (claimed) [session s1, where me@far.example:22])"
+  ),
+  "the classifier says what IT answered and quotes the authors' words for the wire — hop, both routes and the binding, verbatim"
+);
+reset();
+r = api.classifyFailure(new TypeError("fetch failed"), {
+  say: (l) => logged.push(l),
+  journal: {
+    fold: () => {
+      throw new Error("no fold");
+    },
+  },
+});
+check(
+  r.code === "no_session" && logged.some((l) => l === "the session could not be reached: fetch failed"),
+  "a document that cannot answer is not a fact about the wire: the sentence stays bare instead of breaking the answer"
+);
+
 // ---- 3. a turn whose session was REAPED mid-flight: resume it, don't bury it ----
 //
 // Field report, 0.2.13/0.2.14 on a real phone: platform freezes (8m 57s, 6m 37s,
@@ -257,12 +311,15 @@ check((REPAIR.match(/await claimBase\(\)/g) || []).length === 2 &&
 // so the resume's first write met `connect ECONNREFUSED 127.0.0.1:44851` — and the
 // page drew the connection-lost dialog for a session that was serving. A port that
 // refuses a connection never carried this turn.
-check(/a newer dial re-bound it/.test(REPAIR) && /ensureSlotBackend|CURRENT base/.test(REPAIR),
-  "…and the second attempt is told to claim again (the slot's CURRENT base), because what the slot holds now is the newer dial's forward");
+check(!/a newer dial re-bound it/.test(REPAIR) && /withWire\(/.test(REPAIR) &&
+  /the session could not be reached under the turn: /.test(REPAIR) && /ensureSlotBackend|CURRENT base/.test(REPAIR),
+  "…and the second attempt is told to claim again (the slot's CURRENT base), without naming who moved the forward: the line quotes the error and the wire's authors, never a guessed dial");
 check(!/dropForward\(\)/.test(REPAIR.slice(REPAIR.indexOf("await attempt()"))),
   "…without dropping what the slot holds now: the live forward is the newer dial's, and dropping it would close the base the turn is about to use");
-check(/the session it was using was reaped/.test(REPAIR) && /the engine was not running for/.test(REPAIR),
-  "and the tunnel log names what happened — the platform's silence (loop-watch's span) and the reaping — instead of a bare 'fetch failed'");
+check(!/the session it was using was reaped/.test(REPAIR) &&
+  /the engine was not running for/.test(REPAIR) &&
+  /withWire\(`\$\{why\}; re-binding and resuming the turn`, journal\)/.test(REPAIR),
+  "and the tunnel log names what happened — the platform's silence (loop-watch's span) and the authors' words — with no invented reaping, instead of a bare 'fetch failed'");
 
 // The turn is RESUMED, never re-asked: run(task) appends the task as the turn's
 // next user_message (ui/src/host/run.ts), so re-asking after a mid-turn outage
@@ -303,7 +360,11 @@ const WAIT_FOR_FACT = slicer(OUTAGE_SRC).fnBody("waitForFact");
 // the freeze accounting both waits are built on (engine time, not wall time)
 const HELD = slicer(OUTAGE_SRC).fnBody("heldSince");
 // the sentence the giving-up line can end with: the fold names the two facts
-const GAP = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "journal.ts"), "utf8")).fnBody("routeGap");
+const GAP = slicer(JOURNAL_SRC).fnBody("routeGap");
+// the recovery's quotation helper: it says what THIS module did, then the authors'
+// own words for everything about the wire (journal.wireWords)
+const WIRE_QUOTE = slicer(OUTAGE_SRC).fnBody("wireQuote");
+const WITH_WIRE = slicer(OUTAGE_SRC).fnBody("withWire");
 // the real duration formatting: every span the host writes goes through this
 const DESCRIBE = slicer(fs.readFileSync(path.join(ROOT, "ui", "src", "host", "loop-watch.ts"), "utf8")).fnBody("describe");
 check(/function untilServing\(/.test(SERVING) && /HOP_PATIENCE_MS/.test(SERVING) &&
@@ -386,6 +447,10 @@ function sandbox({ patience = 1_000 } = {}) {
         "const freeze = async (ms) => { frozen += ms; clock += ms; for (const cb of Array.from(gapWatchers)) { try { cb(); } catch (e) {} } await flush(); };\n" +
         "const loopWatch = { describe: " + DESCRIBE + " };\n" +
         "const routeGap = " + GAP + ";\n" +
+        "const wordsOf = " + WORDS_OF + ";\n" +
+        "const wireWords = " + WIRE_WORDS + ";\n" +
+        "const wireQuote = " + WIRE_QUOTE + ";\n" +
+        "const withWire = " + WITH_WIRE + ";\n" +
         slicer(OUTAGE_SRC).fnBody("unreachableSession") +
         HELD +
         RESUME_MOVE +
@@ -395,7 +460,7 @@ function sandbox({ patience = 1_000 } = {}) {
         SERVING +
         REPAIR +
         "\nreturn { journal, heard, freeze, advance, flush, loop, clock: () => clock, " +
-        "listeners: () => listeners.size, timers: () => timers.length, " +
+        "listeners: () => listeners.size, timers: () => timers.length, loopWatch, " +
         "wireState, wireSignature, untilServing, redriveAfterOutage };\n})()"
     )
   );
@@ -514,13 +579,13 @@ async function wire() {
     says = [];
     const p = box.untilServing(box.journal, say, box.loop);
     await box.flush();
-    check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 120 s/.test(l)) && box.listeners() === 1,
-      "a route the document says is closed is waited on, with ONE subscription to the slot's own facts");
+    check(says.some((l) => /the tunnel is not serving this slot yet; waiting up to 120 s for it to come back \(route:supervisor closed \(hop-down\)\)/.test(l)) && box.listeners() === 1,
+      "a route the document says is closed is waited on, with ONE subscription to the slot's own facts — and the line quotes the route's own words instead of paraphrasing them");
     check(box.timers() === 1,
       "…and ONE deadline timer beside it: the recovery has no other clock running (no 500 ms ask, no second narrator)");
     box.heard(ROUTE_LISTENING);
-    check((await p) === true && says.some((l) => /the tunnel is serving again/.test(l)),
-      "…and the forward's own `listening` fact ends the wait at once, with the line that says it did");
+    check((await p) === true && says.some((l) => /the tunnel is serving again \(route:supervisor listening \(opened\) \[url http:\/\/127\.0\.0\.1:8891\]\)/.test(l)),
+      "…and the forward's own `listening` fact ends the wait at once, with the line that says it did, quoting the fact that ended it");
     check(box.listeners() === 0 && box.timers() === 0, "…leaving no subscription and no timer behind");
   }
 
@@ -531,10 +596,10 @@ async function wire() {
     says = [];
     const p = box.untilServing(box.journal, say, box.loop);
     await box.flush();
-    check(says.some((l) => /waiting up to 120 s/.test(l)), "a hop the document says is down is waited for, not charged to the turn");
+    check(says.some((l) => /waiting up to 120 s for it to come back \(hop down \(closed-by-wire\) \[where me@far\.example:22\]\)/.test(l)), "a hop the document says is down is waited for, not charged to the turn — and the hop's own words say so");
     box.heard(HOP_UP);
-    check((await p) === true && says.some((l) => /the tunnel is serving again/.test(l)),
-      "…and `hop up` is the fact that ends it (a dialling hop is the same answer: the socket is not there yet)");
+    check((await p) === true && says.some((l) => /the tunnel is serving again \(hop up \(opened\) \[where me@far\.example:22, detail me@far\.example:22\]\)/.test(l)),
+      "…and `hop up` is the fact that ends it (a dialling hop is the same answer: the socket is not there yet), quoted in the hop's own words");
   }
 
   // 6. never: bounded by the patience, and it says so
@@ -545,8 +610,8 @@ async function wire() {
     const p = box.untilServing(box.journal, say, box.loop);
     await box.flush();
     await box.advance(120_000);
-    check((await p) === false && says.some((l) => /the tunnel did not serve this slot again within 120 s; the turn was not resumed/.test(l)),
-      "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang, and the log says whose failure it was");
+    check((await p) === false && says.some((l) => /the tunnel did not serve this slot again within 120 s; the turn was not resumed \(hop down \(closed-by-wire\) \[where me@far\.example:22\]\)/.test(l)),
+      "a wire that does not come back inside the patience is given up on — the wait is bounded, not a hang, and the log ends with the hop's own words");
   }
 
   // 7. the tenth field report, driven: 30 s of patience and a 12 s freeze. Past the
@@ -644,8 +709,9 @@ async function repair() {
       "a turn whose forward was replaced mid-resume is resumed on the next attempt: the wire moved, the turn did not fail");
     check(w.ensures === 2 && w.rebases === 2 && w.drops === 1,
       `…with exactly one more claim and one more rebuild, and nothing dropped for the second (ensures=${w.ensures}, rebases=${w.rebases}, drops=${w.drops}) — the slot's live forward is the newer dial's`);
-    check(w.says.some((l) => /a newer dial re-bound it/.test(l)),
-      "…and the log says why a turn that was already being driven was driven again");
+    check(w.says.some((l) => /the session could not be reached under the turn: POST http:\/\/127\.0\.0\.1:44851\/api\/log: fetch failed/.test(l)) &&
+      !w.says.some((l) => /newer dial|re-bound it/.test(l)),
+      "…and the log says why a turn that was already being driven was driven again — quoting the attempt's own failure, naming no author of the move");
     check(w.says.some((l) => /the turn was resumed after the outage/.test(l)),
       "…and the resume itself is the line every other recovery writes");
   }
@@ -675,8 +741,9 @@ async function repair() {
     const out = await box.redriveAfterOutage(opts);
     check(out === null && w.ensures === 2 && w.rebases === 2,
       `a wire that refuses twice is given up on: two attempts, never a loop (ensures=${w.ensures}, rebases=${w.rebases})`);
-    check(w.says.filter((l) => /a newer dial re-bound it/.test(l)).length === 1,
-      "…with one line about the forward moving, not one per attempt");
+    check(w.says.filter((l) => /the session could not be reached under the turn/.test(l)).length === 1 &&
+      !w.says.some((l) => /newer dial|re-bound it/.test(l)),
+      "…with one line about the attempt meeting a moved wire, not one per attempt, and no guessed author for the move");
     check(w.says.some((l) => /the turn could not be resumed \(POST http:\/\/127\.0\.0\.1:44851/.test(l)),
       "…and the refusal that ended it is quoted, so the next report can be read without a session");
   }
@@ -793,6 +860,48 @@ async function repair() {
     await box.advance(200); // the 100 ms that were left, and no more
     check((await p) === null && w.ensures === 0 && w.says.filter((l) => /did not hand this slot a session/.test(l)).length === 1,
       "…and it still ends on that deadline, with the same one line — never resumed, never rebuilt against nothing");
+  }
+
+  // 5c. …and when the document's disagreement is not the binding/session shape
+  //     routeGap reads, the giving-up line still ends with the authors' own words
+  //     about the wire (journal.wireWords) instead of a bare sentence.
+  {
+    const box = sandbox({ patience: 1_000 });
+    box.heard(HOP_UP);
+    const { w, opts } = world(() => ({ steps: 1 }), { journal: box.journal, rebase: () => null });
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    await box.advance(1_000);
+    await p;
+    check(
+      w.says.some((l) =>
+        /the tunnel did not hand this slot a session within 1 s; the turn was not resumed \(hop up \(opened\) \[where me@far\.example:22, detail me@far\.example:22\]\)/.test(l)
+      ) && !w.says.some((l) => /binding is bound for session/.test(l)),
+      "…and when routeGap has nothing to say, the line quotes the wire's own authors instead of printing a bare sentence"
+    );
+  }
+
+  // 7. the why line names the span the engine was not running for, and quotes the
+  //    wire's authors instead of concluding what happened to the session (the
+  //    third cut: "the session it was using was reaped" was a guess nobody authored)
+  {
+    const box = sandbox({ patience: 1_000 });
+    box.heard(HOP_DOWN);
+    const watch = {
+      shared: () => ({ spans: () => [{ ms: 372_000, to: box.clock() - 1_000 }] }),
+      describe: box.loopWatch.describe,
+    };
+    const { w, opts } = world(() => ({ steps: 1 }), { journal: box.journal, rebase: () => null, watch });
+    const p = box.redriveAfterOutage(opts);
+    await box.flush();
+    await box.advance(1_000);
+    await p;
+    check(
+      w.says.some((l) =>
+        /the engine was not running for 6m 12s; re-binding and resuming the turn \(hop down \(closed-by-wire\) \[where me@far\.example:22\]\)/.test(l)
+      ) && !w.says.some((l) => /reaped|newer dial/.test(l)),
+      "…and the span the engine was not running for is the recovery's own statement, with the wire's authors quoted and no guessed fate for the session"
+    );
   }
 }
 

@@ -8,7 +8,7 @@
 //
 // Run: node tests/journal.test.js
 const { check, summary } = require("./harness.js");
-const { AUTHORS, VOCABULARY, CAUSES, IDENTITY, TURN_STATUS, createJournal, routeGap } = require("../ui/journal.js");
+const { AUTHORS, VOCABULARY, CAUSES, IDENTITY, TURN_STATUS, createJournal, routeGap, wordsOf, wireWords } = require("../ui/journal.js");
 
 // the error a call throws, as `journal:<code>` — the code IS the assertion: a
 // refusal that happens for the wrong reason (a TypeError, a typo) must not pass
@@ -285,6 +285,26 @@ function main() {
     fresh.writer("session").emit("bound", { cause: "claimed", ident: { session: "s-10", where: "local" }, epoch: 1 });
     check(routeGap(fresh.fold()) === "binding is bound for session s-10 and route:session has not been heard",
       "a silent route is said to be unheard, not called closed");
+
+    // wordsOf / wireWords: a fact quoted in its author's own words, never translated
+    check(wordsOf(null) === null, "no entry, no words to quote");
+    check(
+      wordsOf({ value: "closed", cause: "hop-down", ident: { target: "session" } }) === "closed (hop-down)",
+      "a route's words are its act and cause: the target is the line it is stated on, not part of the sentence"
+    );
+    check(
+      wordsOf(j.fold().binding) === "bound (claimed) [session s-9, where local]",
+      "the binding's words name the session and the machine it is bound on"
+    );
+    check(
+      wireWords(j.fold()) ===
+        "route:supervisor closed (replaced) · route:session listening (opened) [url http://127.0.0.1:40001] · binding bound (claimed) [session s-9, where local]",
+      "the wire's words are each HEARD channel in its author's words; an unheard channel is absent, not 'unknown'"
+    );
+    check(
+      wireWords(null) === null && wireWords({}) === null,
+      "a document that said nothing about the wire has no words — null, so a caller omits its quotation entirely"
+    );
   }
 
   // ---- 6. a subscriber's crash is not the actor's problem ----

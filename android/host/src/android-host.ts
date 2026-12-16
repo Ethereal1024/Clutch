@@ -497,6 +497,9 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       dropForward:
         typeof slotId === "string" ? () => hostCore.dropSlotForward(window.id, slotId) : null,
       say: (line) => log(`[run] ${line}`),
+      // the wire's own words (journal.wireWords): the line quotes the forward and
+      // the tunnel instead of naming a cause nobody authored
+      journal: typeof slotId === "string" ? hostCore.journalFor(window, slotId) : null,
     });
   }
 

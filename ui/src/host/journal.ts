@@ -351,4 +351,55 @@ function routeGap(doc) {
   return "binding is bound" + id + " and route:session is " + route.value;
 }
 
-module.exports = { AUTHORS, CHANNELS, VOCABULARY, CAUSES, IDENTITY, REQUIRED, TURN_STATUS, createJournal, routeGap };
+// ---- the author's own words, quoted ------------------------------------------
+//
+// A fact is an act its author performed, and its author already knows how to say
+// it: the value it used, the cause it named, and the "which one" a reader needs
+// to tell two acts apart (which session, which machine, which listener at which
+// url). That is the whole of a fact's sentence. So a bystander that has to mention
+// the fact REPEATS these words instead of translating them into a conclusion of
+// its own: "the session it was using was reaped" is a translation nobody
+// authored, while `binding unbound (released) [session s1]` is the session's own
+// word for what happened.
+//
+// The identity keys are the closed set the journal accepts (IDENTITY), in the
+// order a reader needs them. `target` is deliberately absent: a route's target is
+// the LINE the fact is stated on (`route:supervisor` / `route:session`), so
+// repeating it inside the words would name the listener twice.
+function wordsOf(entry) {
+  if (!entry || typeof entry.value !== "string") return null;
+  const ident = entry.ident || {};
+  let said = entry.value;
+  if (entry.cause) said += " (" + entry.cause + ")";
+  const bits = [];
+  for (const key of ["status", "session", "where", "url", "via", "project", "slot", "detail"]) {
+    if (ident[key] != null && ident[key] !== "") bits.push(key + " " + ident[key]);
+  }
+  if (bits.length) said += " [" + bits.join(", ") + "]";
+  return said;
+}
+
+// What the document says about the WIRE, in its authors' own words: the hop, its
+// supervisor listener, the slot's session listener, and the binding that names
+// the session and the machine it is on. Only channels that have been heard appear
+// — a channel nobody spoke about is absent, not "unknown" — and a document with
+// none of them answers null, so a caller can omit its quotation entirely instead
+// of printing an empty parenthesis.
+function wireWords(doc) {
+  if (!doc) return null;
+  const route = doc.route || {};
+  const rows = [
+    ["hop", doc.hop],
+    ["route:supervisor", route.supervisor],
+    ["route:session", route.session],
+    ["binding", doc.binding],
+  ];
+  const said = [];
+  for (const [channel, entry] of rows) {
+    const words = wordsOf(entry);
+    if (words) said.push(channel + " " + words);
+  }
+  return said.length ? said.join(" · ") : null;
+}
+
+module.exports = { AUTHORS, CHANNELS, VOCABULARY, CAUSES, IDENTITY, REQUIRED, TURN_STATUS, createJournal, routeGap, wordsOf, wireWords };

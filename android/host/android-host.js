@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: f6531c7daa00c9a2ab44b0af1858ebcd2cc731077e234b4486e69872dcc6cb9b
+// source sha256: 8f7a88ecca45567eb306c7aef614776ce1a20e2d9d2adef20616560ada6d9618
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -474,6 +474,9 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
         return outage.classifyFailure(err, {
             dropForward: typeof slotId === "string" ? () => hostCore.dropSlotForward(window.id, slotId) : null,
             say: (line) => log(`[run] ${line}`),
+            // the wire's own words (journal.wireWords): the line quotes the forward and
+            // the tunnel instead of naming a cause nobody authored
+            journal: typeof slotId === "string" ? hostCore.journalFor(window, slotId) : null,
         });
     }
     // The shell's half of ui/outage.ts's recovery: this app is ONE window (N5), so
