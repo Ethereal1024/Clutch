@@ -641,7 +641,7 @@ function createHostCore(deps) {
   async function startSessionOn(wc, slotId, ex) {
     const key = slotKey(wc.id, slotId);
     await ex.ready();
-    const supBase = ex.base();
+    let supBase = ex.base();
     if (!supBase) return { error: `no supervisor URL for ${ex.id}` };
     // The claiming window is named in ONE place — the supervisor client, which
     // sends (host, pid, start tick) with every session start, local or tunnelled
@@ -661,7 +661,8 @@ function createHostCore(deps) {
       log(`[backend] slot ${key} session start failed on ${ex.id} (${res.error}); asking ${ex.id} to restart`);
       const restarted = await ex.restart();
       if (restarted && restarted.ok) {
-        res = await sessions.supervisorSessionStart(ex.base() || supBase, { say: log });
+        supBase = ex.base() || supBase;
+        res = await sessions.supervisorSessionStart(supBase, { say: log });
         if (res.error) log(`[backend] slot ${key} session retry failed: ${res.error}`);
       } else if (restarted && restarted.error) {
         log(`[backend] slot ${key} not restarted: ${restarted.error}`);
@@ -716,7 +717,7 @@ function createHostCore(deps) {
     if (!existing || !existing.sessionId || !existing.sessionPort) {
       return { verdict: "gone" };
     }
-    const supBase = ex ? ex.base() : null;
+    let supBase = ex ? ex.base() : null;
     // the question can only be asked through a supervisor, and a claim whose
     // endpoint cannot name one is not one this client may replace on a guess
     if (!supBase) return { verdict: "doubt", why: "no-route" };
@@ -725,7 +726,39 @@ function createHostCore(deps) {
     // beat doubles as the re-claim: it re-arms the window contract the reaper
     // judges staleness by
     const doubt: any = {};
-    const alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId, { say: log, into: doubt });
+    let alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId, { say: log, into: doubt });
+    if (alive == null && ex && typeof ex.restart === "function") {
+      // The supervisor did not answer. That is silence about the SESSION only
+      // because the supervisor is the one who could answer it: a far supervisor
+      // that reaped a stale session and then idle-exited leaves nobody to ask,
+      // and keeping the claim on that silence left every later claim refusing
+      // "a second one was not started" until the app was restarted (the field:
+      // a 6m27s phone freeze, the supervisor reaped at 5m and idle-exited at
+      // 5m43s, and the reconnect hung on the dead claim for the rest of the
+      // session). Recover the endpoint first (re-open its forward, or restart a
+      // supervisor the far host proves is gone and idle), then ask the SAME
+      // question again: a 404 is the proof that releases the claim, an answer
+      // keeps it. A refusal (a run may be live there) or continued silence
+      // stands as doubt and starts no second session.
+      log(
+        `[backend] session ${existing.sessionId} could not be asked about (${doubt.why || "unreachable"}); ` +
+          `asking ${ex.id} to recover its supervisor`
+      );
+      let restarted: any = null;
+      try {
+        restarted = await ex.restart();
+      } catch (e) {
+        restarted = { ok: false, code: "unknown", error: (e && e.message) || String(e) };
+      }
+      if (restarted && restarted.ok) {
+        supBase = ex.base() || supBase;
+        const again: any = {};
+        alive = await sessions.supervisorSessionHeartbeat(supBase, existing.sessionId, { say: log, into: again });
+        if (alive == null && again.why) doubt.why = again.why;
+      } else if (restarted && restarted.error) {
+        log(`[backend] session ${existing.sessionId} not asked again: ${ex.id} was not recovered: ${restarted.error}`);
+      }
+    }
     // unreachable is not gone — and the reason it could not be asked is what a
     // report needs: a port with nothing behind it, a wire that stopped moving, a
     // hop that went away mid-question

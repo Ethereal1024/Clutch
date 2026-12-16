@@ -1009,6 +1009,72 @@ async function main() {
     );
   }
 
+  // ---- 6e-bis. a claim whose supervisor stopped answering asks the same
+  //      question the healer does: a far side that is still SERVING only needs
+  //      its forward repaired (never a pkill), a proven-dead one goes through
+  //      restartRemoteServer's idle check, and a refusal leaves it untouched ----
+  {
+    const http = require("http");
+    const { state } = require("../ui/tunnel-core");
+    const { recoverSupervisor } = hop.lifecycle;
+    const setWorld = (local) => {
+      state.sshClient = { end() {} };
+      state.localSrv = null;
+      state.lastProbe = probeFor();
+      state.lastStrategy = "pylibs";
+      state.lastHome = "/home/u";
+      state.currentUrl = `http://127.0.0.1:${local.address().port}`;
+      state.wasDisconnected = false;
+    };
+
+    // (a) the far server is alive: the answer itself is the evidence, never a restart
+    remote.reset({ bound: true, serving: true, version: VERSION });
+    const alive = http.createServer((req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok": true}');
+    });
+    await new Promise((r) => alive.listen(0, "127.0.0.1", r));
+    setWorld(alive);
+    const kept = await recoverSupervisor();
+    state.sshClient = null;
+    await new Promise((r) => alive.close(r));
+    check(kept.ok === true && remote.started === 0 && remote.stopped === 0,
+      "a far side that still SERVING gets its forward repaired, not its server pkilled");
+
+    // (b) the far server is proven gone and idle: restarted, and answers again
+    remote.reset({ bound: false, serving: false, version: VERSION });
+    const back = http.createServer((req, res) => {
+      if (!remote.started) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok": true}');
+    });
+    await new Promise((r) => back.listen(0, "127.0.0.1", r));
+    setWorld(back);
+    const restarted = await recoverSupervisor();
+    state.sshClient = null;
+    await new Promise((r) => back.close(r));
+    check(restarted.ok === true && remote.started === 1 && remote.stopped >= 1,
+      "a far side proven DOWN and idle is restarted once and answers again");
+
+    // (c) a run may be live there: refused, nothing touched
+    remote.reset({ bound: false, serving: false, version: VERSION });
+    remote.runs = 1;
+    const busy = http.createServer((req, res) => {
+      res.writeHead(503);
+      res.end();
+    });
+    await new Promise((r) => busy.listen(0, "127.0.0.1", r));
+    setWorld(busy);
+    const refused = await recoverSupervisor();
+    state.sshClient = null;
+    await new Promise((r) => busy.close(r));
+    check(refused.ok === false && refused.code === "busy" && remote.stopped === 0 && remote.started === 0,
+      "a far host that reports a run in flight is refused with code busy, and nothing is touched");
+  }
+
   // ---- 6f. the question itself: asked of the children, on their own ports ----
   //
   // A session child is started with `--port 0`, so only its own sockets know

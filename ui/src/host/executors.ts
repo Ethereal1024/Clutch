@@ -155,8 +155,14 @@ function createExecutors({ tunnel = null, local = null, log = (..._a) => {} } = 
         try {
           // the hop answers { ok, code, error }: a restart that REFUSED (the far
           // side may be running something) is a different fact from one that ran
-          // and did not recover, and the caller is told which
-          return await hop().lifecycle.restartRemoteServer();
+          // and did not recover, and the caller is told which. Where the hop can
+          // ask the far host before touching it (recoverSupervisor), a far side
+          // that is still SERVING gets its forward repaired instead of its
+          // server killed — restartRemoteServer is the fallback for a hop that
+          // only knows how to reboot.
+          const lc = hop().lifecycle;
+          if (lc && typeof lc.recoverSupervisor === "function") return await lc.recoverSupervisor();
+          return await lc.restartRemoteServer();
         } catch (e) {
           log(`[executor] restarting ${id} failed: ${(e && e.message) || e}`);
           return { ok: false, code: "unknown", error: `restarting ${id} failed: ${(e && e.message) || e}` };

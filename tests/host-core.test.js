@@ -581,10 +581,60 @@ async function main() {
     assert.strictEqual(sessions.calls.started.length, 1, "the returning hop keeps the session child it had");
     assert.deepStrictEqual(
       sessions.calls.heartbeats.map((h) => h.base),
-      [FAR_BASE, "http://127.0.0.1:9999"],
-      "the re-claim asked the supervisor through the hop that is up now",
+      [FAR_BASE, FAR_BASE, "http://127.0.0.1:9999"],
+      "the supervisor was asked, recovered, asked again — then the re-claim asked the supervisor through the hop that is up now",
     );
     assert.ok(again, "and the window is handed a live forward again");
+  }
+
+  // 18b. the supervisor that reaped the session then IDLE-EXITED: the heartbeat
+  //      gets silence (not 404), which neither keeps nor releases the claim. The
+  //      field report: after a 6m27s phone freeze the far supervisor had reaped
+  //      the session and exited; every reconnect answered "a second one was not
+  //      started" until the app was restarted. The endpoint is recovered first
+  //      (forward repaired or dead supervisor restarted), then the SAME question
+  //      is asked again — a 404 is the proof that releases the old claim and
+  //      starts its replacement.
+  {
+    const sessions = fakeSessions();
+    let down = false;
+    let restarts = 0;
+    let aliveAnswer = true;
+    sessions.supervisorSessionHeartbeat = async (base, sid) => {
+      sessions.calls.heartbeats.push({ base, sid });
+      if (down) return null;
+      return aliveAnswer;
+    };
+    const { core, state } = makeCore({
+      tunnel: { active: true, url: FAR_BASE },
+      over: {
+        sessions,
+        restartRemoteServer: async () => {
+          restarts++;
+          down = false;
+          aliveAnswer = false; // the fresh supervisor holds nothing of the old session
+          return { ok: true };
+        },
+      },
+    });
+    const w = fakeWin(181);
+    core.setSlotTarget(w.id, "tab", { kind: "executor", target: FAR });
+    const first = await core.ensureSlotBackend(w, "tab");
+    assert.ok(first, "the slot starts with a session");
+    const j = core.journalFor(w, "tab");
+    assert.strictEqual(j.fold().binding.ident.session, "s1");
+
+    down = true; // the supervisor reaped the session and idle-exited
+    core.dropSlotForward(w.id, "tab");
+    const second = await core.ensureSlotBackend(w, "tab");
+    assert.strictEqual(restarts, 1, "the silent supervisor is recovered once before the claim gives up");
+    assert.strictEqual(sessions.calls.started.length, 2, "the 404 after recovery replaces the reaped claim");
+    assert.ok(second, "and the slot is handed a live session again");
+    assert.strictEqual(j.fold().binding.ident.session, "s2", "the binding names the replacement, not the reaped session");
+    assert(
+      state.logs.some((l) => /asking me@far\.example:22 to recover its supervisor/.test(l)),
+      "the recovery is on the record: " + JSON.stringify(state.logs)
+    );
   }
 
   // 19. a claim whose machine cannot be ASKED never blocks the slot for good.
@@ -628,7 +678,7 @@ async function main() {
       "the far session it already had is re-bound, not replaced: only the stopgap was ever started");
     assert.deepStrictEqual(
       sessions.calls.heartbeats.map((h) => h.sid),
-      ["s1", "s1"],
+      ["s1", "s1", "s1"],
       "and it was asked about through the hop that is up now",
     );
     assert.strictEqual(localStops().length, 1, "this machine's stopgap session was released");

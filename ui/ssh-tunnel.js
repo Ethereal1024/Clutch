@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/ssh-tunnel.ts and run `npm run build:host`.
-// source sha256: add74c44e6821fa4a48cf348bc38dc2e4d9afa0d044a1b4eb2021ed37131ec59
+// source sha256: 24a84d9d5248d64d4845da6425bf22098ab4458768caca50933cf53ee9657064
 
 "use strict";
 // SSH tunnel (ssh2) to a remote clutch-server, embedded in the Electron main
@@ -318,5 +318,6 @@ module.exports = {
     uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
     openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),
     restartRemoteServer: (...a) => primaryTunnel().lifecycle.restartRemoteServer(...a),
+    recoverSupervisor: (...a) => primaryTunnel().lifecycle.recoverSupervisor(...a),
     chooseStrategy: (...a) => primaryTunnel().bootstrap.chooseStrategy(...a),
 };

@@ -313,5 +313,6 @@ module.exports = {
   uploadFileViaExec: (...a) => primaryTunnel().remote.uploadFileViaExec(...a),
   openSessionForward: (...a) => primaryTunnel().lifecycle.openSessionForward(...a),
   restartRemoteServer: (...a) => primaryTunnel().lifecycle.restartRemoteServer(...a),
+  recoverSupervisor: (...a) => primaryTunnel().lifecycle.recoverSupervisor(...a),
   chooseStrategy: (...a) => primaryTunnel().bootstrap.chooseStrategy(...a),
 };

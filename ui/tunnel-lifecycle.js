@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: 7328b5bc91ead91846616d78d43bd3b743b3a2a7b4ffd649b861c1e1a7da2ced
+// source sha256: 1ca8e1a84abde10da96d9a997d1e25ef0e614629a14340143410367309d18a19
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -440,7 +440,25 @@ function attach(ctx) {
     // over there was touched" and "I restarted it and it did not come back" are
     // different facts, and only one of them is worth saying "restart" about. The
     // refusal's own code ("busy") is what healRound announces.
+    // ONE restart at a time per hop: the healer and a claim whose supervisor stopped
+    // answering can both ask in the same breath, and two stops/starts racing each
+    // other would kill the server the first one just brought back. A second caller
+    // waits on the first answer instead of asking the far side again.
+    let restartInFlight = null;
     async function restartRemoteServer() {
+        if (restartInFlight)
+            return restartInFlight;
+        const run = restartOnce();
+        restartInFlight = run;
+        try {
+            return await run;
+        }
+        finally {
+            if (restartInFlight === run)
+                restartInFlight = null;
+        }
+    }
+    async function restartOnce() {
         if (!state.sshClient || !state.lastStrategy || !state.lastHome) {
             return {
                 ok: false,
@@ -486,6 +504,50 @@ function attach(ctx) {
         }
         noteOk("the far server was restarted and answers");
         return { ok: true };
+    }
+    // The supervisor did not answer a caller's question (a claim's heartbeat). That
+    // silence says nothing about the SESSION: the supervisor is the one who could
+    // answer, and a far supervisor that reaped a stale session and then idle-exited
+    // leaves nobody to ask at all. Recover the supervisor route before the caller
+    // gives up: ask the far host ITSELF over exec (a path the forward does not
+    // share) whether its server is SERVING, WEDGED, or DOWN. A serving (or
+    // unaskable — never proven dead) far side is not restarted; only this client's
+    // forward is re-opened. A proven-dead or wedged server goes through
+    // restartRemoteServer, which still refuses if a run may be in flight there.
+    // ONE recovery at a time: the healer may be asking the same question.
+    let recoverInFlight = null;
+    async function recoverSupervisor() {
+        if (recoverInFlight)
+            return recoverInFlight;
+        const run = (async () => {
+            try {
+                const verdict = await remoteServingState(state.lastProbe || {}, HEAL_EXEC_MS);
+                tunnelLog(`[heal] far side reports ${verdict} (a claim could not ask its supervisor)`);
+                if (verdict === "SERVING" || verdict === "UNMEASURABLE") {
+                    const ok = await reopenForward(verdict === "SERVING" ? { kind: "closed" } : { kind: "unknown" });
+                    if (ok)
+                        return { ok: true };
+                    return {
+                        ok: false,
+                        code: "forward",
+                        error: "the tunnel cannot reach a far side that is still serving",
+                    };
+                }
+                return await restartRemoteServer();
+            }
+            catch (e) {
+                tunnelLog("[heal] supervisor recovery failed: " + ((e && e.message) || e));
+                return { ok: false, code: "wire", error: "the tunnel could not be used (" + ((e && e.message) || e) + ")" };
+            }
+        })();
+        recoverInFlight = run;
+        try {
+            return await run;
+        }
+        finally {
+            if (recoverInFlight === run)
+                recoverInFlight = null;
+        }
     }
     // The health poll failed, but the far host reports its server SERVING (or
     // cannot be asked at all): the casualty is THIS client's own forward — a stale
@@ -747,6 +809,7 @@ function attach(ctx) {
         openSessionForward,
         reopenForward,
         restartRemoteServer,
+        recoverSupervisor,
         healOnce,
         startHealing,
         stopHealing,
@@ -771,6 +834,7 @@ module.exports = require("./tunnel-core").compatSurface("lifecycle", [
     "openSessionForward",
     "reopenForward",
     "restartRemoteServer",
+    "recoverSupervisor",
     "healOnce",
     "startHealing",
     "stopHealing",
