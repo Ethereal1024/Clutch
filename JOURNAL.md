@@ -805,3 +805,40 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 
 - **行为零变化**：`outage.ts` 的 `unreachableSession` / `classifyFailure` / `untilServing` / `claimBase` / `rebindSessionBackend` 一行没动，`routeGap` 还没有调用方。
 - 第二刀（恢复从「问」改成「订阅 `route`」）与第三刀（恢复文案归作者）留给后续版本；真机确认清单照旧：下一次切后台 >5 分钟若还弹框，要三句原话之一与时间戳。
+
+## 24. 恢复不再问，改为读（第二刀：事实源回答「wire 在不在」）
+
+§23 把 `route` 交给本地 forward，但还没有任何调用方：恢复仍然在**问**——问 executor 的 `status().active`（`serving()`）、每隔 `HOP_POLL_MS` 再问一次 claim（`claimBase` 的 sleep 循环）、以及从错误码猜 wire 的状态。三个模块各自持有一份超时，各自猜对方知道什么，所以日志只能描述「猜了几次」，不能描述「wire 说了什么」。
+
+这一版把恢复改成**订阅**。它只做两件事：读一次 fold 当作现在的事实，然后订阅，等事实变了再动。
+
+### 事实怎么读（`ui/src/host/outage.ts`）
+
+- `wireState(doc)` 只有三个答案：`true`（`binding: bound` 且 `route:session: listening`，或 `hop: up`，或 `route:supervisor: listening`）、`false`（`hop: down`/`dialing`，或 `route:supervisor: closed`）、`null`（**没有证据**：`!doc` 或三个 channel 全都没听说过）。`null` 不是 outage——沉默不是事实，这是整条链路上最容易搞反的一格。
+- `wireSignature(doc)` 是 `hop | route:supervisor | binding` 的紧致签名，**故意不含 `route:session`**：那个 listener 由本次 claim 自己打开，把它算进签名，每次被拒都会像「有新事实」而空转——那就是旧的轮询换了个名字。
+- `waitForFact(journal, wake, loop, startedAt, budgetMs, sayGap?)`：**一次** `journal.subscribe` + **一个** deadline timer（**不 unref**，否则进程空闲时定时器不会把事件循环叫醒）。订阅之后**立即再读一次 fold**，防止「读快照」与「挂订阅」之间落下的那条事实被漏掉。冻结的时间照旧退还：`the engine was not running for X of the wait: the wire gets that time back`。
+- `untilServing(journal, say, loop)`：没有 journal → 一次尝试（`true`）；`wireState` 为 `null` 或 `true` → 立刻继续；为 `false` → 说 `the tunnel is not serving this slot yet; waiting up to N s for it to come back`，等事实或超时，成功说 `the tunnel is serving again`，失败说 `the tunnel did not serve this slot again within N s; the turn was not resumed`。
+- `claimBase()`（`redriveAfterOutage` 内）：`startedAt` 在入口取一次；每轮先记签名 → `await rebase()`；成功就返回；**如果 ask 期间签名变了，这次拒绝已经是旧 wire 的判决，立刻再问一次，不等待**；否则 `waitForFact` 等签名变化再问；超时打印 `the tunnel did not hand this slot a session within N s; the turn was not resumed`，并在文档说得清时追加 ` (${routeGap(fold)})`——那句是 `binding is bound for session <id> and route:session is <value>`，把两个事实摆出来，而不是猜一个原因。没有 journal 时：**问一次就是答案**，同一句结束，不按时钟再问。
+- `redriveAfterOutage` 的 `serving?: () => boolean` 换成 `journal?: any`，其余（`err/payload/inst/watch/say/dropForward/rebase/ensure`）不变。`ui/src/host/main.ts` 与 `android/host/src/android-host.ts` 都传 `hostCore.journalFor(<slot>)`，并删掉 `executors.get(id).status()` 的检查。
+
+### 收件人按机器，不按 URL（`host-core.journalsOnHop`）
+
+`hop` 事实必须送达「这台机器上的 slot」，而重拨会换 URL。`journalsOnHop(hop?)` 因此按**机器**选收件人：`hop.id`（tunnel id）或 `hop.target`（host/user/port，`sameTarget` 补齐缺省的 22 口），对着 `wb.executor` / `wb.target` 比；**不看 URL**；`hop` 为 `null` 表示所有 remote slot；裸字符串按机器 id 处理（传 URL 字符串匹配 0 个，这是被钉住的错误用法）。
+
+### 测试按新机制重写，不是打补丁
+
+- `tests/run-unreachable-test.js`：`sandbox({patience})` 提供假时钟、假 timer 队列、假 journal（`fold`/`subscribe`/`heard`/`listeners()`/`timers()`）与假 loop（`suspendedSince`/`onGap`/`freeze`），然后切片装入**真实的** `unreachableSession` / `heldSince` / `resumeMove` / `wireState` / `wireSignature` / `waitForFact` / `untilServing` / `redriveAfterOutage`，`routeGap` 与 `loopWatch.describe` 用真的。wire 的 7 组用例全部由事实驱动（`bound + closed`、`hop dialing`、全是 `null` 时不算 outage 等）；repair 用例重写到 1–6，新增两组：ask 期间落事实 → **立刻**重试（不等待、也不产生一次「放弃」的日志）；freeze 不消耗 claimBase 的 deadline。shape 断言改成：源码里不得再出现 `.status()` / `sleep` / `HOP_POLL_MS` / `CLAIM_ASK_MAX_MS`，timer 不得 unref，签名里不得含 `route.session`。
+- `tests/journal-push.test.js` 第 6 段：改成 hop 对象投递，并新增「tunnel id 命名机器」「target 命名机器」「另一个 port 是另一台机器」「重拨换 URL 仍送达」「裸字符串是机器 id、URL 匹配 0」「null ＝ 所有机器」。
+
+### 验证
+
+`node tests/run-unreachable-test.js`、`journal`、`journal-authors`、`journal-push`、`journal-view`、`journal-route`、`host-core`、`ssh-tunnel`、`tunnel-reuse`、`host-built`、`run-session`、`android-assets` 全部 `all checks passed`；两个 `tsc --noEmit`（host / renderer）无输出；全量 `bash tmp/jssweep2.sh`：`passed=150 failed=0`；`python3 -m tests.release_graph_check` 全过；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`。
+
+### 这一版没改的
+
+- **第三刀没动**：恢复文案仍然由恢复自己写。`routeGap` 现在只是被**引用**进日志，作者（forward）还没有直接把「我在不在听」说成一句给用户看的话。
+- **竞赛仍未消除，只是被吸收**：恢复可能在一条正在被重拨换掉的 hop 上 claim。区别是现在**事实一到就立刻重试**，不再靠 sleep 撞时机；要真正消除，得让 claim 的目标 hop 本身成为一个事实。
+- `strandClaim` 之后 binding 仍然说 `bound`（那条「不完整事实」没改）；这一版只是让恢复在日志里用 `routeGap` 把两个事实并排说出来。
+- supervisor 的 reap（`_stale`、`LEASE_DEFAULT_S = 120.0`）、`VERSION` 的两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 的归属，照旧留着。
+
+还是只能靠现场确认：下一次「运行中切后台超过 5 分钟再回来」是否还弹框。若还弹，要的是 `the tunnel did not serve this slot again within` / `the tunnel did not hand this slot a session within` / `the turn could not be resumed` 这三句里的哪一句，加上时间戳。
