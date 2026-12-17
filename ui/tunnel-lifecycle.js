@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: 1ca8e1a84abde10da96d9a997d1e25ef0e614629a14340143410367309d18a19
+// source sha256: 510d685df1fc24d245d75fdc203a7ac8482ac405eeb0148e39b43dea1429eff7
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -106,7 +106,7 @@ function attach(ctx) {
     // nothing in them changed)
     const state = ctx.st;
     const { remoteExec } = ctx.remote;
-    const { startCommand, stopServer, remoteServingState, remoteRunsInFlight } = ctx.bootstrap;
+    const { startCommand, stopSupervisor, remoteServingState, remoteRunsInFlight } = ctx.bootstrap;
     const stopExecBridge = () => ctx.bridge.stop();
     // ---- the two listeners' statements (journal.ts `route`) --------------------
     //
@@ -420,21 +420,21 @@ function attach(ctx) {
     }
     // The far server's own restart — the one destructive move in this client.
     //
-    // `stopServer` is a `pkill` of every spelling of the server (the session
-    // children included: '[a]gent\.server'), so a restart during a live run ends
-    // that run, and the run's record then says "the host released this session while
-    // the run was in flight". The healer reaches this only when the far supervisor
-    // is DOWN or WEDGED — and a supervisor that crashed or idle-exited leaves its
-    // children running, so the moment this is most tempting is the moment it costs
-    // somebody's work.
+    // `stopSupervisor` is a `pkill` of the supervisor alone: every session child
+    // keeps running untouched, so a restart no longer kills a live run's process.
+    // What a restart DOES lose is the supervisor's in-memory session record: a
+    // client that reconnects after it would be handed 404 for a turn that is still
+    // working. So it still ASKS FIRST, and the question goes to the processes that
+    // can answer it: each session child serves `/api/health` with `in_flight`, the
+    // same field the supervisor itself reads before it stops a child. Not the
+    // supervisor: its sessions live in its memory and it has no verb that lists
+    // them, and here it is the very thing that is dead or wedged.
     //
-    // So it ASKS FIRST, and the question goes to the processes that can answer it:
-    // each session child serves `/api/health` with `in_flight`, the same field the
-    // supervisor itself reads before it stops a child. Not the supervisor: its
-    // sessions live in its memory and it has no verb that lists them, and here it is
-    // the very thing that is dead or wedged. Only a measured ZERO may be replaced
-    // unattended (see remoteRunsInFlight in tunnel-bootstrap for what "measured"
-    // means and why a doubt refuses).
+    // Only a measured run in flight refuses ("busy"). A child that could not be
+    // asked — a doubt — or a host that could not be asked at all does NOT refuse
+    // any more: the restart does not touch the children, and a pile of old wedged
+    // children from earlier weeks used to refuse every supervisor restart forever.
+    // The child kept running is still the only one that can answer for its run.
     //
     // The answer is a verdict, not a boolean: "I did not restart it, and nothing
     // over there was touched" and "I restarted it and it did not come back" are
@@ -467,20 +467,26 @@ function attach(ctx) {
             };
         }
         const live = await remoteRunsInFlight(state.lastProbe || {}, HEAL_EXEC_MS);
-        if (!live.measured || live.runs > 0 || live.doubt > 0) {
-            const error = !live.measured
-                ? `the far host could not be asked whether a run is live (${live.why}), so its server was not restarted`
-                : live.runs > 0
-                    ? `the far host reports a run in flight in ${live.runs} session${live.runs === 1 ? "" : "s"}, so its server was not restarted`
-                    : `the far host has ${live.doubt} session${live.doubt === 1 ? "" : "s"} that could not be asked whether a run is live, so its server was not restarted`;
+        if (live.measured && live.runs > 0) {
+            const error = `the far host reports a run in flight in ${live.runs} session${live.runs === 1 ? "" : "s"}, so its server was not restarted`;
             tunnelLog("[heal] " + error);
             return { ok: false, code: "busy", error };
         }
-        tunnelLog("[heal] nothing is running on the far side; restarting its server");
-        // stopServer proves the port came free: a restart that only *tries* to kill
-        // the old process reports "recovered" against the survivor that made the
+        if (!live.measured) {
+            tunnelLog(`[heal] the far host could not be asked whether a run is live (${live.why}); ` +
+                "restarting only its supervisor and leaving every session child untouched");
+        }
+        else if (live.doubt > 0) {
+            tunnelLog(`[heal] the far host has ${live.doubt} session${live.doubt === 1 ? "" : "s"} that could not be asked ` +
+                "whether a run is live; restarting only its supervisor and leaving every session child untouched");
+        }
+        else {
+            tunnelLog("[heal] nothing is running on the far side; restarting its supervisor");
+        }
+        // stopSupervisor proves the port came free: a restart that only *tries* to
+        // kill the old process reports "recovered" against the survivor that made the
         // heal necessary, since the survivor is what answers the health poll.
-        const stopped = await stopServer(state.lastProbe || {}, state.lastStrategy);
+        const stopped = await stopSupervisor(state.lastProbe || {}, state.lastStrategy);
         if (!stopped.ok) {
             tunnelLog(`[heal] port ${REMOTE_API_PORT} still held after the stop:\n` + stopped.diag);
             return {

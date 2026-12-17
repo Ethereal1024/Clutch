@@ -275,7 +275,7 @@ Module._load = function (request, parent, isMain) {
 };
 
 const hop = require("../ui/ssh-tunnel").bind({ parts: { remote: fakeTunnelRemote } });
-const { installServer, stopServerCmd, startCommand, parseProbe } = hop.bootstrap;
+const { installServer, stopServerCmd, stopSupervisorCmd, startCommand, parseProbe } = hop.bootstrap;
 
 const PROBE = {
   os: "Linux",
@@ -335,6 +335,23 @@ async function main() {
   check(
     /pkill -9 -f/.test(stopServerCmd("pylibs", "-9")),
     "the escalation signal reaches pkill (-9) when SIGTERM is not enough"
+  );
+
+  // The restart/recovery path must stop ONLY the supervisor: a session child
+  // owns its live session and survives the control plane being replaced. The
+  // full stop (children included) is left to reinstall, where the binary and
+  // tree actually change.
+  const supCmd = stopSupervisorCmd("pylibs");
+  const supPatterns = [...supCmd.matchAll(/pkill\s+(?:-\S+\s+)?-f\s+'([^']+)'/g)].map((m) => m[1]);
+  check(supPatterns.length >= 2, `the supervisor-only stop covers both supervisor spellings (${supPatterns.length})`);
+  for (const [what, cmdline] of Object.entries(realWorld)) {
+    const isSupervisor = /supervisor/.test(cmdline) && !/pkill/.test(cmdline);
+    const hit = supPatterns.some((p) => new RegExp(p).test(cmdline));
+    check(hit === isSupervisor, `supervisor-only stop patterns ${isSupervisor ? "match" : "spare"} ${what}`);
+  }
+  check(
+    /pkill -9 -f/.test(stopSupervisorCmd("pylibs", "-9")),
+    "the supervisor-only stop escalates to pkill -9 too"
   );
 
   // ---- the remote log survives the session that died in it ----
@@ -899,52 +916,27 @@ async function main() {
       "and the teardown itself is unchanged: the verdict is a passenger, not a new step");
   }
 
-  // ---- 6d. ask before the destructive act: a far side that may be RUNNING
-  //          something is not pkilled by a healer ----
+  // ---- 6d. ask before the destructive act: only a MEASURED run in flight
+  //          refuses; an unaskable child or host no longer blocks a restart ----
   //
-  // `restartRemoteServer` is a `pkill` of every session child, and the healer
-  // reaches it exactly when the supervisor is DOWN or WEDGED — which is when a
-  // crashed or idle-exited supervisor's children are still running (their stdio
-  // is the log, not the parent). So the far host is asked first, and the ones
-  // asked are the children: each serves /api/health with `in_flight`, the same
-  // field the supervisor reads before it stops one. Only a measured ZERO may be
-  // replaced unattended — a run in flight, a child that would not answer, a host
-  // this probe cannot look at, and a host with nothing to ask with all refuse,
-  // and a refusal touched nothing (which is why it is not a "restart failed").
-  for (const flavour of [
-    {
-      what: "a run in flight",
-      runs: 1,
-      doubt: 0,
-      procfs: true,
-      says: /1 session, so its server was not restarted/,
-    },
-    {
-      what: "a session that would not answer",
-      runs: 0,
-      doubt: 1,
-      procfs: true,
-      says: /could not be asked whether a run is live/,
-    },
-    {
-      what: "a host with no /proc to look at",
-      runs: 0,
-      doubt: 0,
-      procfs: false,
-      says: /no \/proc to look at what is running/,
-    },
-  ]) {
+  // `restartRemoteServer` replaces the supervisor ONLY — it no longer pkills
+  // session children — so a child that cannot be asked (an old wedged process
+  // from an earlier week) keeps running untouched and is not a reason to refuse
+  // forever. What still refuses is a child that PROVES a run in flight: the
+  // supervisor keeps the session record in memory, and replacing it would hand
+  // a reconnecting client 404 for a turn that is still working. A refusal
+  // touched nothing (which is why it is not a "restart failed").
+  {
     const { state } = require("../ui/tunnel-core");
     const { healOnce, onTunnelEnd } = hop.lifecycle;
 
     remote.reset({ bound: false, serving: false, version: VERSION }); // the supervisor is gone
-    remote.runs = flavour.runs;
-    remote.doubt = flavour.doubt;
-    remote.procfs = flavour.procfs;
+    remote.runs = 1;
     state.sshClient = { end() {} };
     state.localSrv = null;
     state.lastProbe = probeFor(); // carries the python3 the question is asked with
     state.lastStrategy = "pylibs";
+    state.lastHome = "/home/u";
     state.currentUrl = "http://127.0.0.1:1"; // a forward nobody serves
     state.wasDisconnected = false;
 
@@ -956,12 +948,63 @@ async function main() {
 
     check(
       remote.stopped === 0 && remote.started === 0 && !remote.commands.some((c) => c.includes("pkill")),
-      `${flavour.what}: nothing on the far host was killed or started`
+      "a run in flight: nothing on the far host was killed or started"
     );
     check(
-      heard && heard.reason && heard.reason.code === "busy" && flavour.says.test(heard.reason.detail || ""),
-      `${flavour.what}: the round says so instead of "the restart did not recover": ` +
+      heard && heard.reason && heard.reason.code === "busy" &&
+        /1 session, so its server was not restarted/.test(heard.reason.detail || ""),
+      "a run in flight: the round says so instead of 'the restart did not recover': " +
         JSON.stringify(heard && heard.reason)
+    );
+  }
+  // A far side with children that cannot be asked, or no /proc at all, still
+  // gets its supervisor restarted: every session child is left running.
+  for (const flavour of [
+    { what: "twelve children that would not answer", runs: 0, doubt: 12, procfs: true },
+    { what: "a host with no /proc to look at", runs: 0, doubt: 0, procfs: false },
+  ]) {
+    const http = require("http");
+    const { state } = require("../ui/tunnel-core");
+    const { healOnce, onTunnelEnd } = hop.lifecycle;
+
+    remote.reset({ bound: false, serving: false, version: VERSION });
+    remote.runs = flavour.runs;
+    remote.doubt = flavour.doubt;
+    remote.procfs = flavour.procfs;
+    const local = http.createServer((req, res) => {
+      if (!remote.started) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok": true}');
+    });
+    await new Promise((r) => local.listen(0, "127.0.0.1", r));
+    state.sshClient = { end() {} };
+    state.localSrv = null;
+    state.lastProbe = probeFor();
+    state.lastStrategy = "pylibs";
+    state.lastHome = "/home/u";
+    state.currentUrl = `http://127.0.0.1:${local.address().port}`;
+    state.wasDisconnected = false;
+
+    let ends = 0;
+    const off = onTunnelEnd(() => ends++);
+    await healOnce();
+    off();
+    state.sshClient = null;
+    await new Promise((r) => local.close(r));
+
+    const pkills = remote.commands.filter((c) => c.startsWith("pkill"));
+    check(
+      ends === 0 && remote.started === 1 && remote.stopped >= 1,
+      `${flavour.what}: the supervisor is restarted and the hop survives`
+    );
+    check(
+      pkills.length > 0 &&
+        pkills.every((c) => c.includes("[a]gent-supervisor") || c.includes("[a]gent\\.supervisor")) &&
+        !pkills.some((c) => c.includes("[a]gent-server") || c.includes("[a]gent\\.server")),
+      `${flavour.what}: only the supervisor was stopped, no session child was pkilled`
     );
   }
 
@@ -1006,6 +1049,13 @@ async function main() {
     check(
       remote.stopped >= 1 && remote.started === 1,
       `the ordinary crash-and-restart still happens (stopped=${remote.stopped}, started=${remote.started})`
+    );
+    const pkills = remote.commands.filter((c) => c.startsWith("pkill"));
+    check(
+      pkills.length > 0 &&
+        pkills.every((c) => c.includes("[a]gent-supervisor") || c.includes("[a]gent\\.supervisor")) &&
+        !pkills.some((c) => c.includes("[a]gent-server") || c.includes("[a]gent\\.server")),
+      "the restart stops only the supervisor, never a session child"
     );
   }
 
@@ -1073,6 +1123,34 @@ async function main() {
     await new Promise((r) => busy.close(r));
     check(refused.ok === false && refused.code === "busy" && remote.stopped === 0 && remote.started === 0,
       "a far host that reports a run in flight is refused with code busy, and nothing is touched");
+
+    // (d) the far server is DOWN and old children cannot be asked: still
+    //     restarted, because only the supervisor is replaced and every child is
+    //     left running untouched (the field's 12 wedged children).
+    remote.reset({ bound: false, serving: false, version: VERSION });
+    remote.doubt = 12;
+    const doubtBack = http.createServer((req, res) => {
+      if (!remote.started) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok": true}');
+    });
+    await new Promise((r) => doubtBack.listen(0, "127.0.0.1", r));
+    setWorld(doubtBack);
+    const recovered = await recoverSupervisor();
+    state.sshClient = null;
+    await new Promise((r) => doubtBack.close(r));
+    const doubtPkills = remote.commands.filter((c) => c.startsWith("pkill"));
+    check(recovered.ok === true && remote.started === 1,
+      "a far side proven DOWN with children that cannot be asked is restarted once");
+    check(
+      doubtPkills.length > 0 &&
+        doubtPkills.every((c) => c.includes("[a]gent-supervisor") || c.includes("[a]gent\\.supervisor")) &&
+        !doubtPkills.some((c) => c.includes("[a]gent-server") || c.includes("[a]gent\\.server")),
+      "…stopping only the supervisor, leaving every unaskable session child running"
+    );
   }
 
   // ---- 6f. the question itself: asked of the children, on their own ports ----
@@ -1140,14 +1218,19 @@ async function main() {
     "an exec that came back without the probe's markers is not read as 'nothing installed'"
   );
   check(
-    /stopServer\(state\.lastProbe \|\| \{\}, state\.lastStrategy\)/.test(LIFECYCLE_SRC),
-    "the healer's restart proves the old process actually went away"
+    /stopSupervisor\(state\.lastProbe \|\| \{\}, state\.lastStrategy\)/.test(LIFECYCLE_SRC),
+    "the healer's restart proves the old supervisor actually went away"
   );
   const restartSrc = LIFECYCLE_SRC.split("async function restartRemoteServer")[1].split("async function healOnce")[0];
   check(
     /remoteRunsInFlight\(state\.lastProbe \|\| \{\}, HEAL_EXEC_MS\)/.test(restartSrc) &&
-      restartSrc.indexOf("await remoteRunsInFlight(") < restartSrc.indexOf("await stopServer("),
-    "…asks the far host what is RUNNING there before it pkills anything"
+      restartSrc.indexOf("await remoteRunsInFlight(") < restartSrc.indexOf("await stopSupervisor("),
+    "…asks the far host what is RUNNING there before it kills anything"
+  );
+  check(
+    /live\.measured && live\.runs > 0/.test(restartSrc) &&
+      !/stopServer\(/.test(restartSrc),
+    "…refuses only a MEASURED run in flight, and never stops session children on a restart"
   );
   check(
     /ok: false, code: "busy"/.test(restartSrc),

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-bootstrap.ts and run `npm run build:host`.
-// source sha256: ee12f48b553d4449409b803c88f38fcfe2803476d61788d98cbf3485ebee045d
+// source sha256: 428351f87fe0def171008e958302abb6a1469212b534a31daf69284c0c54cc1c
 
 "use strict";
 // make the far side exist — probe, choose a strategy, install, start
@@ -374,13 +374,14 @@ else:
     }
     // ---- what is RUNNING behind that port ----
     //
-    // The far server's restart is a `pkill` of every spelling of the server
-    // (SERVER_PATTERNS), the session children ('[a]gent\.server') included, so a
-    // restart during a live run ends that run — its record then says "the host
-    // released this session while the run was in flight", which is the field
-    // sentence a healer caused by healing. The moment the restart is most tempting
-    // is the moment it costs most: a supervisor that crashed or idle-exited leaves
-    // its children running, since their stdio is the log and not the parent.
+    // A restart stops ONLY the supervisor (SUPERVISOR_PATTERNS) and never touches
+    // the session children ('[a]gent\.server'): replacing the supervisor leaves its
+    // children running untouched. A live run still matters, because the supervisor
+    // keeps the session record in memory — replacing it loses that record, and a
+    // client that reconnects would be handed 404 for a turn that is still working.
+    // The moment the restart is most tempting is the moment it costs most: a
+    // supervisor that crashed or idle-exited leaves its children running, since
+    // their stdio is the log and not the parent.
     //
     // Nobody above this can answer "is anything running there?" — the supervisor
     // keeps its sessions in memory and exposes no verb that lists them, and on the
@@ -399,8 +400,15 @@ else:
     //          answer we cannot read, a socket we cannot attribute
     //   measured: false  nothing could be asked at all (no interpreter to run this
     //          with, no procfs to look at, or an answer that never arrived)
-    // Only a measured ZERO may be replaced by an unattended restart: the whole point
-    // of the question is that a wrong "idle" ends somebody's work.
+    // A MEASURED run in flight refuses the restart: replacing the supervisor loses
+    // its session record, and a client that reconnects would be handed 404 for a
+    // turn that is still working. A doubt does NOT refuse any more: the restart
+    // stops only the supervisor (SUPERVISOR_PATTERNS), so every session child keeps
+    // running untouched. That distinction is the field's: a host that had six old
+    // wedged agent-server pairs from earlier weeks refused every supervisor restart
+    // forever because twelve unaskable children were counted as doubt. Asking the
+    // children in PARALLEL also keeps a pile of wedged ones from eating the heal
+    // round's exec budget before a real run in flight can be measured.
     const RUNS_VERDICT = "__CLUTCH_RUNS__";
     // The python that does the asking. It is python-only on purpose: the answer is a
     // field in an HTTP JSON body, and a host with no interpreter has no JSON tool —
@@ -413,9 +421,10 @@ else:
     // double-quoted `-c` argument (see pyBin / remoteRunningCmd for the same shape).
     const RUNS_PROBE_PY = [
         "import glob,json,os,urllib.request",
+        "from concurrent.futures import ThreadPoolExecutor",
         // a session child, by ARGV TOKEN — never by substring: the supervisor's own
-        // spellings (agent.supervisor / agent-supervisor) must not match, and neither
-        // may this command line itself, which carries these words as data.
+        // spellings must not match, and neither may this command line itself, which
+        // carries these words as data.
         "def child(a):",
         "    for i,t in enumerate(a):",
         "        if t.rsplit('/',1)[-1] in ('agent-server','agent-server.exe'): return True",
@@ -456,6 +465,7 @@ else:
         "    raise SystemExit",
         "runs=0",
         "doubt=0",
+        "asks=[]",
         "me=os.getpid()",
         "for d in glob.glob('/proc/[0-9]*'):",
         "    pid=int(d.rsplit('/',1)[-1])",
@@ -468,8 +478,11 @@ else:
         "    if not ps:",
         "        doubt+=1",
         "        continue",
-        "    for p in ps:",
-        "        v=live(p)",
+        "    asks.extend(ps)",
+        "if asks:",
+        "    with ThreadPoolExecutor(max_workers=min(32,len(asks))) as ex:",
+        "        answers=list(ex.map(live,asks))",
+        "    for v in answers:",
         "        if v is None: doubt+=1",
         "        elif v: runs+=1",
         `print('${RUNS_VERDICT} %d %d'%(runs,doubt))`,
@@ -527,19 +540,19 @@ else:
             await new Promise((r) => setTimeout(r, 300));
         }
     }
-    // Stop the far side's server and PROVE it let go of the port. SIGTERM first,
-    // then SIGKILL, then say who is still holding it. A replacement started while
-    // the old process still owns 8890 dies with "cannot bind … port in use" — a
-    // failure this side used to read as "the install did not come up", retry
+    // Shared stop flow: send the signal, then PROVE the port let go. SIGTERM
+    // first, then SIGKILL, then say who is still holding it. A replacement started
+    // while the old process still owns 8890 dies with "cannot bind … port in use" —
+    // a failure this side used to read as "the install did not come up", retry
     // forever, and never see the real cause of.
-    async function stopServer(probe, strategy) {
+    async function stopAndProve(probe, cmd) {
         // The wire may already be gone: ssh2's exec throws 'Not connected' the moment
         // the socket is dead, and a healer that dies HERE never reaches its "the port
         // is still held" verdict — it rejects, and the caller's teardown is skipped.
         // An unreachable wire is reported as a stop that could not be proven, with the
         // reason, which is what the caller acts on.
         try {
-            await remoteExec(stopServerCmd(strategy));
+            await remoteExec(cmd(""));
         }
         catch (e) {
             return { ok: false, state: "UNREACHABLE", diag: "the tunnel could not run the stop: " + ((e && e.message) || e) };
@@ -549,7 +562,7 @@ else:
             return { ok: true, state: verdict };
         tunnelLog(`[bootstrap] port ${REMOTE_API_PORT} still held after SIGTERM — SIGKILL`);
         try {
-            await remoteExec(stopServerCmd(strategy, "-9"));
+            await remoteExec(cmd("-9"));
         }
         catch (e) {
             return { ok: false, state: "UNREACHABLE", diag: "the tunnel died holding the port: " + ((e && e.message) || e) };
@@ -567,6 +580,19 @@ else:
             /* diagnostics are best-effort */
         }
         return { ok: false, state: verdict, diag };
+    }
+    // Stop every spelling of the far server, session children included. Used only
+    // when the server's own binary or tree is about to be replaced (reinstall): an
+    // executing binary cannot be overwritten in place on some filesystems, and the
+    // old children would keep serving the previous code.
+    async function stopServer(probe, strategy) {
+        return stopAndProve(probe, (sig) => stopServerCmd(strategy, sig));
+    }
+    // Stop only the supervisor, leaving every session child running. A restart or
+    // recovery replaces the control plane; the children own their sessions' state
+    // and are the only thing that can still answer whether a run is in flight.
+    async function stopSupervisor(probe, strategy) {
+        return stopAndProve(probe, (sig) => stopSupervisorCmd(strategy, sig));
     }
     // The bundle strategy ships binaries built for THIS host, so it is only valid
     // when the remote runs the same OS *and* CPU arch — arch alone is not enough
@@ -966,8 +992,8 @@ else:
         // be recovered anywhere else in this client.
         if (reinstalled || before === "DOWN" || before === "WEDGED" || before === "UNMEASURABLE") {
             if (before === "WEDGED") {
-                tunnelLog(`[bootstrap] port ${REMOTE_API_PORT} is bound but not answering — replacing its process`);
-                const stopped = await stopServer(probe, strategy);
+                tunnelLog(`[bootstrap] port ${REMOTE_API_PORT} is bound but not answering — replacing its supervisor`);
+                const stopped = await stopSupervisor(probe, strategy);
                 if (!stopped.ok) {
                     tunnelLog("[bootstrap] the wedged server would not let go of the port:\n" + stopped.diag);
                     return {
@@ -1031,10 +1057,25 @@ else:
         "[a]gent\\.supervisor", // pylibs: python3 -m agent.supervisor
         "[a]gent\\.server", // pylibs: python3 -m agent.server (its session children)
     ];
+    // Only the supervisor spellings: a restart/recovery replaces the control plane
+    // and must leave every session child ('[a]gent-server' / '[a]gent\.server')
+    // running, because the child is the only thing that owns the session and can
+    // still answer whether a run is in flight.
+    const SUPERVISOR_PATTERNS = [
+        "[a]gent-supervisor", // bundle: ~/.clutch-server/agent-supervisor
+        "[a]gent\\.supervisor", // pylibs: python3 -m agent.supervisor
+    ];
+    function stopPatternsCmd(patterns, signal = "") {
+        const flag = signal ? `${signal} ` : "";
+        return patterns.map((p) => `pkill ${flag}-f '${p}' 2>/dev/null`).join("; ") + "; true";
+    }
     function stopServerCmd(strategy, signal = "") {
         void strategy;
-        const flag = signal ? `${signal} ` : "";
-        return SERVER_PATTERNS.map((p) => `pkill ${flag}-f '${p}' 2>/dev/null`).join("; ") + "; true";
+        return stopPatternsCmd(SERVER_PATTERNS, signal);
+    }
+    function stopSupervisorCmd(strategy, signal = "") {
+        void strategy;
+        return stopPatternsCmd(SUPERVISOR_PATTERNS, signal);
     }
     // The far side's server is up, and components are code IT runs on ITS machine —
     // so handing them over belongs here, right after the health probe says the host
@@ -1107,6 +1148,8 @@ else:
         parseStartVerdict,
         stopServerCmd,
         stopServer,
+        stopSupervisorCmd,
+        stopSupervisor,
         remoteRunningCmd,
         remoteServingState,
         remoteRunsCmd,
@@ -1135,6 +1178,8 @@ module.exports = require("./tunnel-core").compatSurface("bootstrap", [
     "parseStartVerdict",
     "stopServerCmd",
     "stopServer",
+    "stopSupervisorCmd",
+    "stopSupervisor",
     "remoteRunningCmd",
     "remoteServingState",
     "remoteRunsCmd",

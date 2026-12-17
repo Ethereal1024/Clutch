@@ -33,6 +33,7 @@ function attachTo(st) {
     bootstrap: {
       startCommand: () => "true",
       stopServer: async () => ({ ok: true }),
+      stopSupervisor: async () => ({ ok: true }),
       remoteServingState: async () => ({ state: "serving" }),
       remoteRunsInFlight: async () => ({ measured: true, runs: 0, doubt: 0 }),
     },
