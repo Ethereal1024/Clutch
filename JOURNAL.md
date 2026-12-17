@@ -925,3 +925,39 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 - 历史欠账照旧：`stopServer()` 整机 pkill、`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 归属、supervisor 的 reap/`silent 300s`、`tests/tunnel-reuse.test.js` fakeLifecycle 缺方法、页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 未改用 `journal.wordsOf`。
 
 现场验证等下一次「运行中切后台超过 5 分钟再回来」：日志应先出现 `session <id> could not be asked about (<why>); asking <ex> to recover its supervisor` 与 `far side reports …`，随后第二次 heartbeat 拿到 404 就释放旧 claim、起新会话；若远端已死且空闲则一次重启后同样拿到 404。不该再出现一直 `kept session (unreachable)` 直到 120s 超时。
+
+## 27. 只换 supervisor，不碰会话子进程（0.2.31）
+
+现场故障（`phone-659a55-2026-12-17T04-36-13-657Z.log` + `/tmp/clutch-server.log`）：04:44:58Z supervisor 建会话 `ee37079e6350`（port 46677），手机冻结 18m48s（04:45:40→05:04:30）；期间 supervisor 以 silent 301.6s reap 会话，04:51:06 `idle, exiting`。05:04:30 恢复，`[heal] far side reports DOWN (a claim could not ask its supervisor)`，随后重启被 `busy` 永久拒绝：`the far host has 12 sessions that could not be asked whether a run is live, so its server was not restarted`。远端有 12 个历史遗留/卡死的会话子进程（约 6 对 Dec 4–10 的 `.clutch-server/agent-server` PyInstaller 父+子，加上 Dec 14 的 2 个 `python3 -m agent.server`），健康询问永远答不上来；旧探针串行对每个卡死进程等 2s，整轮耗时约 12.3s，已贴近 `HEAL_EXEC_MS=12000`，进程再多就会超时变成 `measured:false`，并可能漏掉真正 in-flight 的进程。
+
+根因有二：重启路径的 `stopServer` 是一条 `pkill` 覆盖 supervisor **和**会话子进程（`[a]gent-server` / `[a]gent\.server`），所以「有无法询问的子进程」必须拒绝重启；而旧版本崩溃留下的孤儿子进程永远不会消失，于是同一条拒绝条件把重启永久锁死。05:13:34 用户重新连接时 bootstrap 在 DOWN 状态下直接 start（只启 supervisor、不碰旧子进程），heartbeat 拿到 404 释放旧 claim、新建会话 `94c2d04421e5`（port 42435）——证明「只换 supervisor」可行。
+
+### 只停 supervisor（`ui/src/host/tunnel-bootstrap.ts`）
+
+- 新增 `SUPERVISOR_PATTERNS = ["[a]gent-supervisor", "[a]gent\\.supervisor"]`、`stopSupervisorCmd(strategy, signal)` 与 `stopSupervisor(probe, strategy)`。停机流程抽成 `stopAndProve(probe, cmd)`：SIGTERM → 等端口 → SIGKILL → 等端口 → 仍被占用时给出 `ps`/`ss` 诊断；`stopServer` 与 `stopSupervisor` 共用它，返回结构和错误句不变。
+- 原 `SERVER_PATTERNS` / `stopServer` 保留给 reinstall：替换正在执行的二进制/整棵代码树前必须停掉所有拼写（含会话子进程），否则旧子进程继续服务旧代码、部分文件系统还不允许覆盖执行中的二进制。
+- connect 的 `WEDGED` 分支从 `stopServer` 改为 `stopSupervisor`，日志 `replacing its supervisor`；reinstall 分支保持 `stopServer`。两个新名字加入模块返回对象与 `compatSurface` 名称表。
+
+### 探针并发询问 + 只有实测 run 才拒绝（`tunnel-bootstrap.ts` / `tunnel-lifecycle.ts`）
+
+- `RUNS_PROBE_PY` 不再逐个端口串行 `urlopen`（2s 超时）：先把所有可询问的端口收集进 `asks`，再用 `ThreadPoolExecutor(max_workers=min(32, len(asks)))` 并发 `map(live, asks)` 后汇总 `runs`/`doubt`。一堆卡死子进程不再吃掉整轮 `HEAL_EXEC_MS`，真正 in-flight 的会话也能在预算内被问到。
+- `tunnel-lifecycle.ts` 的 `restartOnce()` 改用 `stopSupervisor(state.lastProbe || {}, state.lastStrategy)`；拒绝条件收窄为 `live.measured && live.runs > 0`——只有子进程**实测证明**有 run in flight 才返回 `{ok:false, code:"busy"}`（换 supervisor 会丢失它内存里的会话记录，重连会拿到 404；子进程本身不受影响）。
+- `live.doubt > 0` 或 `!live.measured` 不再拒绝：日志明确说明无法询问的子进程被保留、只重启 supervisor（`restarting only its supervisor and leaving every session child untouched`），然后继续 stop/start。`healRound` 的 `busy` 语义不变。
+
+### 钉住它的测试
+
+- `tests/tunnel-reconnect.test.js` 第 1 节新增 `stopSupervisorCmd` 覆盖：提取真实命令里的 pattern，断言匹配 bundle/pylibs 两种 supervisor（含 nohup 前缀 shell）且不匹配两种 session child、不匹配 pkill 自身 shell/进程、不匹配无关进程，并验证 `-9` 升级。
+- 6d 拆开：`runs=1` 仍以 `busy` 拒绝且零 pkill/零 start；新增 `doubt=12` 与 `no /proc` 两种 flavour 走成功重启，断言 `started===1`、hop 存活、所有 pkill 命令只含 supervisor pattern、不含任何 session-child pattern。
+- 6e 追加断言：普通 crash-and-restart 的 pkill 也只杀 supervisor；6e-bis 新增 (d) `DOWN + doubt=12` 时 `recoverSupervisor()` 成功启动一次，且只停 supervisor。
+- 第 7 节源码断言更新为 `stopSupervisor(...)`、只停 supervisor、`restartSrc` 内不出现 `stopServer(`、拒绝条件含 `live.measured && live.runs > 0`。
+- `tests/journal-route.test.js` fake bootstrap 补 `stopSupervisor`。
+
+### 验证
+
+`bash tmp/jssweep2.sh`：`passed=150 failed=0`；`python3 -m tests.supervisor_test`：`SUPERVISOR TESTS PASSED`；`python3 -m tests.release_graph_check` 全过；ui host 与 android host（用 ui 的 tsc）`--noEmit` 退出 0；`node build-host.js` / `build-renderer.js` / `android/build-host.js` 重建为 host 53 模块、renderer 39 模块、android 4 模块。
+
+### 这一版没改的
+
+- 远端 12 个历史卡死子进程刻意未手工清理，留作本版真机验证夹具：恢复时日志应出现只含 `[a]gent-supervisor` / `[a]gent\.supervisor` 的 pkill，且 `far side reports DOWN` 后不再 `busy`。
+- `agent/supervisor.py` 的 idle-exit 仅在 `n==0` 时发生、reap 会停子进程，当前代码不会再造出这类孤儿；历史孤儿仍在远端跑着，也不会被这一版清理。
+- `wireSignature` 仍不含 `route:session`；`claimBase` 仍可能白等满 120s。历史欠账照旧：`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 归属、supervisor 的 reap/`silent 300s`、`tests/tunnel-reuse.test.js` fakeLifecycle 缺方法、页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 未改用 `journal.wordsOf`。
