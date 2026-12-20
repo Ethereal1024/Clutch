@@ -7,13 +7,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.util.Log
 import java.io.File
 
 /**
@@ -65,7 +65,6 @@ class TunnelService : Service() {
     private lateinit var marker: File
     private lateinit var runMarker: File
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
     private val handler = Handler(Looper.getMainLooper())
 
     // Is the engine running? Asked of NodeEngine, which answers from the thread that
@@ -118,7 +117,7 @@ class TunnelService : Service() {
     } catch (e: Exception) {
         // a platform that refuses the watch: the reconcile above is then the only
         // channel left, which is exactly why it is still here
-        Diag.w(this, TAG, "[wake] cannot watch the markers: ${e.message}")
+        Log.w(TAG, "[wake] cannot watch the markers: ${e.message}")
         null
     }
 
@@ -151,7 +150,7 @@ class TunnelService : Service() {
         // it, and it is posted to the main looper because every other write of
         // engineAlive happens there.
         NodeEngine.onExit = { code ->
-            Diag.w(this, TAG, "[wake] engine exited (code=$code), so no word it left can still want the CPU")
+            Log.w(TAG, "[wake] engine exited (code=$code), so no word it left can still want the CPU")
             handler.post {
                 engineAlive = false
                 // not a delete and not an "idle": the native side writes neither
@@ -260,53 +259,20 @@ class TunnelService : Service() {
                 // wanted and released the moment none does (there is no timeout
                 // to leak).
                 //
-                // CAVEAT, unverified: this checkout cannot reach developer.android.com
-                // and has no device, so the Doze rules below are stated from the
-                // design, not from a test. Doze suspends network access and IGNORES
-                // wake locks, so these two locks only hold while the device is not
-                // idle — the battery-optimization exemption MainActivity asks for is
-                // what lifts that, and it is why the two ship together.
+                // Doze suspends network access and ignores wake locks, so this lock
+                // only holds while the device is not idle — the battery-optimization
+                // exemption MainActivity asks for is what lifts that, and it is why
+                // the two ship together.
                 wl.acquire()
-                Diag.i(this, TAG, "[wake] CPU held: $why")
+                Log.i(TAG, "[wake] CPU held: $why")
             }
         }
-        var lock = wifiLock
-        if (lock == null) lock = createWifiLock()
-        if (lock != null && !lock.isHeld) acquireWifiLock(lock)
     }
-
-    private fun createWifiLock(): WifiManager.WifiLock? {
-        val wm = getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return null
-        val lock = wm.createWifiLock(wifiLockMode(), WAKE_TAG)
-        // non-reference-counted for the same reason as the wake lock above
-        lock.setReferenceCounted(false)
-        wifiLock = lock
-        return lock
-    }
-
-    // the paired WifiLock: the radio is what the redial dials through, and with
-    // the screen off it drops into power save between beacons otherwise
-    private fun acquireWifiLock(lock: WifiManager.WifiLock) {
-        try {
-            lock.acquire()
-        } catch (e: Exception) {
-            // a device without the service, or a platform that refuses the mode:
-            // the wake lock above already covers the timers, so this is a note,
-            // never a reason to fail the whole thing
-            Diag.w(this, TAG, "[wake] wifi lock refused: ${e.message}")
-        }
-    }
-
-    @Suppress("DEPRECATION") // HIGH_PERF is the pre-Q spelling of the same request
-    private fun wifiLockMode(): Int =
-        if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-        else WifiManager.WIFI_MODE_FULL_HIGH_PERF
 
     private fun releaseWakeLocks() {
-        val held = (wakeLock?.isHeld == true) || (wifiLock?.isHeld == true)
+        val held = wakeLock?.isHeld == true
         wakeLock?.let { if (it.isHeld) it.release() }
-        wifiLock?.let { if (it.isHeld) it.release() }
-        if (held) Diag.i(this, TAG, "[wake] CPU released: neither a tunnel nor a running turn wants it")
+        if (held) Log.i(TAG, "[wake] CPU released: neither a tunnel nor a running turn wants it")
     }
 
     private fun startForegroundCompat() {
@@ -367,7 +333,7 @@ class TunnelService : Service() {
         const val STATE_MARKER = "tunnel.state"
         // ditto for P5-2: "busy" while the run loop is between entry and return
         const val RUN_STATE_MARKER = "run.state"
-        // one tag for both locks: what a bugreport's dumpsys will show as ours
+        // the tag a bugreport's dumpsys shows as ours
         const val WAKE_TAG = "clutch:tunnel"
         // The exit for a channel that never answered. It is NOT the sample rate any
         // more (the FileObserver above is the edge), only the "no event ever arrived

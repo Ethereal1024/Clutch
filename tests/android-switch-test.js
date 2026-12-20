@@ -63,6 +63,16 @@ const KEPT_ID = "fanshu@124.220.181.209:6001";
 function fakeTunnel(proof, primary) {
   const calls = [];
   const state = { primary: primary || { active: true, url: HERE_URL, target: { ...HERE } } };
+  // the window's own hop as executors.ts reads it (a named endpoint claim goes
+  // through the same shape), so a tab can actually ride the hop under test
+  const hop = {
+    tunnelId: HERE_ID,
+    lifecycle: {
+      tunnelStatus: () => state.primary,
+      restartRemoteServer: async () => ({ ok: true }),
+      openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
+    },
+  };
   const fake = {
     calls,
     state,
@@ -96,8 +106,8 @@ function fakeTunnel(proof, primary) {
     },
     listTunnels: () => [],
     statusOf: () => state.primary,
-    primaryTunnel: () => ({ tunnelId: "me@own.example:22" }),
-    tunnelFor: () => null,
+    primaryTunnel: () => hop,
+    tunnelFor: (id) => (id === HERE_ID ? hop : null),
     restartRemoteServer: async () => ({ ok: true }),
     openSessionForward: async (port) => ({ localPort: port + 2000, close: () => {} }),
     onTunnelEnd: () => {},
@@ -216,6 +226,29 @@ async function main() {
     );
   }
 
+  // ---- 2b. a first-host tab riding the old hop survives a picker handover ----
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL });
+    const { host } = makeHost(tunnel);
+    const tabUrl = await host.hostCore.ensureSlotBackend(host.window, "tab-a");
+    check(typeof tabUrl === "string" && tabUrl.length > 0, "a first-host tab is riding the old hop");
+    tunnel.calls.length = 0;
+    const res = await host.handlers.clutchTunnel.switchTo({ ...WANT });
+    check(
+      res && res.ok === true && res.kept === KEPT_ID,
+      `the move hands the old hop over, not away (got ${JSON.stringify(res)})`
+    );
+    check(
+      names(tunnel.calls).join(" ") === "connectTunnelOn keepPrimaryHop adoptPrimary",
+      `prove -> hand over (no stop while a tab rides it) -> adopt (got ${JSON.stringify(tunnel.calls)})`
+    );
+    const st = host.hostCore.slotStatus(host.window.id, "tab-a");
+    check(
+      st.claimed && st.url === tabUrl,
+      `and the first-host tab keeps its claim and URL (got ${JSON.stringify(st)})`
+    );
+  }
+
   // ---- 3. nothing to lose (no live hop, or the same one): the ordinary path ----
   {
     const tunnel = fakeTunnel({ ok: true, url: WANT_URL }, { active: false, url: null, target: null });
@@ -247,10 +280,57 @@ async function main() {
     const res = await host.handlers.clutchTunnel.disconnect();
     check(res && res.ok === true, "disconnect answers ok");
     check(
-      names(tunnel.calls).join(" ") === "keepPrimaryHop stopTunnelOn",
-      `it hands the wire over first and stops it second (got ${JSON.stringify(tunnel.calls)})`
+      names(tunnel.calls).join(" ") === "stopTunnel",
+      `with nobody riding the hop it stops it directly (got ${JSON.stringify(tunnel.calls)})`
     );
-    check(tunnel.calls[1][1] === KEPT_ID, "the id it stops is the one the hand-over named");
+  }
+  {
+    // …but a tab on that machine is a reason to keep the wire: the picker's
+    // Disconnect ends this window's claim, not the tab's session
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL });
+    const { host } = makeHost(tunnel);
+    const tabUrl = await host.hostCore.ensureSlotBackend(host.window, "tab-a");
+    check(typeof tabUrl === "string" && tabUrl.length > 0, "a tab claimed a session over the window's hop");
+    tunnel.calls.length = 0;
+    const res = await host.handlers.clutchTunnel.disconnect();
+    check(
+      res && res.ok === true && res.kept === KEPT_ID,
+      `disconnect says which hop it handed over (got ${JSON.stringify(res)})`
+    );
+    check(
+      names(tunnel.calls).join(" ") === "keepPrimaryHop",
+      `the rider keeps the wire: nothing is stopped or released (got ${JSON.stringify(tunnel.calls)})`
+    );
+    const st = host.hostCore.slotStatus(host.window.id, "tab-a");
+    check(
+      st.claimed && st.url === tabUrl,
+      `and the tab keeps its claim and URL untouched (got ${JSON.stringify(st)})`
+    );
+  }
+
+  // ---- 4b. a tab's dial is its machine's own hop, not the window's tunnel ----
+  {
+    const tunnel = fakeTunnel({ ok: true, url: WANT_URL });
+    const { host } = makeHost(tunnel);
+    const resA = await host.handlers.clutchTunnel.connect({ ...HERE, endpoint: true });
+    check(resA && resA.ok === true, "a first-host tab's endpoint dial answers ok");
+    check(
+      tunnel.calls.length === 1 && tunnel.calls[0][0] === "connectTunnelOn" && tunnel.calls[0][1] === HERE_ID,
+      `it dials that endpoint's own hop (got ${JSON.stringify(tunnel.calls)})`
+    );
+    tunnel.calls.length = 0;
+    const resB = await host.handlers.clutchTunnel.connect({ ...WANT, endpoint: true });
+    check(resB && resB.ok === true, "a second-host tab's endpoint dial answers ok");
+    check(
+      tunnel.calls.length === 1 && tunnel.calls[0][0] === "connectTunnelOn" && tunnel.calls[0][1] === WANT_ID,
+      `a second host is a second hop, not the window's tunnel (got ${JSON.stringify(tunnel.calls)})`
+    );
+    tunnel.calls.length = 0;
+    await host.handlers.clutchTunnel.connect({ ...WANT });
+    check(
+      tunnel.calls.length === 1 && tunnel.calls[0][0] === "connectTunnel" && tunnel.calls[0][1] === WANT_ID,
+      `while the picker's own connect still goes through the window's primary seam (got ${JSON.stringify(tunnel.calls)})`
+    );
   }
 
   // ---- 5. the desktop shell makes the same move, in the same order ----

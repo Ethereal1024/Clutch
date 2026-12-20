@@ -21,20 +21,21 @@
          the PROCESS alive, not the PROCESSOR: with the screen off the device
          suspends the CPU and a JS setTimeout that was going to redial simply does
          not run until something wakes the phone. WAKE_LOCK is what lets the
-         engine's own ladder fire on time; ACCESS_WIFI_STATE is for the paired
-         WifiLock that keeps the radio out of power save between attempts.
+         engine's own ladder fire on time.
 
          REQUEST_IGNORE_BATTERY_OPTIMIZATIONS is the other half of it and the
          reason it is requested directly: in Doze the platform suspends network
-         access and IGNORES wake locks — no FGS type and no lock survives it — so
-         the user's exemption is the only thing that makes the two locks above
-         mean anything for a phone in a pocket. This is a side-loaded build with
-         no store listing (android/README.md), which is exactly why the direct
-         ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS dialog is offered and no
-         hidden stand-in is claimed; MainActivity asks ONCE, from a screen the
-         user is looking at, and only when a tunnel is actually wanted. -->
+         access and IGNORES wake locks, so the user's exemption is what makes the
+         lock above mean anything for a phone in a pocket. Some builds also have
+         their own screen-off power manager that can freeze the process even on
+         the AOSP whitelist — so the app asks once per install and sends the user
+         to the platform's own battery settings page with the standard intent,
+         instead of probing vendor-private settings. This is a side-loaded build
+         with no store listing (android/README.md), which is why the direct
+         ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS offer is used and no hidden
+         stand-in is claimed; MainActivity asks ONCE, from a screen the user is
+         looking at, and only when something has to outlive the screen. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- In-app updates (the About pane's button). The engine downloads the release

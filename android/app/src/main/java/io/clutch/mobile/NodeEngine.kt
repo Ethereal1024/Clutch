@@ -1,6 +1,7 @@
 package io.clutch.mobile
 
 import android.content.Context
+import android.util.Log
 import java.io.File
 
 /**
@@ -89,7 +90,7 @@ object NodeEngine {
                 )
                 // this call lasts the engine's whole life, so code IS the exit
                 // code; surface it where adb looks
-                Diag.e(ctx, "clutch", "node engine exited with code $code")
+                Log.e("clutch", "node engine exited with code $code")
             } finally {
                 running = false
                 onExit?.invoke(code)

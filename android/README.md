@@ -149,12 +149,14 @@ Kotlin 与 Gradle 本机无 SDK 编译不了，正确性靠 CI 首跑验证（�
 **修法（Kotlin 侧）**：前台服务只保**进程**，不保**处理器**。熄屏后 CPU 挂起，引擎里
 那个本该拨号的 `setTimeout` 要等手机因别的事醒来才会跑——这正是用户看到的症状。
 
-1. 引擎把"用户此刻想不想要隧道"写成 `$HOME/tunnel.state`（`up`/`down`），由阶梯**自己
-   的状态变化**驱动（`onState`：阶梯内部的两次主动放弃不经过任何调用点，所以观察者
-   必须挂在阶梯上而不是调用点上）。启动时先删掉上一世进程留下的标记。
-2. `TunnelService` 每 2s 读这个标记：`up` 时持 `PARTIAL_WAKE_LOCK` + `WifiLock`
-   （Q+ 用 `WIFI_MODE_FULL_LOW_LATENCY`，之前用 `WIFI_MODE_FULL_HIGH_PERF`），
-   `down` 时立即释放，`onDestroy` 一律释放。
+1. 引擎把"用户此刻想不想要隧道"写成 `$HOME/tunnel.state`（`wanted`/`idle`），由阶梯
+   **自己的状态变化**驱动（`onState`：阶梯内部的两次主动放弃不经过任何调用点，所以观察
+   者必须挂在阶梯上而不是调用点上）。启动时先删掉上一世进程留下的标记。
+2. `TunnelService` 用 `FileObserver` 监听 `$HOME` 里的 `tunnel.state` / `run.state`
+   （`CLOSE_WRITE` / `MOVED_TO` / `DELETE`），引擎写入即触发 `applyWakeState()`；另有
+   60 秒一次的 `reconcile` 作为观察者没收到的兜底。需要时持一把 `PARTIAL_WAKE_LOCK`
+   （`clutch:tunnel`），不需要或 `NodeEngine.onExit` 报告引擎线程退出时立即释放，
+   `onDestroy` 一律释放。
 3. **第二个理由（P5-2）**：隧道关着时，一轮 turn 开局的模型调用照样需要 CPU——只看
    "隧道意图"的话锁会被放掉，屏一黑这一轮就停在半路。引擎另写一个 `$HOME/run.state`
    （`busy`/`idle`），`TunnelService` 的判据变成 `wantsTunnel() || runBusy()`，并且
@@ -164,10 +166,15 @@ Kotlin 与 Gradle 本机无 SDK 编译不了，正确性靠 CI 首跑验证（�
    （等用户下一句，可能几小时）时仍然持有，照它上锁就是拿电量换安心。开机同样先删
    `run.state`——被 `kill -9` 的上一世留下的 `busy` 会让这一世的 CPU 永远醒着。
 4. `MainActivity.onResume` 在"有隧道意图**或**有一轮在飞，且尚未豁免"时**每安装一次**
-   问一次电池优化豁免（P5-3，两个理由各有自己的文案）——Doze 里平台会挂起网络并
-   **忽略唤醒锁**，豁免才是让上面两把锁在口袋里真正有意义的那一步；后台启动 Activity
-   从 API 29 起被禁，所以这个问题只能由 Activity 问。新增权限：`WAKE_LOCK`、
-   `ACCESS_WIFI_STATE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。
+   问一次电池后台限制提示（P5-3，两个理由各有自己的文案）。平台标准的
+   `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` + `package:` 在 AOSP 上是 Doze
+   白名单对话框，在其它厂商 ROM 上则可能落到各自的电池/省电详情页；本应用不检查
+   `Build.MANUFACTURER`、不读任何厂商私有设置项，也不把
+   `isIgnoringBatteryOptimizations()` 当作"熄屏一定安全"的证明——很可能是系统省电
+   策略在 Doze 白名单之外单独冻结进程（设备实测中确实发生过）。提示每安装只问一次、
+   点「去设置」也算已回答，此后以系统电池页为准。权限：`WAKE_LOCK`、
+   `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`；后台启动 Activity 从 API 29 起被禁，所以
+   这个问题只能由 Activity 问。
 
 **验证**：`tests/tunnel-ladder-test.js` 新增"观察者"一节（布防/撤防各通知一次、重挂
 同一主机不重复通知、凭据消失与"跳已活"两次内部放弃也要通知、观察者抛异常不破坏阶梯）
@@ -180,14 +187,24 @@ Kotlin 与 Gradle 本机无 SDK 编译不了，正确性靠 CI 首跑验证（�
 同步后 APK 的 `assets/nodejs-project/ui/` 里确实带上了 `tunnel-ladder.js`（此前 assets
 是旧拷贝，装的 APK 不含这半条命）。
 
-**待验（真机）**：连接成功后锁屏 5–10 分钟，让远端 sshd/网络断掉，手机不碰屏幕，隧道应
-在 ≤128s 内自己回来（`adb logcat -s clutch` 看 `[ladder] attempt`）；
-`adb shell dumpsys power | grep clutch:tunnel` 应只在"有隧道意图**或**有一轮在飞"
-时看到这把锁，`logcat -s TunnelService` 的 `[wake] CPU held: …` 会写明是哪一种；
-不接隧道、只发起一轮带工具调用的 turn 再锁屏，`.clc` 里那几步的时间戳应当连续
-（P5-5 的实测项，本 checkout 无设备、**尚未跑过**）。
-未豁免电池优化时长 Doze 下仍要等到下次唤醒——**这一条来自设计而非实测**（本 checkout
-无网络，developer.android.com 不可达，Doze/唤醒锁语义未能核对）。
+**真机已验证（25113PN0EC / HyperOS OS4.0.6.0，adb）**：
+- `dumpsys activity services io.clutch.mobile`：`TunnelService` `isForeground=true
+  types=0x40000000`（`specialUse`）。
+- 用 `run-as` 写 `tunnel.state=wanted` 后 `dumpsys power` 立刻出现
+  `PARTIAL_WAKE_LOCK 'clutch:tunnel'`；切到 `run.state=busy` 仍持有；两者写 `idle` 后
+  立刻释放（`FileObserver` + marker 驱动）。
+- 在测试机（25113PN0EC / HyperOS OS4.0.6.0）把系统电池页里的省电策略设为“无限制”
+  后，熄屏 `mWakefulness=Dozing` 时 `cgroup.freeze=0`、logcat 无该 uid 的冻结记录；
+  这是"系统电池页才是权威"的一条现场证据，不是代码里按品牌分支的依据（其它 ROM
+  可能没有同名开关或另有冻结策略，通用流程同样把用户送到系统自己的电池页）。
+- 已删除证伪或仅用于验收的机制：`WifiLock`（及 `ACCESS_WIFI_STATE`；无 Wi-Fi 连接，
+  无法证明相对 CPU 锁的收益）、`RuntimeDiag.kt`（每分钟 `[diag]` 噪音）、`Diag.kt` 与
+  临时 `log-ship` 补丁（`ui/src/host/log-ship.ts`、`ui/log-ship.js`、
+  `tests/log-ship.test.js`、`UI_NODE` 一行、`android-host.ts` 接线）。`reconcile` 仅作
+  `FileObserver` 的兜底保留。
+- 仍待人工验证的端到端项：连接成功后锁屏 5–10 分钟、远端断线后不碰手机自动重连
+  （`adb logcat -s clutch` 看 `[ladder] attempt`）；以及只发起一轮带工具调用的 turn 后
+  锁屏，`.clc` 时间戳保持连续。
 
 ## M4b：信任倒计时也会被冻住（permission 的同类问题）
 

@@ -446,16 +446,16 @@ async function main() {
     const main = fs.readFileSync(path.join(ROOT, "ui", "main.js"), "utf8");
 
     // Each shell builds the ladder over ITS OWN connect seam, and arms the ladder
-    // OF THE HOP THAT ENDED. The phone holds one tunnel, so its seam is the flat
-    // call. The desktop has one bound instance per endpoint (tunnel-core), so its
-    // seam picks the instance by the ladder's own id: a redial driven by B's loss
-    // must dial B, never "the" tunnel — and the end of B must not arm A's intent.
+    // OF THE HOP THAT ENDED. Both hold one bound instance per endpoint
+    // (tunnel-core), so the seam picks the instance by the ladder's own id: a
+    // redial driven by B's loss must dial B, never "the" tunnel — and the end of
+    // B must not arm A's intent.
     for (const [what, src, seam, arm] of [
       [
         "the phone's host",
         host,
-        "connect: (cfg, onProgress) => tunnel.connectTunnel(cfg, onProgress)",
-        String.raw`ladder\.hopLost\(\);`,
+        "connect: (cfg, onProgress) => key ? tunnel.connectTunnelOn(key, cfg, onProgress) : tunnel.connectTunnel(cfg, onProgress)",
+        String.raw`ladderFor\(endedId\)\.hopLost\(\);`,
       ],
       [
         "the desktop shell",

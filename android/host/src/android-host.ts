@@ -40,11 +40,6 @@ const {
 } = useUI("settings-mirror.js");
 const { createComponentsView } = useUI("components-view.js");
 const { createTunnelLadder } = useUI("tunnel-ladder.js");
-// TEMPORARY (acceptance patch, remove after the phone's off-screen run has been
-// read): the phone's own log files, shipped to the far side over the hop. It
-// reads three files and writes one, and nothing here acts on what it sends —
-// see ui/log-ship.js for why this exists at all and what it refuses to do.
-const { createLogShip } = useUI("log-ship.js");
 // the About pane's update button: the same check/download the desktop runs, over
 // the same release — only the install step differs (the page's WebView shell owns
 // it here; this process cannot start an Intent)
@@ -284,42 +279,59 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     writeMarker(runMarker, busy ? "busy" : "idle");
   }
 
-  let lostSlots = []; // the slots the last hop owned
+  // ONE LADDER PER TUNNEL (desktop parity, ui/src/host/main.ts): a reconnect
+  // belongs to the hop the user won on, and with two tabs on two machines the
+  // hops cannot share one standing intent — a redial driven by B's loss would
+  // dial the wrong host, or the right one twice. The empty key is the window's
+  // own (un-named) tunnel, the picker's.
+  const lostSlots = new Map(); // id key -> the {winId, slotId} claims that hop owned
+  const ladders = new Map(); // id key -> its ladder
 
-  // TEMPORARY (acceptance patch): one shipper per app life, writing ONE remote
-  // file whose name carries this life's start (ui/log-ship.js). Gated on the same
-  // hop the ladder below watches, so it is created first and the ladder's `onUp`
-  // can ask for a ship the moment the hop is back.
-  const logShip = createLogShip({ tunnel, log });
+  function publishWake() {
+    let armed = false;
+    for (const l of ladders.values()) {
+      if (l.state && l.state().armed) armed = true;
+    }
+    writeWakeMarker({ armed });
+  }
 
-  const ladder = createTunnelLadder({
-    connect: (cfg, onProgress) => tunnel.connectTunnel(cfg, onProgress),
-    status: () => tunnel.tunnelStatus(),
-    secretFor: (host, user, port) => getSshSecret(host, user, port),
-    // every change of the standing intent goes to the marker above — including
-    // the disarmings that happen inside the ladder and reach no call site here
-    onState: writeWakeMarker,
-    // the hop is back: re-bind THIS window's claim through host-core's own
-    // verdict (heartbeat first, then the forward to the SAME remote session),
-    // which is also how the session's window contract is re-armed on the far
-    // side while the phone is still in the background
-    onUp: async () => {
-      for (const slot of lostSlots) {
-        const url = await hostCore.ensureSlotBackend(window, slot.slotId, true);
-        // the same session claimed from a fresh hop: its channel moved with the hop
-        announcePlugins(url, slot.slotId);
-        log(
-          `[ladder] slot ${slot.slotId || "(default)"} re-bound: ${url || "parked (the far session is not provably there yet)"}`
-        );
-      }
-      // TEMPORARY (acceptance patch): the hop is the only thing a ship needs, and
-      // this is the moment it is back — the outage's own lines leave now instead
-      // of on the next minute's tick. Fire-and-forget: a ship that fails is a log
-      // line, never a reason to fail the re-bind above.
-      logShip.tick();
-    },
-    log,
-  });
+  function ladderFor(id) {
+    const key = id == null ? "" : String(id);
+    const known = ladders.get(key);
+    if (known) return known;
+    const made = createTunnelLadder({
+      connect: (cfg, onProgress) =>
+        key ? tunnel.connectTunnelOn(key, cfg, onProgress) : tunnel.connectTunnel(cfg, onProgress),
+      status: () => (key ? tunnel.statusOf(key) : tunnel.tunnelStatus()),
+      secretFor: (host, user, port) => getSshSecret(host, user, port),
+      // every change of the standing intent goes to the marker above — including
+      // the disarmings that happen inside the ladder and reach no call site here
+      onState: () => publishWake(),
+      // the hop is back: re-bind THIS window's claim through host-core's own
+      // verdict (heartbeat first, then the forward to the SAME remote session),
+      // which is also how the session's window contract is re-armed on the far
+      // side while the phone is still in the background
+      onUp: async () => {
+        const claims = lostSlots.get(key) || [];
+        lostSlots.delete(key);
+        for (const slot of claims) {
+          const url = await hostCore.ensureSlotBackend(window, slot.slotId, true);
+          // the same session claimed from a fresh hop: its channel moved with the hop
+          announcePlugins(url, slot.slotId);
+          log(
+            `[ladder] slot ${slot.slotId || "(default)"} re-bound: ${url || "parked (the far session is not provably there yet)"}`
+          );
+        }
+      },
+      log,
+    });
+    ladders.set(key, made);
+    return made;
+  }
+
+  // the window's own tunnel (the picker's): the one every call site that
+  // predates named tunnels means
+  const ladder = ladderFor(null);
 
   // One run-loop instance per SLOT (tab). The phone is one window, but a window
   // can now hold several tabs, each with its own session — two turns run in
@@ -345,35 +357,83 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     writeRunMarker(false);
   }
 
-  // The one step that SPENDS this device's hop — shared by `disconnect` and by the
-  // switch's second half, because leaving a host means the same thing in both.
+  // Stop every NAMED tunnel no window is on any more, and disarm its ladder. A hop
+  // a tab opened for its own machine is not the window's own tunnel, so nothing
+  // else would ever close it — and a process holding a wire for nobody is exactly
+  // the leak this file's single `stopTunnel()` could not see. Called after claims
+  // are released, never before: a tunnel with a window still on it is a working
+  // one. Desktop parity (ui/src/host/main.ts stopIdleTunnels).
+  async function stopIdleTunnels(except = null) {
+    for (const t of tunnel.listTunnels()) {
+      if (!t.tunnelId || !t.active) continue;
+      // a hop this same turn has just PROVED and is about to hand to the window
+      // (`switchTo`): it has no claim yet, so the question below would call it
+      // idle and reap the one connection the user just paid for
+      if (except && t.url === except) continue;
+      if (hostCore.anyTunnelWindow(t.url)) continue;
+      ladderFor(t.tunnelId).noteUserLeft();
+      try {
+        await tunnel.stopTunnelOn(t.tunnelId);
+      } catch (e) {
+        log(`[tunnel] stopping ${t.tunnelId} failed: ${(e && e.message) || e}`);
+      }
+    }
+  }
+
+  // The picker's move, the one step that spends the window's own hop — and the one
+  // step `disconnect` and `switchTo` (make-before-break) share, because leaving a
+  // host means the same thing in both: this window's own claim ends, and
+  // everything else on that wire is handed over rather than cut.
   //
-  // It stops window backends first, while the tunnel/bridge is still alive, and it
-  // captures which hop that was BEFORE the hand-over clears it. The hand-over
-  // itself (`keepPrimaryHop`): the wire stays up and answers for its own id from
-  // here on, and the window's own role is left EMPTY and UNNAMED — which is both
-  // what `adoptPrimary` accepts and what the next dial names. On this shell nothing
-  // rides a hop but this window (`flushAllRuns()` above ends every slot's run as
-  // part of the move, so a kept hop would outlive exactly the runs it was kept for),
-  // which is why the wire then goes with it. A phone that ever stops flushing runs
-  // per move needs the desktop's rule (ui/main.ts leavePrimaryHop), not this one.
-  async function leaveHop() {
-    ladder.noteUserLeft(); // the user leaving: the standing intent goes with them
-    // the sessions this client served are told below, while the hop is still up, so
-    // these DELETEs are a courtesy the far side may never read — not awaited, or one
-    // quiet session would hold the disconnect for its own timeout (ui/plugin-link.js)
-    pluginLink.stop();
-    flushAllRuns();
+  // A tab's claim (slotId) outlives the hop by design — releaseTunnelBackends
+  // detaches its forward, leaving the session id and port alive, so its next
+  // claim re-binds the SAME session over whatever hop exists then. When a tab is
+  // still riding the hop this window is leaving, the wire is HANDED OVER
+  // (`tunnel.keepPrimaryHop`): it stays, answers for its host's id, and the tab's
+  // forward, URL and run are untouched. `handover` asks for that even with nobody
+  // riding, because it also empties the window's own role for `adoptPrimary`;
+  // `except` is the URL of the hop just proved, which `stopIdleTunnels` must not
+  // reap before the window has claimed on it. Desktop parity (ui/src/host/main.ts
+  // leavePrimaryHop).
+  async function leavePrimaryHop(winId, { handover = false, except = null }: any = {}) {
+    ladderFor(null).noteUserLeft(); // the user leaving: the standing intent goes with them
     const st = tunnel.tunnelStatus();
     const url = st && st.url ? st.url : null;
-    const keptId = tunnel.keepPrimaryHop();
-    // …and the sessions those forwards carried, told while their hop is still up:
-    // releaseTunnelBackends drops the local half only
-    const affected = url ? await hostCore.releaseTunnelBackends(url) : await hostCore.releaseTunnelBackends();
-    for (const s of affected) await hostCore.releaseSlot(s.winId, s.slotId);
-    if (keptId) await tunnel.stopTunnelOn(keptId);
-    else await tunnel.stopTunnel();
-    return { keptId };
+    const onHop = url ? hostCore.claimsOnTunnel(url) : [];
+    const mine = onHop.filter((s) => s.winId === winId && !s.slotId);
+    const riders = onHop.filter((s) => !(s.winId === winId && !s.slotId));
+    const keptId = handover || riders.length ? tunnel.keepPrimaryHop() : null;
+    if (keptId) {
+      // the move, and nothing else: this window's own default claim goes, every
+      // tab on that machine keeps working
+      for (const s of mine) await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+      if (riders.length) {
+        log(
+          `[disconnect] hop to ${keptId} kept: ${riders
+            .map((s) => `${s.winId}::${s.slotId || "(default)"}`)
+            .join(", ")} still working through it`
+        );
+      } else {
+        // nobody rides it: the hand-over was only there to empty the window's own
+        // role, so the wire it kept goes with it — this window was alone on it
+        const affected = url ? await hostCore.releaseTunnelBackends(url) : [];
+        for (const s of affected) await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+        await tunnel.stopTunnelOn(keptId);
+      }
+      await stopIdleTunnels(except);
+      return { keptId };
+    }
+    const affected = url ? await hostCore.releaseTunnelBackends(url) : [];
+    for (const s of affected) {
+      if (s.slotId) continue;
+      if (s.winId !== winId) continue;
+      await hostCore.releaseSlot(s.winId, s.slotId, { leaving: true });
+    }
+    await tunnel.stopTunnel();
+    // …and the hops tabs opened for their own machines, which `stopTunnel()`
+    // (the window's own tunnel) does not own
+    await stopIdleTunnels(except);
+    return { keptId: null };
   }
 
   // Stop flush: same logic as ui/main.js stopAndFlush — write the aborted final
@@ -578,8 +638,11 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
         if (!hostCore.anyTunnelWindow()) {
           // the outage's Cancel: this window was the last one on the hop and the
           // user is done with it, so nothing may redial this host behind them
-          ladder.noteUserLeft();
+          ladderFor(null).noteUserLeft();
           await tunnel.stopTunnel();
+          // …including a NAMED hop this window was the last one on: the window's
+          // own tunnel is not the only one a Cancel can leave behind
+          await stopIdleTunnels();
         }
         return { ok: true };
       },
@@ -715,11 +778,20 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
       // every connect goes through the ladder: the user's own act owns the wire
       // (nothing dials behind it) and a connect that WINS is the standing intent
       // the ladder may redial on the next hop loss (ui/tunnel-ladder.js)
-      connect: (cfg) =>
-        ladder.userConnect(cfg, (stage) => {
+      // WHICH tunnel this is, is the `endpoint` flag, and it is the whole
+      // difference between one remote and N: a tab's own machine (conn-flow
+      // connectTabMachine) is dialled as ITS OWN tunnel, whose id the shell
+      // derives from the host the page named — two tabs on two machines then hold
+      // two hops. Every other dial is the window's own tunnel (the picker's),
+      // which keeps its MOVE: one host for the window. Desktop parity
+      // (ui/src/host/main.ts tunnel:connect).
+      connect: (cfg) => {
+        const id = cfg && cfg.endpoint ? tunnelId(cfg.host, cfg.user, cfg.port) : null;
+        return ladderFor(id).userConnect(cfg, (stage) => {
           log(`[stage] ${stage}`); // see progress in switchTo: the log's timeline
           bus.broadcast("tunnel:progress", stage);
-        }),
+        });
+      },
       // A machine ({host,user,port}) or an id: the status of THAT hop, or of the
       // window's own when nothing is named — the desktop's `tunnel:status`
       // (ui/main.ts). The phone answered one hop only here, whatever the page
@@ -779,7 +851,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
             ? tunnelId(st.target.host, st.target.user, st.target.port)
             : null;
         const wantId = tunnelId(host, user, port);
-        if (!hereId || hereId === wantId) return ladder.userConnect(cfg, progress);
+        if (!hereId || hereId === wantId) return ladderFor(null).userConnect(cfg, progress);
         // 1. the target, on its own key, while the old hop is untouched
         let proof = null;
         try {
@@ -807,9 +879,8 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           // were introduced (45fa034); the phone's was left behind.
           return { ok: false, code: (proof && proof.code) || "unknown", error, kept: hereId };
         }
-        // 2. it answered: spend the old hop, and hand it over first so the wire
-        //    outlives the releases that still have to be said over it
-        const left = await leaveHop();
+        // 2. it answered: give up the old hop (a tab still on it keeps the wire)
+        const left = await leavePrimaryHop(window.id, { handover: true, except: proof.url });
         // 3. …and the window's own role moves onto the proven hop
         const adopted = tunnel.adoptPrimary(wantId);
         if (!adopted) {
@@ -818,13 +889,29 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
           log("[switch] " + error);
           return { ok: false, error, kept: left.keptId };
         }
-        ladder.noteConnected({ host, user, port });
+        // this hop is the WINDOW's own now, not a tab's endpoint: its own ladder
+        // must not redial it beside the window's, and the window's ladder takes
+        // over the standing intent for the host the user just moved to
+        ladderFor(wantId).noteUserLeft();
+        ladderFor(null).noteConnected({ host, user, port, usedSecret: proof.usedSecret });
         log(`[switch] moved ${hereId} -> ${adopted}; the old hop was spent only after the new one answered`);
         return { ok: true, url: proof.url, from: hereId, kept: left.keptId };
       },
-      disconnect: async () => {
-        await leaveHop();
-        return { ok: true };
+      disconnect: async (where) => {
+        const id = endpointId(where);
+        if (id) {
+          // ONE endpoint: the user is done with that machine. Its ladder goes
+          // with it (nothing may redial a host they left) and only the claims
+          // whose forward went through it are released — every other hop keeps
+          // working. A machine this process is not on is a no-op.
+          ladderFor(id).noteUserLeft();
+          const st = held(id);
+          if (st && st.currentUrl) await hostCore.releaseTunnelBackends(st.currentUrl);
+          if (st) await tunnel.stopTunnelOn(id);
+          return { ok: true };
+        }
+        const left = await leavePrimaryHop(window.id);
+        return left.keptId ? { ok: true, kept: left.keptId } : { ok: true };
       },
     },
     // the plugin tab, one for one with the desktop's `components:*` ipcMain
@@ -1068,18 +1155,33 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
   // re-claim racing this broadcast must open a fresh one. `lost` is the same
   // per-window answer the desktop shell sends (ui/main.js): here the app IS one
   // window (N5), so it is "was that window's claim one of the hop's?".
-  tunnel.onTunnelEnd(async () => {
-    const affected = await hostCore.releaseTunnelBackends();
+  tunnel.onTunnelEnd(async (endedId, url, reason) => {
+    // ONLY the forwards of the hop that died: with more than one endpoint open a
+    // tab on another machine is working fine, and releasing its forward would
+    // tear a live session off a wire nothing is wrong with. An end with no url
+    // is either the window's own tunnel (everything tunnel-borne goes, as
+    // before) or a named hop that never served a single forward, so there is
+    // nothing of its own to release. Desktop parity (ui/src/host/main.ts).
+    const affected = url
+      ? await hostCore.releaseTunnelBackends(url)
+      : endedId == null
+        ? await hostCore.releaseTunnelBackends()
+        : [];
     // the plugin port this hop carried died with it (ui/plugin-link.js hopLost):
     // the listener stays (a reconnect re-uses it) but the far-side port does not
     pluginLink.hopLost();
+    // remember which slots the hop was carrying, for the ladder's re-claim —
+    // the hop that ended, not "the" hop: each endpoint rejoins its own claims
+    const key = endedId == null ? "" : String(endedId);
+    lostSlots.set(key, affected);
     // the page hears about it (whenever it is running again) and the ENGINE acts
     // on it: while the app is in the background the renderer is frozen, so this
     // notification alone used to leave the hop dead until the user came back and
-    // looked at it — the ladder below is the half that survives the freeze
-    ladder.hopLost();
+    // looked at it — the ladder below is the half that survives the freeze, and
+    // it is the ended hop's own ladder (a redial driven by B's loss dials B,
+    // never "the" tunnel or A)
+    ladderFor(endedId).hopLost();
     const slots = affected.filter((s) => s.winId === window.id);
-    lostSlots = slots;
     bus.broadcast("tunnel:ended", { lost: slots.length > 0, slots });
     // …and the SESSION each of those slots held is no longer a backend: its forward
     // died with the hop, so the URL the page is holding is one nobody serves. Saying
@@ -1152,12 +1254,6 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     } catch (e) {
       log(`[bridge] could not write the ready marker: ${(e && e.message) || e}`);
     }
-    // TEMPORARY (acceptance patch): a ship right after the bridge is up (so the
-    // boot trace of THIS life reaches the far side even if nothing connects), then
-    // one a minute while a hop is up (ui/log-ship.js gates itself). `start` only
-    // arms the timer: the ship itself is the same call the ladder's `onUp` makes.
-    logShip.start();
-    logShip.tick();
     return server;
   }
 

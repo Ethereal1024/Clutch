@@ -2,10 +2,10 @@
 //
 // The engine decides, the native shell only reads: android-host.js writes two
 // one-word files under HOME, TunnelService holds the CPU awake while either of
-// them says yes, and MainActivity offers the Doze exemption for the same two
-// reasons. This suite pins the seam between those three files — the file names,
-// the exact words, who writes and who only reads — because nothing here can be
-// run: no device, no Android SDK, no Kotlin compiler in this checkout.
+// them says yes, and MainActivity offers the generic battery-settings prompt for
+// the same two reasons. This suite pins the seam between those three files — the
+// file names, the exact words, who writes and who only reads — because nothing
+// here can be run: no device, no Android SDK, no Kotlin compiler in this checkout.
 //
 // The failure this guards against is a silent one: a renamed word on one side
 // leaves the service reading a file that never says yes, and a phone that goes
@@ -165,12 +165,22 @@ function main() {
     );
   }
 
-  // ---- 5. P5-3: the exemption offer follows the same two facts, once ----
+  // ---- 5. P5-3: the battery-settings offer follows the same two facts, once ----
   {
     const offer = ktBody(ACTIVITY, "private fun offerBatteryExemption()");
-    check(Boolean(offer), "MainActivity has the Doze-exemption offer");
+    check(Boolean(offer), "MainActivity has the battery-settings offer");
     check(/batteryExemptionAsked\(\)/.test(offer), "it is still gated on 'already asked'");
-    check(/isIgnoringBatteryOptimizations/.test(offer), "and on the device not already exempt");
+    const req = ktBody(ACTIVITY, "private fun requestBatteryExemption()");
+    check(
+      !/isIgnoringBatteryOptimizations\s*\(/.test(offer) && !/isIgnoringBatteryOptimizations\s*\(/.test(req),
+      "an AOSP Doze whitelist answer does not short-circuit the ask: builds can freeze on their own policy"
+    );
+    check(
+      !/PowerPolicy|isXiaomi|MILLET|HyperOS|Xiaomi|Redmi|POCO|protectedFromScreenOff|noRestrict/.test(
+        ACTIVITY + req + STRINGS
+      ),
+      "no manufacturer, brand, or vendor-private setting is hardcoded in the native shell"
+    );
     check(
       /markerSays\(TUNNEL_STATE_MARKER,\s*"wanted"\)/.test(offer),
       "a standing tunnel intent is one reason"
@@ -185,8 +195,22 @@ function main() {
     );
     check(/if\s*\(!tunnel\s*&&\s*!turn\)\s*return/.test(offer), "and neither one means no prompt at all");
     check(
-      offer.indexOf("markBatteryExemptionAsked()") < offer.indexOf(".show()"),
-      "the offer is remembered BEFORE it is shown: 'later' is an answer, and a dismiss is not a question again"
+      /setNegativeButton\(R\.string\.battery_later\)\s*\{\s*_,\s*_\s*->\s*markBatteryExemptionAsked\(\)\s*\}/.test(offer),
+      "'later' is remembered as the answer"
+    );
+    check(
+      /setPositiveButton\(R\.string\.battery_action\)\s*\{\s*_,\s*_\s*->\s*markBatteryExemptionAsked\(\)\s*requestBatteryExemption\(\)\s*\}/.test(
+        offer
+      ),
+      "tapping 'go to settings' also counts as answered, so returning does not loop the dialog"
+    );
+    check(
+      /setOnCancelListener\s*\{\s*markBatteryExemptionAsked\(\)\s*\}/.test(offer),
+      "a dismiss counts as 'later' too"
+    );
+    check(
+      !/markBatteryExemptionAsked\(\)\s*\n\s*AlertDialog/.test(offer),
+      "the offer is no longer remembered before it is shown"
     );
     check(/R\.string\.battery_title_turn/.test(offer), "the turn case gets its own title");
     check(/R\.string\.battery_message_turn/.test(offer), "and its own message");
@@ -194,6 +218,17 @@ function main() {
       /<string name="battery_title_turn">[^<]{4,}<\/string>/.test(STRINGS) &&
         /<string name="battery_message_turn">[^<]{20,}<\/string>/.test(STRINGS),
       "both strings exist, and are sentences rather than placeholders"
+    );
+    const bm = (STRINGS.match(/<string name="battery_message">([^<]+)<\/string>/) || [])[1] || "";
+    const bmt = (STRINGS.match(/<string name="battery_message_turn">([^<]+)<\/string>/) || [])[1] || "";
+    check(
+      /系统/.test(bm) && /后台/.test(bm) && /系统/.test(bmt) && /后台/.test(bmt),
+      "the generic copy points at the system's own battery/background setting, not one vendor's label"
+    );
+    check(
+      /ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/.test(req) &&
+        /ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS/.test(req),
+      "it uses the platform battery-settings intent with the settings-list fallback"
     );
     // the shared reader is one place, so a new marker cannot invent its own IO
     check(
@@ -204,6 +239,54 @@ function main() {
       /file\.isFile\s*&&\s*file\.readText\(\)\.trim\(\)\s*==\s*word/.test(ACTIVITY),
       "which compares the exact word, never 'the file exists'"
     );
+  }
+
+  // ---- 5b. one generic path, no OEM gate, and removed mechanisms stay gone ----
+  {
+    const policyFile = path.join(ROOT, "android/app/src/main/java/io/clutch/mobile/PowerPolicy.kt");
+    check(!fs.existsSync(policyFile), "PowerPolicy is gone: no vendor-setting reader beside the other native files");
+    const native = [
+      ACTIVITY,
+      SERVICE,
+      ENGINE,
+      read("android/app/src/main/AndroidManifest.xml"),
+      STRINGS,
+    ].join("\n");
+    check(
+      !/MILLET_NO_RESTRICT_APP|Build\.MANUFACTURER|Build\.BRAND|isXiaomi|protectedFromScreenOff|noRestrict/.test(
+        native
+      ),
+      "no vendor-private settings key or manufacturer/brand branch in the native shell"
+    );
+    check(
+      !/HyperOS|Xiaomi|Redmi|POCO|_xiaomi|省电策略设为/.test(native),
+      "no OEM-branded battery copy or comment in the shipped native files"
+    );
+
+    // The mechanisms the device run proved either ineffective or only acceptance
+    // scaffolding are gone, so they cannot quietly return: no Wi-Fi lock (only the
+    // CPU lock showed any effect on the marker-driven path), no runtime diag file,
+    // no temporary log-ship patch in the host or the asset list.
+    check(
+      !/WifiLock|WifiManager/.test(SERVICE) &&
+        !/ACCESS_WIFI_STATE/.test(read("android/app/src/main/AndroidManifest.xml")),
+      "no WifiLock (and no ACCESS_WIFI_STATE permission) beside the one CPU lock"
+    );
+    check(
+      !fs.existsSync(path.join(ROOT, "android/app/src/main/java/io/clutch/mobile/RuntimeDiag.kt")) &&
+        !fs.existsSync(path.join(ROOT, "android/app/src/main/java/io/clutch/mobile/Diag.kt")) &&
+        !/RuntimeDiag|\bDiag\./.test(SERVICE) &&
+        !/RuntimeDiag|\bDiag\./.test(ACTIVITY),
+      "the acceptance-only diag files are gone and neither service nor activity writes diag.log"
+    );
+    check(
+      !/logShip|log-ship/.test(HOST) &&
+        !/log-ship\.js/.test(read("scripts/sync-android-host.sh")) &&
+        !fs.existsSync(path.join(ROOT, "ui/src/host/log-ship.ts")) &&
+        !fs.existsSync(path.join(ROOT, "tests/log-ship.test.js")),
+      "the temporary log-ship patch is removed from the phone host and its asset list"
+    );
+    check(/\[battery\] asking/.test(ACTIVITY) && /\[battery\] settings opened/.test(ACTIVITY), "MainActivity logs the battery ask and which settings intent opened");
   }
 
   // ---- 6. the desktop host is untouched by all of this ----

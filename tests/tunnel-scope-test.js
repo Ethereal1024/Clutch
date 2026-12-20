@@ -73,9 +73,10 @@ check(/const affected = url\s*\?\s*await hostCore\.releaseTunnelBackends\(url\)/
   "the desktop shell tells every window about the hop — each one with its OWN verdict, computed from the slots the hop owned, plus the host's own reason for giving it up");
 check(!/send\("tunnel:ended"\)/.test(MAIN) && !/broadcast\("tunnel:ended"\)/.test(HOST),
   "and no shell sends a bare tunnel end any more: the message says whose loss it is");
-check(/const affected = await hostCore\.releaseTunnelBackends\(\);/.test(HOST) &&
+check(/const affected = url\s*\?\s*await hostCore\.releaseTunnelBackends\(url\)/.test(HOST) &&
+  /endedId == null\s*\?\s*await hostCore\.releaseTunnelBackends\(\)/.test(HOST) &&
   /bus\.broadcast\("tunnel:ended", \{ lost: slots\.length > 0, slots \}\)/.test(HOST),
-  "the phone asks the same question of the same core (one window there, so the answer is its own claim)");
+  "the phone asks the same question of the same core for the hop that ended (one window there, so the answer is its own claim)");
 
 // ---- 2. leaving an outage is a WINDOW act; the picker's Disconnect is ONE HOP ----
 const releaseAt = MAIN.indexOf('ipcMain.handle("session:release"');

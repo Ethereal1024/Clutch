@@ -7,12 +7,12 @@
          the engine-error page beside it: it asks the user to change a phone setting,
          so it has to be readable, not decorative. -->
     <string name="battery_title">让隧道在后台保持连接</string>
-    <string name="battery_message">手机长时间静止时，Android 会暂停网络并忽略唤醒锁——断开的 SSH 隧道要等到你再打开 App 才会重连。把 Clutch 加入电池优化白名单即可避免这一点，其它行为不变。</string>
+    <string name="battery_message">锁屏或切到后台后，手机系统的省电策略可能会暂停网络或冻结 Clutch，断开的 SSH 隧道要等到你再打开 App 才会重连。请在接下来打开的系统电池设置里允许 Clutch 在后台运行（不同系统里可能叫不受限制、无限制或不限制），其它行为不变。</string>
     <!-- P5-3: the same offer, asked for the other reason — a turn is being driven
          right now ($HOME/run.state == "busy"). Different message because the user
          is being asked to protect something immediate, not a standing intent. -->
     <string name="battery_title_turn">让正在跑的这一轮跑完</string>
-    <string name="battery_message_turn">手机锁屏静止后，Android 会暂停网络并忽略唤醒锁——正在跑的模型调用和工具调用会停在半路，等到你再打开 App 才继续。把 Clutch 加入电池优化白名单即可避免这一点，其它行为不变。</string>
+    <string name="battery_message_turn">锁屏或切到后台后，手机系统的省电策略可能会暂停网络或冻结 Clutch，正在跑的模型调用和工具调用会停在半路，等到你再打开 App 才继续。请在接下来打开的系统电池设置里允许 Clutch 在后台运行（不同系统里可能叫不受限制、无限制或不限制），其它行为不变。</string>
     <string name="battery_action">去设置</string>
     <string name="battery_later">以后再说</string>
 </resources>

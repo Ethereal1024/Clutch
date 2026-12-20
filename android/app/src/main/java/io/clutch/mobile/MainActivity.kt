@@ -9,8 +9,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
+import android.util.Log
 import android.view.KeyEvent
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -181,8 +181,15 @@ class MainActivity : Activity() {
 
     private fun offerBatteryExemption() {
         if (isFinishing || batteryExemptionAsked()) return
-        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (power.isIgnoringBatteryOptimizations(packageName)) return
+        // The platform API (`isIgnoringBatteryOptimizations`) answers the AOSP
+        // Doze half only. Many Android builds layer their own screen-off power
+        // manager on top and may still freeze or restrict the process after that
+        // whitelist is granted, so the app never treats an API return as proof
+        // that a pocketed process is safe. Instead it asks once per install,
+        // while there is something that has to outlive the screen, and sends the
+        // user to the system's own battery settings screen through the standard
+        // intent — the build decides what that screen offers, with no
+        // manufacturer or vendor-key checks in this app.
         // a word is true only while the process that wrote it is running: without
         // this, a turn killed mid-step would nag for an exemption on behalf of a
         // loop that no longer exists (the same question TunnelService asks
@@ -194,12 +201,23 @@ class MainActivity : Activity() {
         val tunnel = markerSays(TUNNEL_STATE_MARKER, "wanted")
         val turn = markerSays(RUN_STATE_MARKER, "busy")
         if (!tunnel && !turn) return
-        markBatteryExemptionAsked() // once: "not now" is an answer too
+        val title = if (turn) R.string.battery_title_turn else R.string.battery_title
+        val message = if (turn) R.string.battery_message_turn else R.string.battery_message
+        Log.i(TAG, "[battery] asking (tunnel=$tunnel turn=$turn)")
+        // One answered dialog per install is the whole memory: the system's own
+        // battery settings are the authority on the rest. Tapping "go to
+        // settings" counts as the answer too, so coming back does not re-open the
+        // dialog on every resume (that loop is what made the old API-only check
+        // unusable on builds whose power manager has a separate switch).
         AlertDialog.Builder(this)
-            .setTitle(getString(if (turn) R.string.battery_title_turn else R.string.battery_title))
-            .setMessage(getString(if (turn) R.string.battery_message_turn else R.string.battery_message))
-            .setPositiveButton(R.string.battery_action) { _, _ -> requestBatteryExemption() }
-            .setNegativeButton(R.string.battery_later, null)
+            .setTitle(getString(title))
+            .setMessage(getString(message))
+            .setPositiveButton(R.string.battery_action) { _, _ ->
+                markBatteryExemptionAsked()
+                requestBatteryExemption()
+            }
+            .setNegativeButton(R.string.battery_later) { _, _ -> markBatteryExemptionAsked() }
+            .setOnCancelListener { markBatteryExemptionAsked() }
             .show()
     }
 
@@ -215,11 +233,15 @@ class MainActivity : Activity() {
     }
 
     private fun requestBatteryExemption() {
-        // the direct request is the ONE screen that grants the exemption, and it
-        // needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in the manifest (declared:
-        // a side-loaded build with no store policy to weigh). A device that will
-        // not answer it falls back to the settings list, where the user does the
-        // same thing by hand — a dead end is the one outcome to avoid.
+        // the direct request is the ONE screen the platform offers for this, and
+        // it needs REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in the manifest (declared:
+        // a side-loaded build with no store policy to weigh). Builds map it to
+        // their own battery page (where the same switch may be called 省电策略 /
+        // 无限制 / 不限制), while AOSP shows the Doze whitelist dialog; either way
+        // the user lands on the system's own answer instead of this app guessing
+        // a vendor-private setting. A device that will not answer it falls back
+        // to the settings list, where the user does the same thing by hand — a
+        // dead end is the one outcome to avoid.
         val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             .setData(Uri.parse("package:$packageName"))
         val opened = try {
@@ -228,10 +250,13 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             false
         }
+        Log.i(TAG, "[battery] settings opened direct=$opened")
         if (opened) return
         try {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            Log.i(TAG, "[battery] settings opened direct=false")
         } catch (e: Exception) {
+            Log.w(TAG, "[battery] no settings screen to open: ${e.message}")
             /* no such settings screen: nothing left to offer */
         }
     }
@@ -277,6 +302,7 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val TAG = "MainActivity"
         const val POLL_INTERVAL_MS = 150L
         const val BRIDGE_TIMEOUT_MS = 30_000L
         const val REQ_NOTIFICATIONS = 1
