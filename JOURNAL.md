@@ -195,7 +195,7 @@ journal 只接一个作者时，页面上就同时存在两套叙述：旧的帧
   ssh <host> 'tail -f ~/.clutch/phone-logs/<那个文件>'
   ```
   验收剧本对照：`tunnel.log` 里 `[ladder] hop lost` → `[ladder] attempt N` → `[ladder] hop back`；`diag.log` 里 `[wake] CPU held` / `released` / `engine exited`；`boot-trace.log` 确认这次活起来没重来。
-- **删除条件（写在这里，因为没人会记得）**：真机验收通过后的那一轮，删 `Diag.kt`（连同 `TunnelService.kt` / `NodeEngine.kt` 的 6 处调用恢复成 `Log.x`）、`ui/src/host/log-ship.ts` 与 `android-host.ts` 的接线、`UI_NODE` 的一行、`tests/log-ship.test.js`，棘轮 49 → 48。`MainActivity` 的引擎错误页不改：引擎根本没起来时 shipper 也不存在，那一页写的 `adb logcat` / `filesDir/tunnel.log` 仍是唯一的路。
+- **删除条件（写在这里，因为没人会记得）**：真机验收通过后的那一轮，删 `Diag.kt`（连同 `TunnelService.kt` / `NodeEngine.kt` 的 6 处调用恢复成 `Log.x`）、`ui/src/host/log-ship.ts` 与 `android-host.ts` 的接线、`UI_NODE` 的一行、`tests/log-ship.test.js`，棘轮 49 → 48。（已在 §28 执行完毕：含 `RuntimeDiag.kt` 一并删除，当前棘轮 52。）`MainActivity` 的引擎错误页不改：引擎根本没起来时 shipper 也不存在，那一页写的 `adb logcat` / `filesDir/tunnel.log` 仍是唯一的路。
 - **本机无法验证的**：Kotlin 只由 release 的 `android-apk` job 编译（本机没有 gradle/SDK），所以 `Diag.kt` 的第一次编译检查发生在 CI 的 `assembleDebug`。
 
 
@@ -961,3 +961,37 @@ supervisor 的 reap 照旧（`agent/supervisor.py` 的 `_stale`、`LEASE_DEFAULT
 - 远端 12 个历史卡死子进程刻意未手工清理，留作本版真机验证夹具：恢复时日志应出现只含 `[a]gent-supervisor` / `[a]gent\.supervisor` 的 pkill，且 `far side reports DOWN` 后不再 `busy`。
 - `agent/supervisor.py` 的 idle-exit 仅在 `n==0` 时发生、reap 会停子进程，当前代码不会再造出这类孤儿；历史孤儿仍在远端跑着，也不会被这一版清理。
 - `wireSignature` 仍不含 `route:session`；`claimBase` 仍可能白等满 120s。历史欠账照旧：`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 归属、supervisor 的 reap/`silent 300s`、`tests/tunnel-reuse.test.js` fakeLifecycle 缺方法、页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 未改用 `journal.wordsOf`。
+
+## 28. 熄屏后台冻结：走系统电池设置，不做 OEM 特化（0.2.32）
+
+现场之一：测试机 Xiaomi 25113PN0EC（Android 17 / SDK37，HyperOS `OS4.0.6.0.XPCCNXM`，user build 无 root）。熄屏后 `io.clutch.mobile` 整个 uid 被系统冻结，FGS（`specialUse`）、PARTIAL_WAKE_LOCK、AOSP deviceidle 白名单都拦不住；`dumpsys deviceidle whitelist` 里本来就有 `user,io.clutch.mobile,10380`，所以旧版 `MainActivity.offerBatteryExemption()` 直接 return，用户连提示都看不到。把系统电池页里的省电策略设为「无限制」后，同一指标熄屏为 `cgroup.freeze=0`、logcat 无该 uid 的冻结记录；标准 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` + `package:` 在这台设备上正好落到该电池详情页。
+
+**这不是 HyperOS 独有的已证结论**：我们只在一台设备上做了完整取证；其它 Android 版本/OEM 也可能在 Doze 白名单之外用各自的省电策略冻结或限制后台进程。因此实现不按品牌分支，不读厂商私有设置项，也不声称某一套私有 key 是"真正的门"：
+
+### 通用处理（`MainActivity.kt` / `strings.xml`）
+
+- 删除 `PowerPolicy.kt`、所有 `Build.MANUFACTURER`/品牌判断、`Settings.System` 私有 key 读取和 OEM 专属文案；`strings.xml` 只保留通用两套（隧道 / 在飞的一轮）文案，文案同时覆盖 AOSP 与厂商省电设置的常见说法。
+- 不再用 `isIgnoringBatteryOptimizations()` 短路提示：它只回答 AOSP Doze 那一半，不能证明熄屏后不会被别的电源管理策略冻结。
+- 提示改为"每安装一次、有隧道意图或在飞 turn 时问一次"：点「去设置」、点「以后再说」或取消都算已回答（`markBatteryExemptionAsked()`），不会返回后反复弹窗；之后以系统自己的电池设置页为准。
+- 跳转只用平台标准 `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` + `package:`，设备不响应时回退到 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`；由系统决定把它落到 Doze 对话框、厂商电池详情页还是应用列表。`[battery] asking` / `[battery] settings opened` 仍写 logcat（`Log.i`）。
+
+### adb 逐项验证结果与删减（0.2.32 真机）
+
+真机（25113PN0EC / HyperOS OS4.0.6.0，user build）逐项验证后只保留有实证的部分：
+
+- **保留**：标准电池设置深链与通用提示；FGS `specialUse`（`dumpsys activity services` 实测 `types=0x40000000`）；marker 驱动的 `PARTIAL_WAKE_LOCK`（`run-as` 写 `wanted` 后 `dumpsys power` 立刻出现 `clutch:tunnel (partial)`，写 `busy` 保持，两者 `idle` 后立即释放）；`FileObserver` 即时边沿（同一次写入即触发，不等轮询）；`NodeEngine.onExit` 与 service 启动时即时读取 marker；60 秒 `reconcile` 仅作 observer 失效兜底（不再写任何诊断）。
+- **删除**：`WifiLock`（及仅它使用的 `ACCESS_WIFI_STATE`）——设备没有 Wi-Fi 连接，只能证明 acquire/release，无法证明对熄屏 SSH redial 的实际收益，属于过度设计；`RuntimeDiag.kt` 与每分钟 `[diag]` 日志——验收后只剩噪音；`Diag.kt` 及临时 log-ship 验收补丁（`ui/src/host/log-ship.ts`、`ui/log-ship.js`、`tests/log-ship.test.js`、`sync-android-host.sh` 的 `UI_NODE` 一行、`android-host.ts` 接线）——按 §8.1 的删除条件整块移除，Kotlin 6 处日志恢复 `Log.x`，host 模块棘轮 53→52。
+- **真机观察（只作现象证据）**：无 AOSP whitelist、系统省电策略设为「无限制」时空闲熄屏（`mWakefulness=Dozing`）实测 `cgroup.freeze=0`、logcat 无该 uid 冻结记录。通用实现不依赖这个具体开关名，换到别的 ROM 时由系统标准 intent 打开对应页面。
+
+### 钉住它的测试
+
+- `tests/android-wake.test.js` 第 5、5b 节：断言不再存在 `PowerPolicy`、品牌判断、私有设置 key、Xiaomi/HyperOS 文案；`offerBatteryExemption()` 不靠 `isIgnoringBatteryOptimizations` 短路；「去设置」、以后再说、取消都会记下 asked；通用两套文案存在且说明系统省电/后台限制；`[battery]` 日志仍在；同时钉住已删机制的缺席（无 `WifiLock`/`ACCESS_WIFI_STATE`、无 `RuntimeDiag.kt`/`Diag.kt`、无 `log-ship` 接线）。
+
+### 验证
+
+`tests/android-wake.test.js`、`tests/android-fgs.test.js`、`tests/kotlin-syntax-test.js`、`tests/host-built.test.js`、`tests/android-built.test.js`、`tests/android-assets.test.js`、`tests/about-version-test.js`、`tests/tunnel-ladder.test.js` 全部通过；`bash scripts/sync-android-host.sh` 后 JDK17 `./gradlew :app:assembleDebug -PAPP_VERSION=0.2.32 --offline` 构建成功并安装到真机。
+
+### 这一版没改的
+
+- 历史欠账照旧：`VERSION` 两套策略互覆盖、`agent/core/lock_reconcile.py:407` 的墓碑、`35409` 归属、supervisor 的 reap/`silent 300s`、`tests/tunnel-reuse.test.js` fakeLifecycle 缺方法、页面 `ui/src/renderer/journal-view.ts` 的 `saidOf` 未改用 `journal.wordsOf`。
+- `Diag.kt` / `RuntimeDiag.kt` / 临时 log-ship 补丁已在本轮真机验证后删除；设备上旧版本留下的 `files/diag.log` 未清（新构建不再写入）。
