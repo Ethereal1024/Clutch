@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit ui/src/renderer/*.ts and run `npm run build`.
-// sources sha256: cf0e445eb20a8f3780f26f13071f1dd38a408551839f5b00e2d6b5e156103194
+// sources sha256: 2cbe9a8fcbd8afe1dd5d50a5d61c357e7600d5a789423dc208ee2cbabe1c1a6b
 // Entry: src/renderer/boot.ts — its imports are the load order.
 (() => {
   // src/renderer/bridge-shim.ts
@@ -1486,7 +1486,9 @@
     return true;
   }
   function holdsTheLine(el) {
-    return el.matches(".event.text");
+    if (el.matches(".event.text")) return true;
+    if (el.matches(".completion-note")) return true;
+    return el.matches(".completion") && String(el.textContent || "").trim() === "error";
   }
   function foldLiveRow(el) {
     if (!eventsEl || !el) return;
@@ -3650,9 +3652,28 @@
       });
     } catch (e) {
       console.error("[permission] verdict not delivered", e);
-      if (e && e.status) return;
-      answeredPerm.delete(ev.request_id);
-      openPerm(ev);
+      if (e && e.status) {
+        setStatus("idle");
+        console.warn("[permission] gate expired or already resolved; turn may be stuck");
+        return;
+      }
+      try {
+        const base = await resolveApiBase();
+        if (!base) throw new Error("no base after wait");
+        await apiFetch("/api/permission/respond", {
+          method: "POST",
+          body: { request_id: ev.request_id, allow },
+          base
+        });
+      } catch (e2) {
+        if (e2 && e2.status) {
+          setStatus("idle");
+          console.warn("[permission] gate expired on retry; turn may be stuck");
+          return;
+        }
+        answeredPerm.delete(ev.request_id);
+        openPerm(ev);
+      }
     }
   }
   $("#perm-allow").addEventListener("click", () => respondPerm(true));
@@ -4260,6 +4281,9 @@
       settleCatchUp();
       refreshTree();
       if (state.sseRunLostPending) announceRunLost();
+      if (!state.runSettled && typeof document !== "undefined" && typeof document.dispatchEvent === "function") {
+        document.dispatchEvent(new CustomEvent("clutch:replay-ended-open"));
+      }
       return;
     }
     if (ev && ev.type === "resync") {
@@ -4337,7 +4361,12 @@
     }
     if (ev.type === "assistant_message") {
       state.toolGroupEl = null;
-      const live = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+      let live = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+      if (live && live === state.lastRecordEl) {
+        state.lastTextEl = null;
+        state.lastTextContent = "";
+        live = null;
+      }
       if (live && ev.content && ev.content.startsWith(state.lastTextContent || "")) {
         completeRecord(live, ev.content);
         rememberRecord(live, ev.content);
@@ -4345,8 +4374,17 @@
       }
       const owed = awaitingFor(ev.content);
       if (owed) {
+        if (!live && !pageSink) state.lastTextEl = owed.el;
         completeRecord(owed.el, ev.content);
         rememberRecord(owed.el, ev.content);
+        autoScroll();
+        return true;
+      }
+      const recorded = state.lastRecordEl && state.lastRecordEl.isConnected && state.lastRecordText && ev.content === state.lastRecordText ? state.lastRecordEl : null;
+      if (recorded) {
+        if (!live && !pageSink) state.lastTextEl = recorded;
+        completeRecord(recorded, ev.content);
+        rememberRecord(recorded, ev.content);
         autoScroll();
         return true;
       }
@@ -4470,6 +4508,11 @@
       return true;
     }
     if (ev.type === "step_start") {
+      const released = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+      if (released && state.lastTextContent && !state.textSealed && !state.runSettled) {
+        flushTextRender();
+        awaitRecord(released, state.lastTextContent);
+      }
       state.lastTextEl = null;
       state.lastTextContent = "";
       state.textSealed = false;
@@ -6052,7 +6095,7 @@
       pendingTask = "";
       if (e && e.code === "run_active") {
         console.info("[run] already driving this turn:", msg);
-        notice("a step was already in flight \u2014 your message is still in the box; press Run again");
+        if (task) notice("a step was already in flight \u2014 your message is still in the box; press Run again");
         setStatus("running");
         if (typeof setTabRunning === "function") setTabRunning(slotId, true);
         return;
@@ -6137,6 +6180,9 @@
     });
   }
   els.run.addEventListener("click", () => busy ? stop() : run());
+  document.addEventListener("clutch:replay-ended-open", () => {
+    if (!busy) void resumeTurn();
+  });
   els.mode.addEventListener("click", () => {
     if (busy) return;
     setMode(agentMode === "chat" ? "work" : "chat");

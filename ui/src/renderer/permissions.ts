@@ -8,7 +8,7 @@
 // whose imports are the old page order) into ui/renderer.js, because Electron
 // loads the page over file://, where Chromium refuses module scripts.
 
-import { apiFetch } from "./app";
+import { apiFetch, resolveApiBase } from "./app";
 import { els } from "./els";
 import { $ } from "./dom";
 import { closeModal, openModal } from "./settings";
@@ -97,13 +97,53 @@ export async function respondPerm(allow) {
   } catch (e) {
     // core/permission.py blocks the agent on this verdict and has NO timeout, so a
     // reply the backend never heard hangs the run for good with the prompt already
-    // gone. An HTTP answer (e.status) means the backend DID hear about the request
-    // — resolved, or no run waiting for it — and then there is nothing to answer;
-    // a transport failure means the gate is still waiting: put the prompt back.
+    // gone.
+    //
+    // Three cases:
+    //
+    // 1. e.status is set  → the backend DID receive the request and rejected it
+    //    ("request not found or already resolved", "no pending permission request",
+    //    etc.). The gate is gone; retrying or re-showing the prompt achieves nothing.
+    //    Surface a brief warning so the user knows the turn is stuck, and stop.
+    //
+    // 2. e.code === "no_backend" → apiFetch refused before even sending because
+    //    apiBase is null (tunnel dropped while the user was answering). The gate is
+    //    still waiting on the server. Wait for the base to come back, then retry the
+    //    POST once — silently, without re-showing the prompt the user already answered.
+    //
+    // 3. Any other network error (Failed to fetch, AbortError, DOMException) →
+    //    same as (2): the backend is unreachable. Wait for the base and retry once.
+    //    If the retry also fails, fall back to re-showing the prompt so the user can
+    //    try again once connectivity is restored.
     console.error("[permission] verdict not delivered", e);
-    if (e && e.status) return;
-    answeredPerm.delete(ev.request_id); // the verdict never arrived: prompt it again
-    openPerm(ev);
+    if (e && e.status) {
+      // Gate is gone on the server side — do not loop.
+      setStatus("idle");
+      console.warn("[permission] gate expired or already resolved; turn may be stuck");
+      return;
+    }
+    // Network / no-base error: wait for the backend URL, then retry once silently.
+    try {
+      const base = await resolveApiBase();
+      if (!base) throw new Error("no base after wait");
+      await apiFetch("/api/permission/respond", {
+        method: "POST",
+        body: { request_id: ev.request_id, allow },
+        base,
+      });
+      // Retry succeeded — verdict delivered, stay in running state.
+    } catch (e2) {
+      // Retry also failed. If the server now says the gate is gone, stop silently.
+      // Otherwise put the prompt back so the user can answer once the connection
+      // is stable — but clear the answered mark first so openPerm lets it through.
+      if (e2 && (e2 as any).status) {
+        setStatus("idle");
+        console.warn("[permission] gate expired on retry; turn may be stuck");
+        return;
+      }
+      answeredPerm.delete(ev.request_id);
+      openPerm(ev);
+    }
   }
 }
 $("#perm-allow").addEventListener("click", () => respondPerm(true));

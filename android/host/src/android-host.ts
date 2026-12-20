@@ -349,7 +349,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
     if (!inst) return;
     runInsts.delete(slotId);
     busySlots.delete(slotId);
-    stopAndFlush(inst.run).catch(() => {});
+    stopAndFlush(inst.run, { driving: !!inst.driving }).catch(() => {});
   }
 
   function flushAllRuns() {
@@ -438,8 +438,15 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
 
   // Stop flush: same logic as ui/main.js stopAndFlush — write the aborted final
   // before the loop is abandoned, so a cold restart sees a closed turn.
-  async function stopAndFlush(run) {
+  // `driving` says a drive of this same instance is ALREADY in flight (the
+  // page's own run:run / run:drive, or a resume): then the flush must only
+  // record the stop. Its drive()/step() would be a second wheel on the turn,
+  // the loop refuses that with `run_active` (ui/src/host/run.ts), and the
+  // refusal used to paint a spurious `error` status over a run that was still
+  // unwinding — dropping the page's Stop button back to Run mid-stop.
+  async function stopAndFlush(run, opts: { driving?: boolean } = {}) {
     run.stop();
+    if (opts.driving) return;
     try {
       await run.drive();
     } catch (e) {
@@ -1024,7 +1031,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 }: any = {
         const inst = runInsts.get(slot);
         if (!inst) return { ok: true };
         try {
-          await stopAndFlush(inst.run);
+          await stopAndFlush(inst.run, { driving: !!inst.driving });
           return { ok: true };
         } catch (err) {
           return { ok: false, error: String((err && err.message) || err) };

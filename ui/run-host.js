@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-host.ts and run `npm run build:host`.
-// source sha256: 6b86c23caf86dac7d4e85bcc9a1c6bf9d748c1c4e568b69eefaf6f49d85d4178
+// source sha256: 28b32004a7c94ff5b952bd644e668ff14fc63d24b9d4df5056e5ce542982d557
 
 "use strict";
 // The host's run: every piece the loop talks to, wired once.
@@ -261,12 +261,19 @@ function createRunHost(ports) {
     });
     // A step that fails is not a step that ended: the turn stays open on disk and
     // the failure is the caller's (run.js). The page is told the truth first.
+    // `run_active` is not a failure of the turn: another wheel of ours is still
+    // driving it (a Stop flush arriving before the drive under it unwinds, or a
+    // resume that raced the click). Painting `error` there drops the page's Stop
+    // button back to Run while the same turn is still unwinding, and the next tap
+    // meets the refusal again — the "press Stop several times" report.
+    const notOurs = (e) => !!(e && e.code === "run_active");
     async function step() {
         try {
             return await run.step();
         }
         catch (e) {
-            status("error");
+            if (!notOurs(e))
+                status("error");
             throw e;
         }
     }
@@ -275,7 +282,8 @@ function createRunHost(ports) {
             return await run.drive();
         }
         catch (e) {
-            status("error");
+            if (!notOurs(e))
+                status("error");
             throw e;
         }
     }
@@ -284,7 +292,8 @@ function createRunHost(ports) {
             return await run.run(task);
         }
         catch (e) {
-            status("error");
+            if (!notOurs(e))
+                status("error");
             throw e;
         }
     }

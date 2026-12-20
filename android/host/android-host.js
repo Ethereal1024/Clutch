@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit android/host/src/android-host.ts and run `node android/build-host.js`.
-// source sha256: 2e7c84a8b01bcb4864b47fc72f17346f209076ea0ec6deede4bbdcd63d709ce6
+// source sha256: 630326e5bf04b6975e3d46ca35f854c862ffc3fad5698e6ca83fcbf97e7c3af7
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -325,7 +325,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
             return;
         runInsts.delete(slotId);
         busySlots.delete(slotId);
-        stopAndFlush(inst.run).catch(() => { });
+        stopAndFlush(inst.run, { driving: !!inst.driving }).catch(() => { });
     }
     function flushAllRuns() {
         for (const id of [...runInsts.keys()])
@@ -418,8 +418,16 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
     }
     // Stop flush: same logic as ui/main.js stopAndFlush — write the aborted final
     // before the loop is abandoned, so a cold restart sees a closed turn.
-    async function stopAndFlush(run) {
+    // `driving` says a drive of this same instance is ALREADY in flight (the
+    // page's own run:run / run:drive, or a resume): then the flush must only
+    // record the stop. Its drive()/step() would be a second wheel on the turn,
+    // the loop refuses that with `run_active` (ui/src/host/run.ts), and the
+    // refusal used to paint a spurious `error` status over a run that was still
+    // unwinding — dropping the page's Stop button back to Run mid-stop.
+    async function stopAndFlush(run, opts = {}) {
         run.stop();
+        if (opts.driving)
+            return;
         try {
             await run.drive();
         }
@@ -997,7 +1005,7 @@ function createAndroidHost({ tunnel, sessions, log, bridgePort = 8899 } = {}) {
                 if (!inst)
                     return { ok: true };
                 try {
-                    await stopAndFlush(inst.run);
+                    await stopAndFlush(inst.run, { driving: !!inst.driving });
                     return { ok: true };
                 }
                 catch (err) {

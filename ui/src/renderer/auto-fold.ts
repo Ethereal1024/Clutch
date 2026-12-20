@@ -581,11 +581,19 @@ export function runProcessRow(el) {
 // later are only ever APPENDED (mergeOpenFold), so a step put in front of the text it
 // came after could never be put back where it was.
 //
+// A failed run's ending is a fence too: the `error` divider and its note are the
+// reason the turn stopped, not a step of the process that failed. Everything on
+// either side of that report folds apart so the error stays in the reader's sight
+// when the turn is carried on, instead of being absorbed into a process block. (A
+// note that arrived with any other ending is a fence as well; it is never process.)
+//
 // A divider that ENDED its turn is not read here but in openRunBlock, which can tell
 // the difference between the ending this run drew and the `completed` line of the turn
 // before it (a new task stands under one of those, always).
 export function holdsTheLine(el) {
-  return el.matches(".event.text");
+  if (el.matches(".event.text")) return true;
+  if (el.matches(".completion-note")) return true;
+  return el.matches(".completion") && String(el.textContent || "").trim() === "error";
 }
 
 // One row the pane just gained: put it in the turn's block, or make the block here

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-session.ts and run `npm run build:host`.
-// source sha256: f8cee33ae8156a6ba5b0fdb8bd9cac24df3d21df3952100295f2d96298938abc
+// source sha256: 51ffd9dfc5fa758850b43b00b92415a7136721dca4a3ba501c15b68af0515b6a
 
 // Composition root for one session's run loop (P3-2 wiring).
 //
@@ -877,7 +877,21 @@ async function createSessionRun({ base, mode: modeOverride, project, onEvent, wa
     async function state() {
         return loop.state();
     }
-    return { start, stop, step, drive, run, state };
+    // The shell tells the page that a recovery it is carrying out is still the
+    // same turn (outage.ts redriveAfterOutage): without it an outage painted
+    // `error` and the button fell back to Run while the session was being
+    // re-bound under the user's Stop.
+    function status(value) {
+        if (typeof onEvent !== "function")
+            return;
+        try {
+            onEvent({ type: "state_update", key: "execution_status", value });
+        }
+        catch (e) {
+            /* display only: a page that cannot be painted has not changed the work */
+        }
+    }
+    return { start, stop, step, drive, run, state, status };
 }
 // The LLM facts a run instance is BUILT from. A settings save must reach the
 // next turn of an existing tab, so callers compare this before reusing a cached

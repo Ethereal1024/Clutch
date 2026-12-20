@@ -498,38 +498,43 @@ const a9 = row("event text", "Fixed: the fixture path was wrong.");
 const d9 = row("completion", "completed");
 for (const el of [u9, w9b, a9, d9]) p.appendChild(el);
 ctx.autoFoldTurn();
-const f9b = foldOf(p);
 const folds9 = p.children.filter((c) => c.matches(".turn-fold"));
-check(folds9.length === 1 && f9b === f9,
-      "the message that carries the turn on starts no turn of its own: the pane still has ONE fold");
-check(p.children.length === 5 && p.children[0] === p9 && p.children[1] === t9 &&
-      p.children[2] === f9 && p.children[3] === a9 && p.children[4] === d9,
-      "…and that fold now starts at the ORIGINAL instruction and ends directly above the " +
-      "answer, which the completed divider follows");
-check(bodyOf(f9).children.length === 5 &&
-      bodyOf(f9).children[0] === w9 &&
-      bodyOf(f9).children[1] === e9 &&
-      bodyOf(f9).children[2] === n9 &&
-      bodyOf(f9).children[3] === u9 &&
-      bodyOf(f9).children[4] === w9b,
-      "the ending it stopped on, the message that continued it and the steps either drew are " +
-      "all the same middle now, in file order");
+const f9b = folds9[1];
+check(folds9.length === 2 && folds9[0] === f9,
+      "the message that carries the turn on folds its own stretch: the error divider fences the " +
+      "turn, so the continuation gets a second block rather than joining the one above the error");
+check(p.children.length === 8 && p.children[0] === p9 && p.children[1] === t9 &&
+      p.children[2] === f9 && p.children[3] === e9 && p.children[4] === n9 &&
+      p.children[5] === f9b && p.children[6] === a9 && p.children[7] === d9,
+      "…and the error divider and its note stay in plain sight between the two blocks, directly " +
+      "above the continuation, while the answer and the completed divider still end the turn");
+check(bodyOf(f9).children.length === 1 && bodyOf(f9).children[0] === w9 &&
+      bodyOf(f9b).children.length === 2 &&
+      bodyOf(f9b).children[0] === u9 && bodyOf(f9b).children[1] === w9b,
+      "each stretch keeps its own steps in file order: the failed stretch holds the work above the " +
+      "error, and the continuation's block holds the message that carried it on and its step");
 check(u9.parent !== p && t9.dataset.turnFolded === "1" && u9.dataset.turnFolded === undefined,
-      "the continuation row is inside the fold; the fold is still marked on the original " +
+      "the continuation row is inside its block; the turn is still marked folded on the original " +
       "instruction, never on the row that continued it");
-check(f9 !== undefined && f9.dataset.turnOpen === undefined && d9.dataset.turnFolded === "1",
-      "the answered turn FINISHES the fold and marks its divider, so it can be neither " +
+check(f9.dataset.turnOpen === undefined && f9b !== undefined &&
+      f9b.dataset.turnOpen === undefined && d9.dataset.turnFolded === "1",
+      "the answered turn FINISHES both blocks and marks its divider, so it can be neither " +
       "merged again nor folded twice");
-check(f9 !== undefined && f9.children[0].children[1].textContent === "process · 5 steps",
-      "the head counts everything it hides now (" +
-      JSON.stringify(f9.children[0].children[1].textContent) + ")");
+check(f9.children[0].children[1].textContent === "process · 1 step" &&
+      f9b !== undefined && f9b.children[0].children[1].textContent === "process · 2 steps",
+      "each head counts what it hides (" +
+      JSON.stringify(f9.children[0].children[1].textContent) + ", " +
+      JSON.stringify(f9b && f9b.children[0].children[1].textContent) + ")");
 
 const shape9 = p.children.slice();
 const body9 = bodyOf(f9).children.slice();
+const body9b = bodyOf(f9b).children.slice();
 ctx.autoFoldTurn();
 check(p.children.length === shape9.length && p.children.every((c, i) => c === shape9[i]) &&
       bodyOf(f9).children.length === body9.length &&
-      bodyOf(f9).children.every((c, i) => c === body9[i]),
+      bodyOf(f9).children.every((c, i) => c === body9[i]) &&
+      bodyOf(f9b).children.length === body9b.length &&
+      bodyOf(f9b).children.every((c, i) => c === body9b[i]),
       "a replayed final for the finished turn changes nothing");
 
 // 9c) a replay of the same records lands on the same shape, closed
@@ -549,13 +554,17 @@ const rD = row("completion", "completed");
 for (const el of [rU, rWb, rA, rD]) rp.appendChild(el);
 ctx.autoFoldTurn();
 setLoading(false);
-const rf9 = foldOf(rp);
-check(rp.children.length === 4 && rp.children[0] === rT && rp.children[1] === rf9 &&
-      rp.children[2] === rA && rp.children[3] === rD &&
-      bodyOf(rf9).children.length === 5 && bodyOf(rf9).children[1] === rE &&
-      bodyOf(rf9).children[3] === rU,
-      "a reopened project replays the same records into the same one fold — the turn is not " +
-      "split at the release ending just because the window that saw it was closed");
+const rf9s = rp.children.filter((c) => c.matches(".turn-fold"));
+const rf9 = rf9s[0];
+const rf9b = rf9s[1];
+check(rp.children.length === 7 && rp.children[0] === rT && rp.children[1] === rf9 &&
+      rp.children[2] === rE && rp.children[3] === rN && rp.children[4] === rf9b &&
+      rp.children[5] === rA && rp.children[6] === rD &&
+      bodyOf(rf9).children.length === 1 && bodyOf(rf9).children[0] === rW &&
+      bodyOf(rf9b).children.length === 2 && bodyOf(rf9b).children[0] === rU &&
+      bodyOf(rf9b).children[1] === rWb,
+      "a reopened project replays the same records into the same fenced shape: the error divider " +
+      "and note stay visible and the two stretches fold into their own blocks");
 
 // 9d) the user's own Stop is NOT an interruption: what they stopped is over, and
 // the next message is a new task with a fold of its own
@@ -645,26 +654,31 @@ const x9f2 = row("completion", "error");
 const n9f2 = row("completion-note", "run failed: connection reset");
 for (const el of [u9f, w9f2, x9f2, n9f2]) p.appendChild(el);
 ctx.autoFoldTurn();
-check(p.children.filter((c) => c.matches(".turn-fold")).length === 1 && foldOf(p) === f9f &&
-      p.children[2] === x9f2 && p.children[3] === n9f2 &&
-      bodyOf(f9f).children.length === 5 &&
-      bodyOf(f9f).children[1] === x9f &&
-      bodyOf(f9f).children[2] === n9f &&
-      bodyOf(f9f).children[4] === w9f2,
-      "a second interruption is the same turn: the fold takes in the first ending, the message " +
-      "that carried it on and the steps above the second, and stays open on the ending that " +
-      "stopped it — which the reader can still see");
+const folds9f = p.children.filter((c) => c.matches(".turn-fold"));
+const f9f2 = folds9f[1];
+check(folds9f.length === 2 && folds9f[0] === f9f && p.children.length === 7 &&
+      p.children[1] === f9f && p.children[2] === x9f && p.children[3] === n9f &&
+      p.children[4] === f9f2 && p.children[5] === x9f2 && p.children[6] === n9f2 &&
+      bodyOf(f9f).children.length === 1 && bodyOf(f9f).children[0] === w9f &&
+      bodyOf(f9f2).children.length === 2 &&
+      bodyOf(f9f2).children[0] === u9f && bodyOf(f9f2).children[1] === w9f2,
+      "a second interruption is fenced by its error too: the first error and its note stay visible, " +
+      "the continuation's step folds into a block of its own, and the second error stays visible");
+check(f9f.dataset.turnOpen === undefined && f9f2.dataset.turnOpen === "1",
+      "the newest block stays OPEN on the ending that stopped it — which the reader can still see");
 const a9f = row("event text", "done, finally");
 const d9f = row("completion", "completed");
 for (const el of [a9f, d9f]) p.appendChild(el);
 ctx.autoFoldTurn();
-check(foldOf(p) === f9f && p.children[2] === a9f && p.children[3] === d9f &&
-      f9f.dataset.turnOpen === undefined,
-      "and the answer that eventually lands closes it: one turn, one fold, whatever it took");
+check(foldOf(p) === f9f && p.children[p.children.length - 2] === a9f &&
+      p.children[p.children.length - 1] === d9f &&
+      f9f.dataset.turnOpen === undefined && f9f2.dataset.turnOpen === undefined,
+      "and the answer that eventually lands closes both blocks: the turn is over, whatever it took");
 
 // 9g) an interrupted stretch with nothing in it: the instruction, the ending, and
-// the message that carried the turn on. There is no fold to grow, so the fold is
-// made from the original instruction — never from the continuation row
+// the message that carried the turn on. The error and its note fence the turn, so
+// the continuation's own step folds into a block of its own — the error stays in
+// plain sight above it
 const t9g = row("event user", "the task");
 const x9g = row("completion", "error");
 const n9g = row("completion-note", "the session … went away");
@@ -676,17 +690,16 @@ p = pane([t9g, x9g, n9g, u9g, w9g, a9g, d9g]);
 ctx.eventsEl = p;
 ctx.autoFoldTurn();
 const f9g = foldOf(p);
-check(p.children.length === 4 && p.children[0] === t9g && p.children[1] === f9g &&
-      p.children[2] === a9g && p.children[3] === d9g &&
+check(p.children.length === 6 && p.children[0] === t9g && p.children[1] === x9g &&
+      p.children[2] === n9g && p.children[3] === f9g && p.children[4] === a9g &&
+      p.children[5] === d9g &&
       p.children.filter((c) => c.matches(".turn-fold")).length === 1,
-      "the fold is anchored on the instruction even when the interrupted stretch held nothing: " +
-      "the continuation row cannot be what a block hangs off");
-check(f9g !== undefined && bodyOf(f9g).children.length === 4 &&
-      bodyOf(f9g).children[0] === x9g &&
-      bodyOf(f9g).children[1] === n9g &&
-      bodyOf(f9g).children[2] === u9g &&
-      bodyOf(f9g).children[3] === w9g,
-      "and the old ending, its reason, the continuation and its step are the middle it took in");
+      "the error divider and its note stay in plain sight before the continuation's fold, and the " +
+      "continuation's step folds into the only block in the pane");
+check(f9g !== undefined && bodyOf(f9g).children.length === 2 &&
+      bodyOf(f9g).children[0] === u9g &&
+      bodyOf(f9g).children[1] === w9g,
+      "the continuation and its step are the middle the block took in, under the error that fenced it");
 
 // 9h) a page of history whose own stretch was interrupted, above a live turn that
 // is then interrupted too: the pane never holds two open blocks. The drop joins
@@ -704,18 +717,27 @@ ctx.autoFoldTurn(); // the paged-in ending folds its stretch, and leaves it open
 const f9h = foldOf(p);
 ctx.foldOpenTurn(); // ...and then the live turn's session goes away too
 const folds9h = () => p.children.filter((c) => c.matches(".turn-fold"));
-check(folds9h().length === 1 && folds9h()[0] === f9h && f9h.dataset.turnOpen === "1",
-      "two interrupted stretches in one pane are ONE open block, not two: an open block is " +
-      "always the newest, because every ending reaches back through the interruptions above it");
+const f9h2 = folds9h()[1];
+check(folds9h().length === 2 && folds9h()[0] === f9h && folds9h()[1] === f9h2 &&
+      p.children[2] === x9h && p.children[3] === n9h && p.children[4] === f9h2 &&
+      f9h.dataset.turnOpen === undefined && f9h2.dataset.turnOpen === "1",
+      "the error divider fences the two interrupted stretches: each folds into its own block, the " +
+      "first error and its note stay visible between them, and only the newest block is open");
 const u9h = row("event user", "carry on");
 const w9h3 = row("event tool_group", "bash …");
 const a9h = row("event text", "done");
 const d9h = row("completion", "completed");
 for (const el of [u9h, w9h3, a9h, d9h]) p.appendChild(el);
 ctx.autoFoldTurn();
-check(folds9h().length === 1 && folds9h()[0] === f9h && f9h.dataset.turnOpen === undefined &&
+check(folds9h().length === 2 && folds9h()[0] === f9h && folds9h()[1] === f9h2 &&
+      f9h2.dataset.turnOpen === undefined &&
+      bodyOf(f9h).children.length === 1 && bodyOf(f9h).children[0] === w9h &&
+      bodyOf(f9h2).children.length === 4 &&
+      bodyOf(f9h2).children[0] === t9h2 && bodyOf(f9h2).children[1] === w9h2 &&
+      bodyOf(f9h2).children[2] === u9h && bodyOf(f9h2).children[3] === w9h3 &&
       p.children[p.children.length - 2] === a9h && p.children[p.children.length - 1] === d9h,
-      "and the answer that closes the turn closes that one block, directly above itself");
+      "and the answer closes the open block: the continuation joins the block below the error, and " +
+      "the answer still lands directly above its divider");
 
 // 9i) a clean-restart released session: `status="released"` is a FINISHED turn.
 // The fold it makes is CLOSED (turnEnded returns true for "released"), so a fresh
@@ -1026,15 +1048,18 @@ p.appendChild(t10h2);
 ctx.foldLiveRow(t10h2);
 p.appendChild(r10h);
 ctx.foldLiveRow(r10h);
-check(foldOf(p) === live10h && p.children.length === 2 &&
-      bodyOf(live10h).children.length === 5 &&
-      bodyOf(live10h).children[1] === x10h && bodyOf(live10h).children[2] === n10h &&
-      bodyOf(live10h).children[3] === t10h2 && bodyOf(live10h).children[4] === r10h &&
-      live10h.dataset.turnLive === "1" && live10h.dataset.turnOpen === "1",
-      "and a continuation folds while it runs: the interruption's own divider and its note are the "
-      + "same turn's middle, so they join the block in file order and the rows the run goes on to "
-      + "draw land in it — the ending's merge does no different later, and no second block is made "
-      + "above the continuation");
+const live10h2 = p.children[4];
+check(foldOf(p) === live10h && p.children.length === 5 &&
+      bodyOf(live10h).children.length === 1 && bodyOf(live10h).children[0] === t10h &&
+      p.children[2] === x10h && p.children[3] === n10h &&
+      live10h2 !== undefined && live10h2.matches(".turn-fold") &&
+      bodyOf(live10h2).children.length === 2 &&
+      bodyOf(live10h2).children[0] === t10h2 && bodyOf(live10h2).children[1] === r10h &&
+      live10h.dataset.turnOpen === undefined &&
+      live10h2.dataset.turnLive === "1" && live10h2.dataset.turnOpen === "1",
+      "and a continuation folds while it runs into its own block below the visible error: the " +
+      "interruption's divider and note fence the old block, the rows the run goes on to draw fold " +
+      "together under the continuation, and the continuation block is the live one");
 
 // 10e) the same turn drawn live and replayed: ONE shape at the end. The live block is
 // not a new arrangement of the transcript, it is the ending's fold built early.

@@ -88,11 +88,13 @@ Gradle 8.7，AGP 8.5.2 的最低版本），所以 `cd android && ./gradlew :app
    Release）+ `.github/workflows/android-debug.yml`（手动触发，可选输入
    `pylibs_index_url`，默认最新 Release 的索引；产物只进 workflow artifact，
    不碰 Release——快迭代用，不污染供给线）。
-3. **N5 前台服务**：新增 `TunnelService`（`foregroundServiceType="dataSync|specialUse"`；
+3. **N5 前台服务**：新增 `TunnelService`（`foregroundServiceType="dataSync|specialUse|mediaPlayback"`；
    API 34+ 按 D6 用 `specialUse`——前台服务保的是“一轮在飞的 turn”，
    `dataSync` 的 6h/24h 预算表达不了它；34 以下才用 `dataSync`，那是平台分支不是降级。
+   `mediaPlayback` 与 `specialUse`/`dataSync` 同时申报，供 M4c 的音频保活使用。
    manifest 同时声明 `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_DATA_SYNC`/
-   `FOREGROUND_SERVICE_SPECIAL_USE`/`POST_NOTIFICATIONS`，并给
+   `FOREGROUND_SERVICE_SPECIAL_USE`/`FOREGROUND_SERVICE_MEDIA_PLAYBACK`/
+   `POST_NOTIFICATIONS`，并给
    `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 写明用途）——targetSdk 34 会冻结后台进程，
    隧道/引擎必须有前台才能活过 Activity 销毁。通知渠道 `tunnel`、`IMPORTANCE_MIN`
    （静默常驻）、`START_STICKY`（被杀拉起 → `NodeEngine.ensureStarted` 幂等重启引擎）。
@@ -261,6 +263,61 @@ WebView 及其定时器）。信任模式的倒计时（"Allow 按钮自己按�
 "另一条客户端流"）。唯一能让一个会话被两个客户端共享的路径，是绕过 host 直接拿会话 URL 再
 开一个客户端（隧道把会话端口转发到 127.0.0.1 上），或以后真做一个"共享/旁观同一会话"的
 功能——都不是当前产品提供的流程；真到那时，`trust_armed` 才会需要改成按客户端持有。
+
+## M4c：用"活跃音频"机制给后台连接加一道锚（`AudioKeepAlive`）
+
+**问题**：前台服务 + 唤醒锁保住了进程与 CPU，但部分系统（实测机为 HyperOS
+`OS4.0.6.0`）在熄屏后还有独立的省电链路：
+
+- `AudioDisguiseController` 会在后台约 60 秒后暂停"零数据/被静音"的音频轨；
+- `PhoneSleepModeController.isAudioActiveWhenScreenOff()` 以
+  `AudioManager.isMusicActive()` 为判据，有活跃音频时置
+  `REASON_AUDIO_ACTIVE_BG`，不进入会断网的深睡策略。
+
+所以不能靠静音轨/track volume 0（会被识破成假音频并暂停），也不能只把系统媒体音量
+调低到 1（实测仍被当活跃音频，但会影响用户听歌）。可行的办法是：**只有在隧道或一轮
+turn 需要后台存活时**，由 `TunnelService` 播放一条持续、非零 PCM、但增益极低
+（听不见）的媒体流，并同时申报 `mediaPlayback` 前台服务类型。
+
+**实现**：
+
+1. `TunnelService.AudioKeepAlive` 与 CPU 唤醒锁共用同一个 `applyWakeState(reason)`：
+   有 marker 理由时一起启动，两个 marker 都无效/服务销毁时一起停止——不是常驻守护
+   进程，也不改变"谁写 marker"的三方 seam。
+2. 音频参数：`USAGE_MEDIA` + `CONTENT_TYPE_MUSIC`，16 kHz 单声道 PCM16、流模式
+   `MODE_STREAM`、`WRITE_BLOCKING`，440 Hz 正弦波 × `AUDIO_AMPLITUDE=0.02`，
+   `setVolume(0.001f)`（约 -60 dB 增益，叠加低幅 PCM 后实际不可闻）。采样值**非零**、
+   增益也**非零**，因此不会被"零数据/静音"判据归为 paused；且不请求音频焦点
+   （`requestAudioFocus`），不会打断用户正在播放的音乐。
+3. Manifest 增补 `FOREGROUND_SERVICE_MEDIA_PLAYBACK` 权限与
+   `mediaPlayback` 类型；`startForegroundCompat()` 在 API 34+ 传
+   `SPECIAL_USE | MEDIA_PLAYBACK`，API 29–33 传 `DATA_SYNC | MEDIA_PLAYBACK`。
+4. 日志仍在 `[wake]` 下：`audio keepalive on/off/unavailable`，与 `CPU held/released`
+   一一对应；失败只降级，不影响唤醒锁与前台服务。
+
+**边界与代价**：这是一条"让系统把它当活跃音频"的通用平台信号，不是对所有 ROM 的
+保证——别的系统可能另有冻结策略，所以电池白名单提示（M4 第 4 点）与通知权限仍然
+需要。它只在 marker 有效期间持有音频输出，会有少量音频 DSP/功耗开销；不读厂商私有
+设置、不按 `Build.MANUFACTURER` 分支。设备实测也确认，单纯把系统媒体音量降到最低
+非零档位不能触发暂停，只有零 PCM / `track.setVolume(0f)` 才会触发——因此这里必须
+保持 PCM 与增益双非零。
+
+**验证**：
+
+- 单元 seam：`tests/android-fgs.test.js` 钉住 `mediaPlayback` 权限/类型与两个平台
+  分支的参数；`tests/android-wake.test.js` 钉住音频轨由同一对 marker 启停、
+  `onDestroy` 停止、PCM 振幅与轨增益双非零、`setVolume(0f)` 不得回归、不请求焦点。
+- 真机（25113PN0EC / HyperOS OS4.0.6.0）：安装 debug APK 后，`tunnel.state=wanted`
+  时 `dumpsys activity services` 显示 `TunnelService` `types=0x40000002`
+  （`specialUse|mediaPlayback`），`dumpsys audio` 出现 `io.clutch.mobile` 的
+  `AudioTrack`（`sampleRate=16000`，`state:started`，`mutedState:none`）。
+  熄屏 80 秒（`mWakefulness=Asleep`）期间该轨保持 `state:started`，唤醒锁仍持有，
+  logcat 没有该 uid 的 `PowerKeeper.Audio` 暂停/零数据/AudioDisguise 记录；
+  将两个 marker 写回 `idle` 后 4 ms 内释放唤醒锁并停止音频（`[wake] audio keepalive off`），
+  再写回 `wanted`/`busy` 立即重新创建新 `AudioTrack` 并恢复。
+- 尚未直接验证的一环：该系统更深夜的"整机睡眠网络切断"链路需要厂商私有开关且有时段
+  窗口，shell 无法在实验室复现；因此 M4c 的结论是"消除已知的音频伪装/活跃音频冻结
+  触发条件"，而不是对任意机型"绝对不断网"的承诺。
 
 ## 隧道连上后卡在 "Starting tunnel…"（报告：0.1.47 连远端永远转，不落地也不报错）
 

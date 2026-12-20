@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/outage.ts and run `npm run build:host`.
-// source sha256: 0110a4b24d303e3d8f7fe0fbc9a3654b2b412ae454a7c1d7c47b65623e5d5715
+// source sha256: 0e762406287f433581cefe21cc76d35171e32c015498bce8eb2e641ca88d872b
 
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
@@ -411,6 +411,21 @@ async function redriveAfterOutage(opts) {
     const { err, payload, inst, watch, say, dropForward, rebase, ensure, journal } = opts;
     if (!unreachableSession(err))
         return null;
+    // The failure that brought us here was painted `error` on the page (the run
+    // host's own status before the error was handed up). Recovery is still the
+    // SAME turn, so say `running` again while it re-binds: otherwise the Stop
+    // button falls back to Run mid-recovery, and the next press meets
+    // `run_active` or starts a second wheel.
+    const sayRunning = (i) => {
+        try {
+            if (i && i.run && typeof i.run.status === "function")
+                i.run.status("running");
+        }
+        catch (e) {
+            /* display only: an instance without a status helper still recovers */
+        }
+    };
+    sayRunning(inst);
     // name the platform when the watcher can: a sentence that says "the engine was
     // not running for 6m 37s" is the difference between a mystery and a fact. What
     // happened to the far session in that span is NOT this file's to say — the
@@ -532,6 +547,7 @@ async function redriveAfterOutage(opts) {
             // only this caller's move when it has the words to ask with
             if (!move || (move === "run" && !asked))
                 return null;
+            sayRunning(fresh);
             const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
             say("the turn was resumed after the outage");
             return { ok: true, result };

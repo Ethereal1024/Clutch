@@ -165,6 +165,60 @@ function main() {
     );
   }
 
+  // ---- 4b. the same markers drive the non-zero audio keepalive ----
+  {
+    const apply = ktBody(SERVICE, "private fun applyWakeState(reason: String?)");
+    check(Boolean(apply), "TunnelService has one marker-driven applyWakeState");
+    check(
+      /if\s*\(reason\s*!=\s*null\)\s*\{[\s\S]*?acquireWakeLocks\(reason\)[\s\S]*?audioKeepAlive\.start\(reason\)/.test(apply),
+      "a wanted reason starts the audio keepalive beside the CPU lock"
+    );
+    check(
+      /else\s*\{[\s\S]*?releaseWakeLocks\(\)[\s\S]*?audioKeepAlive\.stop\(\)/.test(apply),
+      "and an idle reason stops it beside releasing the CPU lock"
+    );
+    const destroy = ktBody(SERVICE, "override fun onDestroy()");
+    check(
+      Boolean(destroy) && /audioKeepAlive\.stop\(\)/.test(destroy),
+      "onDestroy stops the audio track as well"
+    );
+    check(
+      (SERVICE.match(/audioKeepAlive\.start\(/g) || []).length === 1,
+      "the keepalive has exactly one start site: no second daemon can start on its own"
+    );
+    check(
+      /private inner class AudioKeepAlive/.test(SERVICE) &&
+        /AudioAttributes\.USAGE_MEDIA/.test(SERVICE) &&
+        /AudioAttributes\.CONTENT_TYPE_MUSIC/.test(SERVICE) &&
+        /AudioTrack\.MODE_STREAM/.test(SERVICE) &&
+        /AudioFormat\.ENCODING_PCM_16BIT/.test(SERVICE) &&
+        /AudioTrack\.WRITE_BLOCKING/.test(SERVICE),
+      "the keepalive is one streaming PCM media track"
+    );
+    const amp = /const val AUDIO_AMPLITUDE\s*=\s*([0-9.]+)/.exec(SERVICE);
+    const gain = /const val AUDIO_TRACK_VOLUME\s*=\s*([0-9.]+)f/.exec(SERVICE);
+    check(Boolean(amp) && Number(amp[1]) > 0, "the PCM amplitude is non-zero");
+    check(Boolean(gain) && Number(gain[1]) > 0 && Number(gain[1]) <= 0.01, "the track gain is non-zero but effectively silent");
+    check(
+      /Math\.sin\([\s\S]{0,160}?AUDIO_AMPLITUDE/.test(SERVICE) &&
+        /setVolume\(AUDIO_TRACK_VOLUME\)/.test(SERVICE) &&
+        !/setVolume\(0f\)/.test(SERVICE),
+      "samples and gain are both non-zero, so a zero-data/muted fake-audio detector cannot classify it as paused"
+    );
+    check(
+      /t\.play\(\)[\s\S]{0,200}?Thread\([\s\S]{0,120}?loop\(t\)/.test(SERVICE),
+      "playback and its writer thread start together"
+    );
+    check(
+      /\[wake\] audio keepalive off/.test(SERVICE) && /\[wake\] audio keepalive unavailable/.test(SERVICE),
+      "start/stop/failure are logged under the existing [wake] tag"
+    );
+    check(
+      !/requestAudioFocus/.test(SERVICE),
+      "the keepalive does not request audio focus, so it does not interrupt other playback"
+    );
+  }
+
   // ---- 5. P5-3: the battery-settings offer follows the same two facts, once ----
   {
     const offer = ktBody(ACTIVITY, "private fun offerBatteryExemption()");

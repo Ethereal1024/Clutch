@@ -256,11 +256,17 @@ function createRunHost(ports) {
 
   // A step that fails is not a step that ended: the turn stays open on disk and
   // the failure is the caller's (run.js). The page is told the truth first.
+  // `run_active` is not a failure of the turn: another wheel of ours is still
+  // driving it (a Stop flush arriving before the drive under it unwinds, or a
+  // resume that raced the click). Painting `error` there drops the page's Stop
+  // button back to Run while the same turn is still unwinding, and the next tap
+  // meets the refusal again — the "press Stop several times" report.
+  const notOurs = (e) => !!(e && e.code === "run_active");
   async function step() {
     try {
       return await run.step();
     } catch (e) {
-      status("error");
+      if (!notOurs(e)) status("error");
       throw e;
     }
   }
@@ -269,7 +275,7 @@ function createRunHost(ports) {
     try {
       return await run.drive();
     } catch (e) {
-      status("error");
+      if (!notOurs(e)) status("error");
       throw e;
     }
   }
@@ -278,7 +284,7 @@ function createRunHost(ports) {
     try {
       return await run.run(task);
     } catch (e) {
-      status("error");
+      if (!notOurs(e)) status("error");
       throw e;
     }
   }

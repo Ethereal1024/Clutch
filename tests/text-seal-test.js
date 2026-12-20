@@ -601,4 +601,55 @@ check(/state\.lastRecordEl = null;/.test(fnBody("clearStream")) &&
   /state\.lastRecordText = "";/.test(fnBody("clearStream")),
   "a fresh project pane forgets it: no final completes a node the pane that left owned");
 
+// ---- 12. three consecutive identical agent messages ----
+//
+// The reported shape: one streamed answer appeared as three blocks with
+// IDENTICAL content. The root cause is a durable assistant_message record
+// reaching the pane more than once — a raw (offset-less) copy via IPC and
+// another via SSE, or two SSE copies after a backend switch — interleaved with
+// a step_start boundary that nulled lastTextEl between them.
+//
+// Step-by-step (the TSAAF sequence that the probe confirmed):
+//  T  — text_delta streams into live block L; paint() flushes FULL into L
+//  S  — step_start resets the pointer but leaves L on the page; without the
+//       fix, L was NOT filed for its record, so the record that owns it arrives
+//       with nothing to adopt
+//  A1 — assistant_message, live=null → new block R1 (site 570)
+//  A2 — same record again (IPC duplicate); before the fix, also live=null and
+//       no "recorded" adoption check → new block R2 (site 570 again)
+//  F  — final adopts R2 via "recorded"; L + R1 + R2 remain, all FULL
+//
+// The two fixes that together close this:
+//  a) step_start files the live block it releases into the awaiting ledger,
+//     exactly as a cut does, so its record can still complete it in place;
+//  b) assistant_message gains a "recorded" adoption check: a copy of a record
+//     the pane already holds lands in the existing block, never a new one.
+//
+// After both fixes, the TSAAF sequence produces one block (L, completed by A1
+// via the owed ledger that step_start filed, with A2 and F completing in place).
+
+freshPane();
+addEvent({ type: "text_delta", content: OPEN + TAIL });
+paintPending(); // flush FULL into the live block before step_start resets
+addEvent({ type: "step_start" });
+check(state.lastTextEl === null, "step_start releases the streaming pointer");
+check(global.awaiting.length === 1 && global.awaiting[0].text === OPEN + TAIL,
+  "…but files it for its record: a record arriving after the boundary still completes it in place");
+addEvent({ type: "assistant_message", content: OPEN + TAIL }); // first delivery
+check(textBlocks().length === 1 && occurrences(textBlocks()[0]._body.innerHTML, TAIL) === 1,
+  "first copy of the record completes the filed block: one answer, one block");
+check(global.awaiting.length === 0, "…and the ledger is cleared");
+addEvent({ type: "assistant_message", content: OPEN + TAIL }); // duplicate delivery
+check(textBlocks().length === 1 && occurrences(textBlocks()[0]._body.innerHTML, TAIL) === 1,
+  "a duplicate record copy (IPC + SSE, or backend switch re-delivery) draws no second block");
+addEvent({ type: "final", status: "completed", summary: OPEN + TAIL });
+check(textBlocks().length === 1 && occurrences(textBlocks()[0]._body.innerHTML, TAIL) === 1,
+  "the final adds no third block: three consecutive identical agent messages cannot occur");
+
+// source-level: the new guard must be in place
+check(/const recorded =\s*[\s\S]*?ev\.content === state\.lastRecordText/.test(fnBody("applyStreamEvent")),
+  "assistant_message has an equality adoption check for a known-drawn record (no second copy on re-delivery)");
+check(/awaitRecord\(released,/.test(fnBody("applyStreamEvent")),
+  "step_start files the live block it releases so its record can still complete it in place");
+
 summary("text-seal-test");

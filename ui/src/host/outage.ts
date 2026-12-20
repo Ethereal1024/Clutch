@@ -412,6 +412,19 @@ async function redriveAfterOutage(opts: {
 }): Promise<{ ok: true; result: any } | null> {
   const { err, payload, inst, watch, say, dropForward, rebase, ensure, journal } = opts;
   if (!unreachableSession(err)) return null;
+  // The failure that brought us here was painted `error` on the page (the run
+  // host's own status before the error was handed up). Recovery is still the
+  // SAME turn, so say `running` again while it re-binds: otherwise the Stop
+  // button falls back to Run mid-recovery, and the next press meets
+  // `run_active` or starts a second wheel.
+  const sayRunning = (i: any) => {
+    try {
+      if (i && i.run && typeof i.run.status === "function") i.run.status("running");
+    } catch (e) {
+      /* display only: an instance without a status helper still recovers */
+    }
+  };
+  sayRunning(inst);
   // name the platform when the watcher can: a sentence that says "the engine was
   // not running for 6m 37s" is the difference between a mystery and a fact. What
   // happened to the far session in that span is NOT this file's to say — the
@@ -532,6 +545,7 @@ async function redriveAfterOutage(opts: {
       // a turn that is gone from the log has nothing to drive, and re-asking is
       // only this caller's move when it has the words to ask with
       if (!move || (move === "run" && !asked)) return null;
+      sayRunning(fresh);
       const result = move === "drive" ? await fresh.run.drive() : await fresh.run.run(asked);
       say("the turn was resumed after the outage");
       return { ok: true as const, result };

@@ -10,11 +10,17 @@
          dataSync stays in the type mask for the pre-34 branch in
          TunnelService.startForegroundCompat — a platform branch, not a second
          policy. POST_NOTIFICATIONS is what makes that service's mandatory
-         notification visible on API 33+. -->
+         notification visible on API 33+. mediaPlayback accompanies specialUse:
+         while a tunnel or turn is wanted, TunnelService holds an effectively
+         silent but non-zero AudioTrack so system power managers that treat
+         live media as active audio do not pause/freeze the app's background
+         connection after screen-off. That needs the matching permission and
+         manifest type on API 34+. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- M4: the screen-off half of the same report. A foreground service keeps
@@ -88,10 +94,13 @@
              only this app may drive the engine. specialUse (D6) because the
              service keeps a turn in flight — model stream and SSH tunnel — and
              reports its subtype to the platform rather than pretending to be a
-             file sync with a 6h budget. -->
+             file sync with a 6h budget. mediaPlayback is the companion type for
+             the marker-driven, effectively silent AudioTrack keepalive (see
+             TunnelService.AudioKeepAlive); it is only active while a marker
+             asks for background life, never as a permanent daemon. -->
         <service
             android:name=".TunnelService"
-            android:foregroundServiceType="dataSync|specialUse"
+            android:foregroundServiceType="dataSync|specialUse|mediaPlayback"
             android:exported="false">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

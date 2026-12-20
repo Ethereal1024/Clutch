@@ -7,6 +7,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Build
 import android.os.FileObserver
 import android.os.Handler
@@ -65,6 +68,7 @@ class TunnelService : Service() {
     private lateinit var marker: File
     private lateinit var runMarker: File
     private var wakeLock: PowerManager.WakeLock? = null
+    private val audioKeepAlive = AudioKeepAlive()
     private val handler = Handler(Looper.getMainLooper())
 
     // Is the engine running? Asked of NodeEngine, which answers from the thread that
@@ -238,7 +242,13 @@ class TunnelService : Service() {
     }
 
     private fun applyWakeState(reason: String?) {
-        if (reason != null) acquireWakeLocks(reason) else releaseWakeLocks()
+        if (reason != null) {
+            acquireWakeLocks(reason)
+            audioKeepAlive.start(reason)
+        } else {
+            releaseWakeLocks()
+            audioKeepAlive.stop()
+        }
     }
 
     private fun acquireWakeLocks(why: String) {
@@ -292,17 +302,27 @@ class TunnelService : Service() {
             // D6: specialUse is the type that matches "a turn is running". The
             // platform reads the subtype property from the manifest; the call
             // states the type so the API-34 FGS permission check passes.
+            // mediaPlayback accompanies it because the service holds a
+            // continuous, effectively silent non-zero AudioTrack while a tunnel
+            // or turn is wanted: platform power managers that pause zero-data
+            // audio after screen-off still see a live media stream.
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             )
         } else if (Build.VERSION.SDK_INT >= 29) {
             // pre-34 platforms have no specialUse; dataSync is the type the
             // manifest has always declared for them (a platform branch, not a
             // second policy). The 6h budget only exists from 34 on, which is
             // exactly the branch that no longer uses it.
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -319,11 +339,105 @@ class TunnelService : Service() {
         // the engine may well outlive the service; a listener aimed at a dead
         // service would only point at a handler nobody drains
         NodeEngine.onExit = null
+        audioKeepAlive.stop()
         releaseWakeLocks()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /**
+     * A continuous, effectively silent media stream held only while a marker
+     * asks for background life. Platform power managers distinguish real audio
+     * from zero/muted "fake" audio: zero PCM or volume 0 gets paused after
+     * about a minute of screen-off, while non-zero PCM at non-zero gain keeps
+     * the UID on the "active audio" path and stops the process being frozen.
+     * The PCM here is low-amplitude and the track gain is 0.001 (-60 dB), so
+     * the tone is not audible, and no audio focus is requested, so it does not
+     * interrupt other apps' music. It starts and stops with the same
+     * tunnel/turn markers as the CPU wake lock — never as a permanent daemon.
+     */
+    private inner class AudioKeepAlive {
+        @Volatile private var running = false
+        @Volatile private var track: AudioTrack? = null
+        private var thread: Thread? = null
+
+        fun start(why: String) {
+            if (running) return
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(AUDIO_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val minBuf = AudioTrack.getMinBufferSize(
+                AUDIO_RATE,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            val bufBytes = maxOf(minBuf, AUDIO_RATE * 2 / 1000 * AUDIO_CHUNK_MS * 4)
+            try {
+                val t = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(fmt)
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+                if (t.state != AudioTrack.STATE_INITIALIZED) {
+                    try { t.release() } catch (_: Exception) {}
+                    Log.w(TAG, "[wake] audio keepalive track did not initialise")
+                    return
+                }
+                t.setVolume(AUDIO_TRACK_VOLUME)
+                t.play()
+                track = t
+                running = true
+                thread = Thread({ loop(t) }, "clutch-audio-keepalive").also { it.start() }
+                Log.i(TAG, "[wake] audio keepalive on: $why")
+            } catch (e: Exception) {
+                stop()
+                Log.w(TAG, "[wake] audio keepalive unavailable: ${e.message}")
+            }
+        }
+
+        fun stop() {
+            if (!running && track == null) return
+            running = false
+            val t = track
+            track = null
+            try { t?.pause() } catch (_: Exception) {}
+            try { t?.flush() } catch (_: Exception) {}
+            try { t?.release() } catch (_: Exception) {}
+            thread?.interrupt()
+            thread = null
+            Log.i(TAG, "[wake] audio keepalive off")
+        }
+
+        private fun loop(t: AudioTrack) {
+            val samples = AUDIO_RATE / 1000 * AUDIO_CHUNK_MS
+            val buf = ShortArray(samples)
+            val dphase = 2.0 * Math.PI * AUDIO_TONE_HZ / AUDIO_RATE
+            var phase = 0.0
+            while (running && track === t) {
+                for (i in 0 until samples) {
+                    buf[i] = (Math.sin(phase) * Short.MAX_VALUE * AUDIO_AMPLITUDE).toInt().toShort()
+                    phase += dphase
+                    if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI
+                }
+                try {
+                    val written = t.write(buf, 0, samples, AudioTrack.WRITE_BLOCKING)
+                    if (written < 0) Thread.sleep(100)
+                } catch (_: IllegalStateException) {
+                    break
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
 
     private companion object {
         const val TAG = "TunnelService"
@@ -340,5 +454,12 @@ class TunnelService : Service() {
         // and the locks were then never asked again" floor — the same shape
         // ui/tunnel-ladder.js keeps its hopLandedFor budget in.
         const val RECONCILE_MS = 60_000L
+        // Keepalive stream: low-rate mono PCM whose samples are non-zero while
+        // its gain is tiny enough to be inaudible (-96 dBFS at peak).
+        const val AUDIO_RATE = 16_000
+        const val AUDIO_CHUNK_MS = 20
+        const val AUDIO_TONE_HZ = 440.0
+        const val AUDIO_AMPLITUDE = 0.02
+        const val AUDIO_TRACK_VOLUME = 0.001f
     }
 }

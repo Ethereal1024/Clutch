@@ -404,7 +404,7 @@ export async function run() {
       // message swallowed — the box holding it is the recovery, and this sentence
       // is what makes it a recovery instead of a mystery.
       console.info("[run] already driving this turn:", msg);
-      notice("a step was already in flight — your message is still in the box; press Run again");
+      if (task) notice("a step was already in flight — your message is still in the box; press Run again");
       setStatus("running");
       if (typeof setTabRunning === "function") setTabRunning(slotId, true);
       return;
@@ -581,6 +581,20 @@ if (window.clutchRun && typeof window.clutchRun.onEvent === "function") {
 }
 
 els.run.addEventListener("click", () => (busy ? stop() : run()));
+
+// A replay bracket closed with no final in it (stream-events.ts dispatches this
+// from the `replayed` frame). The status frame that greeted the connect may
+// already have painted idle — on a phone it does exactly that when the OS
+// froze the app past the run lease's 120 s, and the turn that lease belonged to
+// is still open on the log with nobody driving it. resumeTurn() is the one
+// recovery this page already runs at boot and at every project open: it asks
+// the fold, and either re-drives the open turn (status back to running, Stop
+// back on the button, the spinner honest again, the final eventually written)
+// or finds nothing open and returns. busy short-circuits it while a run of
+// ours is already in flight, so the event is never a second wheel.
+document.addEventListener("clutch:replay-ended-open", () => {
+  if (!busy) void resumeTurn();
+});
 els.mode.addEventListener("click", () => {
   if (busy) return; // disabled + guard: the active run's mode is already fixed
   setMode(agentMode === "chat" ? "work" : "chat");

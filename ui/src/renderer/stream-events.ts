@@ -385,6 +385,26 @@ export function addEvent(ev) {
     // window's own ending to state. Only the `replayed` frame can tell the two
     // apart, which is why the flag waits for it and never guesses earlier.
     if (state.sseRunLostPending) announceRunLost();
+    // The block that just closed is also the one moment this window can ask
+    // whether the turn the badge says is over really ended. A connect's status
+    // frame says idle whenever the run claim lapsed — and on a phone it lapses
+    // for exactly one reason: the OS froze the app past the lease's 120 s
+    // (HyperOS backgrounds the whole process, heartbeats stop), so the frame
+    // that greets the thaw paints idle over a turn that is still open on the
+    // log, with no final in it and no driver on it. That is the reported wedge:
+    // an idle badge with a Run button, a still-spinning turn fold
+    // (data-turn-live survives because only a final clears it), and no message
+    // ever again. The frame is not the place to re-drive — the replay bracket
+    // has to close first, so a final the log DID hold settles the flag here
+    // (addEvent writes runSettled on it) and only its absence asks. The page's
+    // resumeTurn() is the one question this app already asks everywhere else a
+    // driver may have gone (boot, a project open, a tab switch): it reads the
+    // fold, and drives an open turn or returns on an idle one — never a second
+    // wheel, because the host refuses that itself (run_active).
+    if (!state.runSettled && typeof document !== "undefined" &&
+        typeof document.dispatchEvent === "function") {
+      document.dispatchEvent(new CustomEvent("clutch:replay-ended-open"));
+    }
     return;
   }
   // the offset this window asked to continue from is past the end of the log
@@ -538,7 +558,20 @@ export function applyStreamEvent(ev) {
   }
   if (ev.type === "assistant_message") {
     state.toolGroupEl = null;
-    const live = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+    let live = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+    // The pointer may name a block a RECORD already drew (the final hands it
+    // over, and the own-block path below does too). That block is the log's own
+    // row, not a step still streaming: the next record belongs BELOW it — the
+    // page reads in log order — and nothing may take it as this step's live
+    // text. Releasing the pointer, never the node, is what keeps a replayed
+    // transcript appending at the tail instead of inserting each new answer
+    // above the last one; the seal stays, so a straggling delta of the record's
+    // own step still cannot open a second copy under it.
+    if (live && live === state.lastRecordEl) {
+      state.lastTextEl = null;
+      state.lastTextContent = "";
+      live = null;
+    }
     // The record of a step EXTENDS the text its deltas streamed — and the two
     // feeds into addEvent are unordered, so it can land between two of them.
     // Adopting it in place is what keeps one answer one block: the block keeps its
@@ -554,8 +587,35 @@ export function applyStreamEvent(ev) {
     // record fills that block in place and takes nothing from the step speaking now
     const owed = awaitingFor(ev.content);
     if (owed) {
+      // nothing is streaming: the pane's pointer goes with the block this record
+      // owns now, so a straggling delta of the same step cannot open a second
+      // copy under the answer (the final's hand-over, below, is the same rule)
+      if (!live && !pageSink) state.lastTextEl = owed.el;
       completeRecord(owed.el, ev.content);
       rememberRecord(owed.el, ev.content);
+      autoScroll();
+      return true;
+    }
+    // ...or the record itself, AGAIN. A raw frame rides a door the watermark
+    // never saw — IPC copies carry no offset, and a backend switch re-delivers
+    // what the pane already painted — and this handler was the one place a
+    // durable record could draw a second, then a third, whole copy of one
+    // answer: the reported three identical agent messages in a row. The first
+    // copy's block is remembered (rememberRecord), so a copy whose text is
+    // EXACTLY that block's completes it where it stands. Equality, not prefix:
+    // a later step whose answer merely extends an earlier one still draws a
+    // block of its own.
+    const recorded =
+      state.lastRecordEl &&
+      state.lastRecordEl.isConnected &&
+      state.lastRecordText &&
+      ev.content === state.lastRecordText
+        ? state.lastRecordEl
+        : null;
+    if (recorded) {
+      if (!live && !pageSink) state.lastTextEl = recorded;
+      completeRecord(recorded, ev.content);
+      rememberRecord(recorded, ev.content);
       autoScroll();
       return true;
     }
@@ -789,6 +849,20 @@ export function applyStreamEvent(ev) {
   }
 
   if (ev.type === "step_start") {
+    // The step that was writing may still be owed its record: the log feed and
+    // the delta feed are unordered by a whole step, so this boundary is the
+    // last moment the block that step was feeding is findable by pointer.
+    // File it exactly as a cut would (dropOrphanLive) — the block keeps its
+    // text on the page, and the record that owns it completes it in place —
+    // or that record, arriving after the boundary, would draw a whole second
+    // copy of the answer beside the block the pane already holds (the reported
+    // identical agent messages in a row). Sealed blocks and finished runs are
+    // already the log's own words: nothing is owed for them.
+    const released = state.lastTextEl && state.lastTextEl.isConnected ? state.lastTextEl : null;
+    if (released && state.lastTextContent && !state.textSealed && !state.runSettled) {
+      flushTextRender(); // the block shows every character it is filed with
+      awaitRecord(released, state.lastTextContent);
+    }
     // a new LLM turn begins: reset the streaming blocks; nothing to draw itself —
     // step_start falls through to renderEvent (no case, so no node) after the
     // reset

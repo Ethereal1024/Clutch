@@ -71,6 +71,10 @@ function main() {
       permissions.includes("android.permission.FOREGROUND_SERVICE_DATA_SYNC"),
       "and the dataSync permission stays for the pre-34 branch"
     );
+    check(
+      permissions.includes("android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"),
+      "FOREGROUND_SERVICE_MEDIA_PLAYBACK is requested for the audio keepalive type"
+    );
   }
 
   // ---- 3. the API-34 branch states the type it declared ----
@@ -89,6 +93,20 @@ function main() {
     check(dataSync > branch29, "which passes the dataSync type the manifest has always declared");
     check(body.indexOf("startForeground(NOTIFICATION_ID, notification)") > dataSync, "and pre-29 keeps the two-argument call");
     check(!/dataSync/i.test(body.slice(0, branch34)), "no dataSync call sits above the API-34 branch (it would win on 34+)");
+    const media = body.indexOf("FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK");
+    check(media > branch34, "mediaPlayback accompanies the active type on API 34+");
+    check(
+      /FOREGROUND_SERVICE_TYPE_SPECIAL_USE\s+or\s+ServiceInfo\.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK/.test(body),
+      "and is passed together with specialUse in the API-34 branch"
+    );
+    check(
+      /FOREGROUND_SERVICE_TYPE_DATA_SYNC\s+or\s+ServiceInfo\.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK/.test(body),
+      "the pre-34 branch also names the mediaPlayback type it declared"
+    );
+    check(
+      /android:foregroundServiceType="[^"]*mediaPlayback[^"]*"/.test(service),
+      "the manifest's service type mask includes mediaPlayback"
+    );
   }
 
   // ---- 4. the type exists at this SDK level ----

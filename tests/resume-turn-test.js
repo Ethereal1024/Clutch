@@ -119,11 +119,15 @@ function handlerBody(src, name) {
     .readdirSync(path.join(ROOT, "ui", "src", "renderer"))
     .filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts"));
   const callsResume = (f) =>
-    /resumeTurn\(\)/.test(read("ui/src/renderer/" + f).replace(/async\s+function\s+resumeTurn/, "function"));
+    /resumeTurn\(\)/.test(
+      read("ui/src/renderer/" + f)
+        .replace(/async\s+function\s+resumeTurn/, "function")
+        .replace(/\/\/[^\n]*/g, "")
+    );
   const callers = uiFiles.filter(callsResume);
   check(
-    callers.sort().join(",") === "boot.ts,project.ts",
-    `exactly two callers, one function (got ${callers.sort().join(",")})`
+    callers.sort().join(",") === "boot.ts,project.ts,render-events.ts",
+    `exactly three callers, one function (got ${callers.sort().join(",")})`
   );
 }
 

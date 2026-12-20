@@ -913,7 +913,20 @@ async function createSessionRun({
     return loop.state();
   }
 
-  return { start, stop, step, drive, run, state };
+  // The shell tells the page that a recovery it is carrying out is still the
+  // same turn (outage.ts redriveAfterOutage): without it an outage painted
+  // `error` and the button fell back to Run while the session was being
+  // re-bound under the user's Stop.
+  function status(value) {
+    if (typeof onEvent !== "function") return;
+    try {
+      onEvent({ type: "state_update", key: "execution_status", value });
+    } catch (e) {
+      /* display only: a page that cannot be painted has not changed the work */
+    }
+  }
+
+  return { start, stop, step, drive, run, state, status };
 }
 
 // The LLM facts a run instance is BUILT from. A settings save must reach the
