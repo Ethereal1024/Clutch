@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run.ts and run `npm run build:host`.
-// source sha256: 598ff3950c70a060da73202e67e70270177edf79c0188a7bd0d43f905efe7e19
+// source sha256: 6f2951b91da8e3dbd82ce7bfd96de9c15395f718d134726315c1d7ce3cb1c283
 
 "use strict";
 // The run: the doing that the fold only describes.
@@ -366,7 +366,7 @@ function createRun(ports) {
         catch (e) {
             // A dead call while stopping is the stop's doing, not a failure: the turn
             // closes as aborted. Anything else is the caller's to see — a transport
-            // failure is not retried here (the client owns retries, D12) and is never
+            // failure is not retried here (the client owns retries) and is never
             // turned into a final the log would have to believe.
             if (stopped)
                 return await finish("aborted", "cancelled");

@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/run-host.ts and run `npm run build:host`.
-// source sha256: 28b32004a7c94ff5b952bd644e668ff14fc63d24b9d4df5056e5ce542982d557
+// source sha256: 92e74d21aa7da1b7d54f79f65af8be33e3d40c7719bffc24bef4f146c530c3e0
 
 "use strict";
 // The host's run: every piece the loop talks to, wired once.
@@ -190,8 +190,9 @@ function createRunHost(ports) {
                     // `finish` is the answer, not a delta: the durable line is the loop's
                     // to write, and `retry` has its own notice below
                 },
-                // A transport retry is a notice, not a log line (D12's durable form
-                // waits for P2's append path). The page's own name for it is llm_retry.
+                // A transport retry is a notice, not a durable log line; the client
+                // records it in the caller's note channel (tunnel.log). The page's own
+                // name for it is llm_retry.
                 onRetry: (ev) => emit({
                     type: "llm_retry",
                     attempt: ev.attempt || 0,

@@ -17,6 +17,7 @@ const {
   READ_TIMEOUT_MS,
   STALL_PROBE_MS,
   MAX_BACKOFF_MS,
+  MAX_ATTEMPTS,
 } = require("../ui/llm-client.js");
 const { installSystemTrust } = require("../ui/system-ca.js");
 
@@ -181,7 +182,8 @@ async function main() {
   {
     check(READ_TIMEOUT_MS === 240000, "the read budget is llm_read_timeout (240s), not the proxy's 90s");
     check(STALL_PROBE_MS === 20000, "the stall clock is STALL_PROBE_S (20s)");
-    check(MAX_BACKOFF_MS === 60000, "the ladder stops doubling at 60s (D12)");
+    check(MAX_BACKOFF_MS === 60000, "the ladder stops doubling at 60s");
+    check(MAX_ATTEMPTS === 5, "a bounded number of attempts ends a dead route with an error");
     const ladder = [0, 1, 2, 3, 4, 5, 6, 7, 12].map((n) => backoffMs(n));
     check(
       ladder.join(",") === "1000,2000,4000,8000,16000,32000,60000,60000,60000",
@@ -437,6 +439,67 @@ async function main() {
     }
   }
 
+  // ---- 3b. a system/OS proxy resolved by the host routes the request ----
+  {
+    const seenRequests = [];
+    const proxy = await new Promise((resolve) => {
+      const server = http.createServer((req, res) => {
+        req.resume();
+        req.on("end", () => {
+          seenRequests.push({ url: req.url, host: req.headers.host });
+          head(res);
+          chunk(res, say("through the system proxy"));
+          chunk(res, stop());
+          end(res);
+        });
+      });
+      server.listen(0, "127.0.0.1", () =>
+        resolve({
+          port: server.address().port,
+          close: () =>
+            new Promise((done) => {
+              if (server.closeAllConnections) server.closeAllConnections();
+              server.close(() => done());
+            }),
+        })
+      );
+    });
+    try {
+      const resolved = [];
+      const notes = [];
+      const client = createLlmClient({
+        baseUrl: "http://api.example.test",
+        model: "m",
+        apiKey: "k",
+        backoffCapMs: 5,
+        proxy: {
+          env: {},
+          npmrc: null,
+          systemProxy: async (url) => {
+            resolved.push(url);
+            return `PROXY 127.0.0.1:${proxy.port}; DIRECT`;
+          },
+        },
+        note: (line) => notes.push(line),
+      });
+      const asked = await client.ask({ messages: MSGS });
+      check(asked.content === "through the system proxy", "with no proxy env or npmrc, the OS proxy rules carry the model request");
+      check(
+        resolved.length === 1 && resolved[0] === "http://api.example.test/chat/completions",
+        "the OS resolver was asked for the model endpoint's own URL"
+      );
+      check(
+        seenRequests.length === 1 &&
+          seenRequests[0].url === "http://api.example.test/chat/completions" &&
+          seenRequests[0].host === "api.example.test",
+        "the proxy received the absolute URL and the target Host header"
+      );
+      check(notes.some((line) => /use proxy http:\/\/127\.0\.0\.1:/.test(line)), "the route used is recorded once in the caller's log");
+    } finally {
+      await proxy.close();
+    }
+  }
+
   // ---- 4. a mid-stream reset is announced and redialled, not fatal ----
   {
     const peer = await serve(({ res, index }) => {
@@ -460,9 +523,9 @@ async function main() {
       check(peer.requests.length === 2, "the dead attempt was redialled");
       check(notices.length === 1, "exactly one retry was announced");
       const n = notices[0];
-      check(n.attempt === 1 && n.max === 0, "the notice numbers the retry and says there is no cap");
+      check(n.attempt === 1 && n.max === MAX_ATTEMPTS, "the notice numbers the retry and names the attempt budget");
       check(n.code === "connection" && n.discard === true, "it names the failure and asks the caller to discard the dead half");
-      check(/retrying \(1\/…\)/.test(n.message), "and says what is happening, in words a UI can show");
+      check(new RegExp(`retrying \\(1/${MAX_ATTEMPTS}\\)`).test(n.message), "and says what is happening, in words a UI can show");
       check(
         asked.content === "the whole answer",
         "the retried answer is the only text: the discarded half never reached the turn"
@@ -655,34 +718,63 @@ async function main() {
     }
   }
 
-  // ---- 11. never gives up: the ladder has no last attempt ----
+  // ---- 11. the ladder is bounded: a dead route ends with the last error ----
   {
     const peer = await serve(({ res }) => {
       res.writeHead(503, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { message: "upstream unavailable" } }));
     });
     try {
-      const client = createLlmClient({ baseUrl: peer.base, model: "m", apiKey: "k", backoffCapMs: 1 });
-      const ac = new AbortController();
+      const notes = [];
+      const client = createLlmClient({
+        baseUrl: peer.base,
+        model: "m",
+        apiKey: "k",
+        backoffCapMs: 1,
+        maxAttempts: 3,
+        note: (line) => notes.push(line),
+      });
       const seen = [];
       let err = null;
       try {
-        for await (const ev of client.stream({ messages: MSGS, signal: ac.signal })) {
-          if (ev.type === "retry") {
-            seen.push(ev);
-            if (seen.length === 4) ac.abort(); // the only exit there is
-          }
+        for await (const ev of client.stream({ messages: MSGS })) {
+          if (ev.type === "retry") seen.push(ev);
         }
       } catch (e) {
         err = e;
       }
-      check(seen.length === 4, "four failures, four announcements — no giving up before the cap that does not exist");
-      check(seen.map((n) => n.attempt).join(",") === "1,2,3,4", "each notice names its own attempt");
-      check(seen.every((n) => n.max === 0 && n.code === "api_error"), "and the reason, with no attempt cap to report");
-      check(err && err.code === "cancelled", "Stop is what ended it");
-      check(peer.requests.length === 4, "four attempts reached the provider");
+      check(seen.length === 2, "two failures are announced as retries before the third ends the turn");
+      check(seen.map((n) => n.attempt).join(",") === "1,2", "each notice names its own attempt");
+      check(seen.every((n) => n.max === 3 && n.code === "api_error"), "and the attempt budget it is counting against");
+      check(/retrying \(1\/3\)/.test(seen[0].message), "the notice says which attempt is next out of the budget");
+      check(err && err.code === "api_error" && err.retryable === false, "the exhausted error is a final verdict, not another retryable one");
+      check(err && /\(after 3 attempts\)/.test(err.message), "and says how many attempts it made");
+      check(peer.requests.length === 3, "exactly three attempts reached the provider");
+      check(notes.some((line) => /failed.*retrying \(1\/3\)/.test(line)), "each retry is written to the caller's log channel");
+      check(notes.some((line) => /failed after 3 attempts/.test(line)), "and the final exhaustion is written too");
     } finally {
       await peer.close();
+    }
+    // Stop still ends a retry backoff immediately
+    const silent = await serve(({ res }) => {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "upstream unavailable" } }));
+    });
+    try {
+      const client = createLlmClient({ baseUrl: silent.base, model: "m", apiKey: "k", backoffCapMs: 5000, maxAttempts: 5 });
+      const ac = new AbortController();
+      let err = null;
+      try {
+        for await (const ev of client.stream({ messages: MSGS, signal: ac.signal })) {
+          if (ev.type === "retry") ac.abort();
+        }
+      } catch (e) {
+        err = e;
+      }
+      check(err && err.code === "cancelled", "Stop ends a retry sleep with cancelled");
+      check(silent.requests.length === 1, "and no further attempt is sent");
+    } finally {
+      await silent.close();
     }
   }
 

@@ -365,7 +365,7 @@ function createRun(ports) {
     } catch (e) {
       // A dead call while stopping is the stop's doing, not a failure: the turn
       // closes as aborted. Anything else is the caller's to see — a transport
-      // failure is not retried here (the client owns retries, D12) and is never
+      // failure is not retried here (the client owns retries) and is never
       // turned into a final the log would have to believe.
       if (stopped) return await finish("aborted", "cancelled");
       throw e;

@@ -186,8 +186,9 @@ function createRunHost(ports) {
           // `finish` is the answer, not a delta: the durable line is the loop's
           // to write, and `retry` has its own notice below
         },
-        // A transport retry is a notice, not a log line (D12's durable form
-        // waits for P2's append path). The page's own name for it is llm_retry.
+        // A transport retry is a notice, not a durable log line; the client
+        // records it in the caller's note channel (tunnel.log). The page's own
+        // name for it is llm_retry.
         onRetry: (ev) =>
           emit({
             type: "llm_retry",

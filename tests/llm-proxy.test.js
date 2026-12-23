@@ -11,7 +11,14 @@
 const os = require("os");
 const path = require("path");
 const fs = require("fs");
-const { joinUpstream, getUpstream, getApiKey } = require("../ui/llm-proxy");
+const {
+  joinUpstream,
+  getUpstream,
+  getApiKey,
+  resolveProxyForUrl,
+  parseProxyRules,
+  createProxyAgent,
+} = require("../ui/llm-proxy");
 const { check, summary } = require("./harness");
 
 // 1. deepseek-style upstream without a path: /v1 is stripped, URL is correct
@@ -138,4 +145,149 @@ try {
   else process.env.CLUTCH_LLM_UPSTREAM = origEnv;
 }
 
-summary("llm-proxy");
+// 6. the proxy route: OS system proxy, explicit env/npmrc overrides, no_proxy
+//    and loopback bypass. Pure resolution, injected inputs — no real network.
+async function proxyChecks() {
+  const direct = { env: {}, npmrc: null, systemProxy: null };
+
+  // Chromium resolvProxy() rules -> a URL proxy-agent understands
+  check(parseProxyRules("PROXY 127.0.0.1:7897") === "http://127.0.0.1:7897/", "a PROXY rule is an HTTP proxy URL");
+  check(parseProxyRules("PROXY 127.0.0.1:7897; DIRECT") === "http://127.0.0.1:7897/", "the first usable rule in a fallback list wins");
+  check(parseProxyRules("DIRECT") === null, "DIRECT is a direct connection");
+  check(parseProxyRules("DIRECT; PROXY 127.0.0.1:7897") === null, "DIRECT first stops the fallback list");
+  check(parseProxyRules("SOCKS5 127.0.0.1:1080") === "socks5h://127.0.0.1:1080", "SOCKS5 sends DNS to the proxy too (socks5h)");
+  check(parseProxyRules("HTTPS proxy.local:8443") === "https://proxy.local:8443/", "an HTTPS proxy keeps its TLS scheme");
+  check(parseProxyRules("QUIC relay:443; PROXY 127.0.0.1:7897") === "http://127.0.0.1:7897/", "an unsupported rule is skipped");
+  check(parseProxyRules("") === null && parseProxyRules(null) === null, "no rule is a direct connection");
+
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/chat/completions", {
+      env: { https_proxy: "http://127.0.0.1:7897" },
+      npmrc: null,
+      systemProxy: null,
+    })) === "http://127.0.0.1:7897/",
+    "https_proxy is honoured"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/chat/completions", {
+      env: { https_proxy: "127.0.0.1:7897" },
+      npmrc: null,
+      systemProxy: null,
+    })) === "http://127.0.0.1:7897/",
+    "a scheme-less proxy value is an HTTP proxy"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/chat/completions", {
+      env: { all_proxy: "socks5://127.0.0.1:1080" },
+      npmrc: null,
+      systemProxy: null,
+    })) === "socks5://127.0.0.1:1080",
+    "all_proxy is the fallback when https_proxy is absent"
+  );
+  check(
+    (await resolveProxyForUrl("http://127.0.0.1:9999/v1", {
+      env: { https_proxy: "http://127.0.0.1:7897" },
+      npmrc: null,
+      systemProxy: null,
+    })) === null,
+    "loopback is never proxied"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.test/v1", {
+      env: { https_proxy: "http://p:8080", no_proxy: "api.test, .internal, other:444" },
+      npmrc: null,
+      systemProxy: null,
+    })) === null,
+    "no_proxy excludes an exact host"
+  );
+  check(
+    (await resolveProxyForUrl("https://sub.api.test/v1", {
+      env: { https_proxy: "http://p:8080", no_proxy: "api.test" },
+      npmrc: null,
+      systemProxy: null,
+    })) === null,
+    "no_proxy excludes subdomains of a suffix"
+  );
+  check(
+    (await resolveProxyForUrl("https://x.internal/v1", {
+      env: { https_proxy: "http://p:8080", no_proxy: ".internal" },
+      npmrc: null,
+      systemProxy: null,
+    })) === null,
+    "a leading-dot no_proxy suffix matches too"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.test/v1", {
+      env: { https_proxy: "http://p:8080", no_proxy: "api.test:444" },
+      npmrc: null,
+      systemProxy: null,
+    })) === "http://p:8080/",
+    "a no_proxy entry with another port does not exclude the host"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.test/v1", {
+      env: { https_proxy: "http://p:8080", no_proxy: "*" },
+      npmrc: null,
+      systemProxy: null,
+    })) === null,
+    "no_proxy='*' excludes everything"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/v1", { env: {}, npmrc: "http://npm:1", systemProxy: null })) ===
+      "http://npm:1/",
+    "the ~/.npmrc proxy is the explicit fallback when env is empty"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/v1", {
+      env: { https_proxy: "http://env:2" },
+      npmrc: "http://npm:1",
+      systemProxy: null,
+    })) === "http://env:2/",
+    "environment variables win over ~/.npmrc"
+  );
+
+  // the OS proxy is what makes a GUI-launched app work with no env at all
+  const seen = [];
+  const systemProxy = async (url) => {
+    seen.push(url);
+    return "PROXY 127.0.0.1:7897; DIRECT";
+  };
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/chat/completions", { env: {}, npmrc: null, systemProxy })) ===
+      "http://127.0.0.1:7897/",
+    "with no explicit proxy, the OS/Chromium proxy is used automatically"
+  );
+  check(
+    seen.length === 1 && seen[0] === "https://api.deepseek.com/chat/completions",
+    "the OS resolver is asked about the exact target URL (so PAC and bypass rules are evaluated by Chromium)"
+  );
+  let systemAsked = 0;
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/v1", {
+      env: { https_proxy: "http://env:2" },
+      npmrc: null,
+      systemProxy: async () => ((systemAsked += 1), "PROXY 127.0.0.1:7897"),
+    })) === "http://env:2/",
+    "an explicit env proxy still wins over the OS setting"
+  );
+  check(systemAsked === 0, "…without even asking the OS resolver");
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/v1", { env: {}, npmrc: null, systemProxy: async () => "DIRECT" })) ===
+      null,
+    "a system DIRECT answer is a direct connection"
+  );
+  check(
+    (await resolveProxyForUrl("https://api.deepseek.com/v1", { ...direct, systemProxy: undefined })) === null,
+    "outside Electron (this runner) the default system resolver is absent and direct is the fallback"
+  );
+  check(typeof createProxyAgent(async () => null) === "object", "proxy-agent produces a per-client agent when available");
+}
+
+proxyChecks()
+  .then(() => {
+    summary("llm-proxy");
+  })
+  .catch((e) => {
+    console.error("FAIL:", e && (e.stack || e));
+    process.exit(1);
+  });

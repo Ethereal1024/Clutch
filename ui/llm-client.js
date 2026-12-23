@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/llm-client.ts and run `npm run build:host`.
-// source sha256: 00508a2da78e8f37a94f971552645e31a9b67d089be5348cc10efb92e8749448
+// source sha256: 36b7151af10a4cdda34f8af1f888909eec8734362d57a187968c1e429a465929
 
 "use strict";
 // The model client — what agent/llm/ was, now on the side that actually has a
@@ -8,23 +8,20 @@
 // agent/api/run.py; nothing in agent/ makes a model request any more.)
 //
 // This is the JS side of a merge: ui/llm-proxy.js already owns where the
-// upstream is, which key goes with it and which proxy reaches it, and it serves
-// the two OpenAI wire protocols the client speaks. The client reuses exactly
-// those answers (joinUpstream / getUpstream / getApiKey / getAgent) instead of
-// having a second settings reader, and the proxy keeps existing only until the
-// backend stops running a loop of its own (P1-3/P3) — after that nothing on the
-// far side asks the host for a model.
+// upstream is, which key goes with it and which OS/env proxy reaches it, and it
+// serves the two OpenAI wire protocols the client speaks. The client reuses
+// exactly those answers (joinUpstream / getUpstream / getApiKey /
+// resolveProxyForUrl) instead of having a second settings reader or network
+// route of its own.
 //
-// The retry policy is what agent/llm/llm_clients/stream_runner.py did, with the
-// one decision D12 made explicit:
+// The retry policy:
 //
 //   * an attempt that fails is ANNOUNCED (a `retry` notice carrying the attempt
 //     number, the reason and `discard`) and then retried — from scratch, with
 //     backoff 1,2,4,… capped at 60s;
-//   * there is no attempt cap and no "unbounded" boolean: a dead endpoint is
-//     retried for as long as the turn is open, and Stop is the only exit. A run
-//     that gives up is a run that looks frozen with no error, which is the
-//     failure mode D12 removed;
+//   * attempts are bounded (MAX_ATTEMPTS, configurable) so a dead route ends
+//     with the last transport error and a visible failure instead of an endless
+//     silent backoff. Stop still ends a retry sleep immediately;
 //   * `discard: true` means "this attempt already streamed part of its answer
 //     before it died — drop what you took". The loop and the compactor rebuild
 //     their turn from accumulators, so both honor it; a caller that cannot must
@@ -51,7 +48,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const http = require("http");
 const https = require("https");
 const { StringDecoder } = require("string_decoder");
-const { joinUpstream, getAgent } = require("./llm-proxy");
+const { joinUpstream, createProxyAgent, resolveProxyForUrl } = require("./llm-proxy");
 // the OS trust store, for a runtime that has no global install (see system-ca):
 // empty in the normal case, the merged CA list when this Node needs it per request
 const { trustOptions } = require("./system-ca");
@@ -62,7 +59,8 @@ const READ_TIMEOUT_MS = 240000; // chunk-gap budget (was llm_read_timeout)
 const STALL_PROBE_MS = 20000; // the dead-path probe: silence this long starts asking
 const PROBE_TIMEOUT_MS = 6000; // the probe's own budget (one HEAD-ish round trip)
 const CONNECT_TIMEOUT_MS = 15000; // fail fast on a dead route; reads get the budget above
-const MAX_BACKOFF_MS = 60000; // D12: the ladder stops doubling here
+const MAX_BACKOFF_MS = 60000; // the ladder stops doubling here
+const MAX_ATTEMPTS = 5; // total tries (first attempt + retries) before the failure is reported
 const GUARD_POLL_MS = 250; // how often the silence clock is read while an attempt runs
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 // One failure, in the shape the loop acts on. `retryable` is the ONLY thing the
@@ -121,7 +119,7 @@ function statusError(status, raw) {
 // TLS itself with a root CA the SYSTEM store has and Node's bundled list does
 // not — which is why the browser opens the same URL happily and this app does
 // not. So the verdict is final (a trust decision does not heal on a redial, and
-// D12's endless ladder is for a DEAD path, not a refused one) and it carries the
+// a transient transport failure is for a dead path, not a refused one) and it carries the
 // knob: NODE_EXTRA_CA_CERTS (or --use-system-ca) is the whole fix.
 //
 // The main cause is now removed at the root rather than at the message: main
@@ -217,8 +215,9 @@ function sleep(ms, signal) {
 // Is anything still serving this base URL? ANY HTTP response counts — 200, 401,
 // even a 404 — because the question is whether the transport reaches a peer at
 // all. A refused connection, a timeout or a shattered reply is "gone"
-// (openai_base.endpoint_alive).
-function probeAlive(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
+// (openai_base.endpoint_alive). It uses the same agent as the model request, so
+// the probe follows the same direct/proxy route as the attempt it watches.
+function probeAlive(baseUrl, timeoutMs = PROBE_TIMEOUT_MS, agent) {
     return new Promise((resolve) => {
         let settled = false;
         const done = (v) => {
@@ -237,7 +236,7 @@ function probeAlive(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
         const transport = target.protocol === "http:" ? http : https;
         let req;
         try {
-            req = transport.request(target, { method: "GET", ...trustOptions(), agent: getAgent(target), timeout: timeoutMs }, (res) => {
+            req = transport.request(target, { method: "GET", ...trustOptions(), agent, timeout: timeoutMs }, (res) => {
                 res.destroy();
                 done(true);
             });
@@ -258,7 +257,7 @@ function probeAlive(baseUrl, timeoutMs = PROBE_TIMEOUT_MS) {
 // tool_call_delta / finish). Yields parsed provider objects; `close()` kills the
 // attempt from the outside (the watchdog, Stop) — the only lever a parked body
 // cannot ignore.
-async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, probe, midStreamRetry, loop, note }) {
+async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, probe, midStreamRetry, loop, note, agent }) {
     if (signal && signal.aborted)
         throw cancelled();
     const target = new URL(url);
@@ -268,7 +267,7 @@ async function* attempt({ url, headers, body, signal, readTimeoutMs, stallMs, pr
     let lastActivity = Date.now();
     let delivered = false;
     let probing = false;
-    const req = transport.request(target, { method: "POST", ...trustOptions(), agent: getAgent(target), headers });
+    const req = transport.request(target, { method: "POST", ...trustOptions(), agent, headers });
     // Kill the attempt with a failure the caller can classify. A read parked on the
     // body is woken by destroying the response; before the headers exist, by
     // destroying the request.
@@ -854,18 +853,76 @@ function createLlmClient(options) {
     const stallMs = opts.stallMs || STALL_PROBE_MS;
     const probeTimeoutMs = opts.probeTimeoutMs || PROBE_TIMEOUT_MS;
     const backoffCapMs = opts.backoffCapMs || MAX_BACKOFF_MS;
+    const maxAttempts = opts.maxAttempts === undefined
+        ? MAX_ATTEMPTS
+        : Math.max(1, Math.trunc(Number(opts.maxAttempts) || MAX_ATTEMPTS));
+    // Where a sentence about this turn goes when it is not an event: the caller's
+    // own log channel (`say` on a run), never a console write.
+    const note = typeof opts.note === "function" ? opts.note : null;
+    // The route is asked per connection by the agent's resolver, so a system
+    // proxy change is picked up on the next attempt without rebuilding anything.
+    // `resolveProxy` is the test/deployment seam; the default reads env, npmrc,
+    // then the OS proxy through Electron's Chromium resolver (ui/llm-proxy.js).
+    const baseResolveProxy = typeof opts.resolveProxy === "function"
+        ? opts.resolveProxy
+        : (targetUrl) => resolveProxyForUrl(targetUrl, opts.proxy || {});
+    const routeNotes = new Map();
+    const displayProxy = (proxy) => {
+        try {
+            const u = new URL(proxy);
+            if (u.username || u.password) {
+                u.username = "***";
+                u.password = "";
+            }
+            return u.href.replace(/\/$/, "");
+        }
+        catch (e) {
+            return String(proxy);
+        }
+    };
+    const resolveProxy = async (targetUrl) => {
+        let proxy = null;
+        try {
+            proxy = await baseResolveProxy(targetUrl);
+        }
+        catch (e) {
+            if (note)
+                note(`proxy resolution failed for ${targetUrl}: ${(e && e.message) || e}`);
+            return null;
+        }
+        if (note) {
+            let parsed = null;
+            try {
+                parsed = new URL(targetUrl);
+            }
+            catch (e) {
+                /* keep the raw target as the label */
+            }
+            const host = parsed ? parsed.hostname.toLowerCase() : "";
+            const loopback = host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+            if (!loopback) {
+                const origin = parsed ? parsed.origin : targetUrl;
+                const previous = routeNotes.get(origin);
+                if (previous !== proxy) {
+                    routeNotes.set(origin, proxy);
+                    note(proxy
+                        ? `model requests to ${origin} use proxy ${displayProxy(proxy)}`
+                        : `model requests to ${origin} connect directly (no proxy)`);
+                }
+            }
+        }
+        return proxy;
+    };
+    const agent = createProxyAgent(resolveProxy);
     // callers may hand in the endpoint's own liveness check (the Python client
     // does: probe=self.endpoint_alive); tests use it to tell the watchdog's two
     // answers apart without a network that can be half-killed
-    const probe = opts.probe === undefined ? () => probeAlive(baseUrl, probeTimeoutMs) : opts.probe;
+    const probe = opts.probe === undefined ? () => probeAlive(baseUrl, probeTimeoutMs, agent) : opts.probe;
     const midStreamRetry = opts.midStreamRetry === undefined ? true : Boolean(opts.midStreamRetry);
     // The host's own watcher unless the caller brought one; `null` turns the
     // suspension question off, which is what a caller with no loop of its own
     // (a test harness, a one-shot script) honestly has.
     const loop = opts.loop === undefined ? loopWatch.shared() : opts.loop;
-    // Where a sentence about this turn goes when it is not an event: the caller's
-    // own log channel (`say` on a run), never a console write.
-    const note = typeof opts.note === "function" ? opts.note : null;
     const url = joinUpstream(baseUrl, wire.path);
     const headers = () => ({
         "Content-Type": "application/json",
@@ -899,6 +956,7 @@ function createLlmClient(options) {
                     midStreamRetry,
                     loop,
                     note,
+                    agent,
                 })) {
                     for (const ev of wire.translate(obj, state)) {
                         delivered = true;
@@ -928,23 +986,34 @@ function createLlmClient(options) {
                 const rerunnable = !delivered || midStreamRetry;
                 if (!err.retryable || !rerunnable)
                     throw err;
-                // announce BEFORE the backoff, so the caller can record the attempt and
-                // the UI can show recovery instead of a frozen spinner
-                yield {
+                const used = attemptNo + 1;
+                if (used >= maxAttempts) {
+                    const plural = maxAttempts === 1 ? "attempt" : "attempts";
+                    if (note)
+                        note(`model request failed after ${maxAttempts} ${plural}: ${err.message}`);
+                    throw new LlmError(err.code, `${err.message} (after ${maxAttempts} ${plural})`, false);
+                }
+                const delay = backoffMs(attemptNo, backoffCapMs);
+                const notice = {
                     type: "retry",
-                    attempt: attemptNo + 1,
-                    max: 0, // no cap: 0 follows the loop's own "0 means no limit" convention
+                    attempt: used,
+                    max: maxAttempts,
                     code: err.code,
                     discard: delivered,
-                    message: `${err.message} — retrying (${attemptNo + 1}/…)`,
+                    message: `${err.message} — retrying (${used}/${maxAttempts})`,
                 };
-                await sleep(backoffMs(attemptNo, backoffCapMs), signal);
+                // announce BEFORE the backoff, so the caller can record the attempt and
+                // the log carries the reason while the request is being retried
+                if (note)
+                    note(`model request failed: ${notice.message} (next try in ${delay} ms)`);
+                yield notice;
+                await sleep(delay, signal);
             }
             attemptNo += 1;
         }
     }
     // The stream, accumulated into the one answer the loop's model port wants.
-    // `onEvent` sees every display delta; `onRetry` sees the retry notices (D12's
+    // `onEvent` sees every display delta; `onRetry` sees the retry notices (the
     // per-attempt record). A retry with discard=true wipes what this attempt had
     // accumulated, so the retried answer is not appended to a dead half-sentence.
     /**
@@ -995,4 +1064,5 @@ module.exports = {
     READ_TIMEOUT_MS,
     STALL_PROBE_MS,
     MAX_BACKOFF_MS,
+    MAX_ATTEMPTS,
 };
