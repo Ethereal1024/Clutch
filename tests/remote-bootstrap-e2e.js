@@ -32,8 +32,10 @@ if (!host || !user || !password) {
 // The probe is the SHIPPED one, not a copy: a copy here drifted from it once
 // already (it still asked only `command -v python3`, which reports a conda-only
 // host as python-less — the very failure the client has since learned to avoid).
-// A manual e2e run is exactly where that difference has to be visible.
-const { PROBE_CMD, parseProbe } = require("../ui/tunnel-bootstrap");
+// A manual e2e run is exactly where that difference has to be visible. captureProbe
+// is the same dialect decision connectTunnel uses (POSIX first, PowerShell for a
+// Windows host), so this also exercises the Windows side.
+const { captureProbe } = require("../ui/tunnel-bootstrap");
 
 function probeOnce() {
   return new Promise((resolve, reject) => {
@@ -43,19 +45,23 @@ function probeOnce() {
       reject(new Error("probe timed out"));
     }, 20000);
     client.on("ready", () => {
-      client.exec(PROBE_CMD, (err, stream) => {
-        if (err) {
-          clearTimeout(timer);
-          return reject(err);
-        }
-        let out = "";
-        stream.on("data", (d) => (out += d));
-        stream.stderr.on("data", (d) => (out += d));
-        stream.on("close", () => {
+      const exec = (cmd) =>
+        new Promise((res, rej) => {
+          client.exec(cmd, (err, stream) => {
+            if (err) return rej(err);
+            let out = "";
+            stream.on("data", (d) => (out += d));
+            stream.stderr.on("data", (d) => (out += d));
+            stream.on("close", (code) => res({ code: code == null ? 0 : code, stdout: out }));
+          });
+        });
+      captureProbe(exec).then(
+        ({ probe: p, dialect, note }) => {
           clearTimeout(timer);
           client.end();
-          const p = parseProbe(out);
           resolve({
+            dialect,
+            note,
             os: p.os,
             arch: p.arch,
             home: p.home,
@@ -64,10 +70,15 @@ function probeOnce() {
             libc: p.libc,
             installed: p.installedVersion,
             internet: p.internet,
-            raw: out,
+            raw: p,
           });
-        });
-      });
+        },
+        (e) => {
+          clearTimeout(timer);
+          client.end();
+          reject(e);
+        }
+      );
     });
     client.on("error", (e) => {
       clearTimeout(timer);

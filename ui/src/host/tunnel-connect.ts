@@ -29,8 +29,7 @@ function attach(ctx) {
 const state = ctx.st;
 const { remoteExec } = ctx.remote;
 const {
-  PROBE_CMD,
-  parseProbe,
+  captureProbe,
   installServer,
   installComponents,
   remoteServingState,
@@ -718,9 +717,12 @@ async function connectAttempt({ host, user, port, password }, progress, wire) {
       if (e && (e.level === "client-timeout" || e.level === "client-socket")) tunnelGone("lost the socket", e.message);
     });
 
-    // bootstrap: make sure the server exists and is running on the remote
-    const probeOut = await remoteExec(PROBE_CMD);
-    const probe = parseProbe(probeOut.stdout);
+    // bootstrap: make sure the server exists and is running on the remote.
+    // captureProbe asks in POSIX first and falls back to PowerShell for a
+    // Windows host (remote-shell probeRemote), so `dialect` rides on the probe.
+    const probeOut = await captureProbe(remoteExec);
+    const probe = probeOut.probe;
+    if (probeOut.note) tunnelLog("[bootstrap] dialect probe: " + probeOut.note);
     // An exec that timed out (code -1) or came back without the probe's own
     // markers is NOT "nothing is installed there". Reading it that way sent a
     // flaky reconnect into a full reinstall it did not need — and, with the old

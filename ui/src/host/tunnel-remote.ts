@@ -6,6 +6,7 @@
 // exec chunks that stay under the command size a minimal sshd drops.
 
 const fs = require("fs");
+const remoteShell = require("./remote-shell");
 
 // ---- the instance ----
 // One bound tunnel's wire helpers. Everything they touch that is per-hop comes
@@ -208,6 +209,12 @@ function uploadFile(localPath, remotePath, opts: UploadOpts = {}) {
   const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
   const stallMs = Number(opts.stallMs) > 0 ? Number(opts.stallMs) : UPLOAD_STALL_MS;
   const deadlineMs = Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : UPLOAD_DEADLINE_MS;
+  // Win32-OpenSSH's SFTP subsystem addresses C:/Users/… as /C:/Users/…; the
+  // exec side keeps the plain drive path (see remote-shell sftpPathFor).
+  const sftpRemotePath =
+    remoteShell.dialectOf(state.lastProbe) === remoteShell.DIALECT_POWERSHELL
+      ? remoteShell.sftpPathFor(remotePath)
+      : remotePath;
   let total = 0;
   try {
     total = fs.statSync(localPath).size;
@@ -294,7 +301,7 @@ function uploadFile(localPath, remotePath, opts: UploadOpts = {}) {
         lastByteAt = Date.now(); // opening it WAS progress
         handle.fastPut(
           localPath,
-          remotePath,
+          sftpRemotePath,
           {
             concurrency: 64,
             chunkSize: 32768,
@@ -331,7 +338,8 @@ function uploadFile(localPath, remotePath, opts: UploadOpts = {}) {
       }
     );
   }).catch((e) => {
-    if (e && e.sftpUnavailable) return uploadFileViaExec(localPath, remotePath, opts.timeoutMs);
+    if (e && e.sftpUnavailable)
+      return uploadFileViaExec(localPath, remotePath, opts.timeoutMs, remoteExec, state.lastProbe || null);
     throw e;
   });
 }
@@ -372,8 +380,27 @@ function chunkText(s, cap) {
 
 // Fallback upload without SFTP: byte-exact printf chunks (text) or chunked
 // base64 (binary), each under the sshd's exec limit; `exec` is injectable.
-function uploadFileViaExec(localPath, remotePath, timeoutMs = 120000, exec = remoteExec) {
+// A Windows host (dialect powershell) gets its own base64-chunk script
+// (`remote-shell uploadChunkCmd`, .NET file writes) because there is no
+// printf/base64 — and the chunks are capped so the encoded command stays
+// under the exec command ceiling.
+function uploadFileViaExec(localPath, remotePath, timeoutMs = 120000, exec = remoteExec, probe = null) {
   const buf = fs.readFileSync(localPath);
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) {
+    const data = buf.toString("base64");
+    const parts = [];
+    for (let i = 0; i < data.length; i += remoteShell.WIN_EXEC_B64_CHUNK) {
+      parts.push(data.slice(i, i + remoteShell.WIN_EXEC_B64_CHUNK));
+    }
+    if (!parts.length) parts.push(""); // empty file still gets created
+    let p = Promise.resolve();
+    parts.forEach((part, i) => {
+      p = p.then(() =>
+        exec(remoteShell.uploadChunkCmd(remotePath, part, i === 0), timeoutMs).then(checkExec)
+      );
+    });
+    return p;
+  }
   if (!buf.includes(0)) {
     const content = buf.toString("utf8");
     const chunks = chunkText(content, EXEC_CHUNK_BYTES);

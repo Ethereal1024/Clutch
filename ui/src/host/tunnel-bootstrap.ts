@@ -14,6 +14,7 @@ const { tunnelLog, REMOTE_API_PORT } = require("./tunnel-core");
 const { platformTag, ensureBundle, ensurePyLibsTar, resolvePyLibsVersion, hasLocalBundle } = require("./server-bundle");
 const components = require("./components");
 const facilities = require("./facilities");
+const remoteShell = require("./remote-shell");
 
 // ---- the instance ----
 // One bound tunnel's bootstrap: what to install, how to start it, and the probe
@@ -222,7 +223,10 @@ function parseProbe(out) {
     home: section("__HOME__"),
     osrel: section("__OSREL__"),
     python: pyLines.find((s) => /^\d+\.\d+$/.test(s)) || "",
-    pythonPath: pyLines.find((s) => s.startsWith("/")) || "",
+    pythonPath: pyLines.find((s) => s.startsWith("/") || /^[A-Za-z]:[\\/]/.test(s)) || "",
+    // which shell dialect the bootstrap must speak to this host: the POSIX
+    // probe never emits `__DIALECT__`, the Windows probe says "powershell"
+    dialect: section("__DIALECT__") === "powershell" ? "powershell" : "posix",
     libc: section("__LIBC__"),
     // what a NON-LOGIN shell sees, which is how a python3 that only a profile
     // knows about goes missing (reported in the refusal, so it is answerable)
@@ -246,6 +250,7 @@ function parseProbe(out) {
 // echoed — falls back to the name, which is what the old code always used and
 // is still right for the ordinary case (a system python3 on PATH).
 function pyBin(probe) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) return remoteShell.windowsPython(probe);
   const p = String((probe && probe.pythonPath) || "");
   if (/^\/[A-Za-z0-9._/+-]+$/.test(p) && /(^|\/)python[0-9.]*$/.test(p)) return p;
   return "python3";
@@ -279,6 +284,9 @@ function detachDaemon(cmd, log = START_LOG) {
 }
 
 function startCommand(strategy, home, probe?) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) {
+    return remoteShell.startCommand(strategy, home, probe);
+  }
   // remote supervisor runs on 8890 like local; session children get --base-url later
   const args = "--port " + REMOTE_API_PORT + " --idle-timeout 25";
   const nohup = "nohup setsid ";
@@ -325,6 +333,7 @@ const START_WAIT_S = 20; // a cold first import on a phone-class disk
 //   UNMEASURABLE neither python3 nor curl could ask, so nobody knows — the one
 //                answer the caller must not read as a failure
 function startWaitCmd(probe) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) return remoteShell.startWaitCmd(probe);
   const running = remoteRunningCmd(probe); // UP | DOWN | UNKNOWN
   const health = remoteHealthCmd(probe); // 200 | DOWN | UNKNOWN
   const ticks = Math.ceil((START_WAIT_S * 1000) / 500);
@@ -358,6 +367,7 @@ function parseStartVerdict(out) {
 }
 
 function remoteRunningCmd(probe) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) return remoteShell.runningCmd(probe);
   if (probe && probe.python) {
     return `${pyBin(probe)} -c "import socket;s=socket.socket();s.settimeout(1);s.connect(('127.0.0.1',${REMOTE_API_PORT}));print('UP')" 2>/dev/null || echo DOWN`;
   }
@@ -373,6 +383,7 @@ function remoteRunningCmd(probe) {
 // reconnect used to skip the install, then die at the local health gate with
 // no way back (report: "only restarting the server helps").
 function remoteHealthCmd(probe) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) return remoteShell.healthCmd(probe);
   const url = `http://127.0.0.1:${REMOTE_API_PORT}/api/health`;
   if (probe && probe.python) {
     return `${pyBin(probe)} -c "import urllib.request;print(urllib.request.urlopen('${url}',timeout=3).status)" 2>/dev/null || echo DOWN`;
@@ -517,6 +528,7 @@ const RUNS_PROBE_PY = [
 ];
 
 function remoteRunsCmd(probe) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) return remoteShell.runsCmd(probe);
   return `${pyBin(probe)} -c "${RUNS_PROBE_PY.join("\n")}" 2>/dev/null`;
 }
 
@@ -574,6 +586,7 @@ async function waitForRemotePortFree(probe, timeoutMs) {
 // a failure this side used to read as "the install did not come up", retry
 // forever, and never see the real cause of.
 async function stopAndProve(probe, cmd) {
+  const win = remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL;
   // The wire may already be gone: ssh2's exec throws 'Not connected' the moment
   // the socket is dead, and a healer that dies HERE never reaches its "the port
   // is still held" verdict — it rejects, and the caller's teardown is skipped.
@@ -586,19 +599,24 @@ async function stopAndProve(probe, cmd) {
   }
   let verdict = await waitForRemotePortFree(probe, STOP_GRACE_MS);
   if (verdict !== "UP") return { ok: true, state: verdict };
-  tunnelLog(`[bootstrap] port ${REMOTE_API_PORT} still held after SIGTERM — SIGKILL`);
-  try {
-    await remoteExec(cmd("-9"));
-  } catch (e) {
-    return { ok: false, state: "UNREACHABLE", diag: "the tunnel died holding the port: " + ((e && e.message) || e) };
+  if (!win) {
+    // Windows has no SIGTERM/SIGKILL split: Stop-Process already terminates.
+    tunnelLog(`[bootstrap] port ${REMOTE_API_PORT} still held after SIGTERM — SIGKILL`);
+    try {
+      await remoteExec(cmd("-9"));
+    } catch (e) {
+      return { ok: false, state: "UNREACHABLE", diag: "the tunnel died holding the port: " + ((e && e.message) || e) };
+    }
+    verdict = await waitForRemotePortFree(probe, STOP_GRACE_MS);
+    if (verdict !== "UP") return { ok: true, state: verdict };
   }
-  verdict = await waitForRemotePortFree(probe, STOP_GRACE_MS);
-  if (verdict !== "UP") return { ok: true, state: verdict };
   let diag = "";
   try {
     const d = await remoteExec(
-      `ps ax 2>/dev/null | grep -E '[a]gent[.-](supervisor|server)' | head -5; ` +
-        `command -v ss >/dev/null && ss -ltnp 2>/dev/null | grep ':${REMOTE_API_PORT} ' || true`
+      win
+        ? remoteShell.processDiagCmd()
+        : `ps ax 2>/dev/null | grep -E '[a]gent[.-](supervisor|server)' | head -5; ` +
+            `command -v ss >/dev/null && ss -ltnp 2>/dev/null | grep ':${REMOTE_API_PORT} ' || true`
     );
     diag = (d.stdout || "").trim().slice(0, 400);
   } catch (e) {
@@ -612,14 +630,14 @@ async function stopAndProve(probe, cmd) {
 // executing binary cannot be overwritten in place on some filesystems, and the
 // old children would keep serving the previous code.
 async function stopServer(probe, strategy) {
-  return stopAndProve(probe, (sig) => stopServerCmd(strategy, sig));
+  return stopAndProve(probe, (sig) => stopServerCmd(strategy, sig, probe));
 }
 
 // Stop only the supervisor, leaving every session child running. A restart or
 // recovery replaces the control plane; the children own their sessions' state
 // and are the only thing that can still answer whether a run is in flight.
 async function stopSupervisor(probe, strategy) {
-  return stopAndProve(probe, (sig) => stopSupervisorCmd(strategy, sig));
+  return stopAndProve(probe, (sig) => stopSupervisorCmd(strategy, sig, probe));
 }
 
 // The bundle strategy ships binaries built for THIS host, so it is only valid
@@ -704,6 +722,9 @@ function pylibsTreeSound(verdict) {
 // is already stopped by the caller (see the note above), so nothing is reading
 // either tree while it is swapped.
 function pylibsInstallCmd(dir, probe?) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) {
+    return remoteShell.pylibsInstallCmd(dir, probe);
+  }
   const stage = `${dir}/pylibs.stage`;
   // the interpreter the probe found, not the name: the unpack runs in the same
   // bare shell that could not see a conda python3 by name (pyBin)
@@ -742,6 +763,15 @@ function pylibsInstallCmd(dir, probe?) {
 // what that shell sees, and whether python is the whole story.
 const POSIX_OS = ["linux", "darwin", "freebsd", "openbsd", "netbsd", "solaris"];
 
+// The "platform (libc)" half of a refusal sentence: Windows has no libc, and
+// printing "win32 libc" would be a fact about nothing.
+function platformDesc(probe) {
+  const os = String(probe.os || "?").trim();
+  const arch = String(probe.arch || "?").trim();
+  if (/^windows$/i.test(os)) return `${os}/${arch}`;
+  return `${os}/${arch}, ${probe.libc || "?"} libc`;
+}
+
 function noStrategyError(probe, localTag = platformTag(), forced = "") {
   const os = String(probe.os || "?").trim();
   const arch = String(probe.arch || "?").trim();
@@ -752,6 +782,27 @@ function noStrategyError(probe, localTag = platformTag(), forced = "") {
       `strategy. Unset it and reconnect: this target runs ${os}/${arch}` +
       (probe.python ? ` with python ${probe.python}` : "") +
       "."
+    );
+  }
+  if (/^windows$/i.test(os)) {
+    // Windows IS a supported remote now (the PowerShell dialect); what is
+    // missing is a python the bootstrap can run it with — and the answer says
+    // where the Windows probe looked, because the fix is an installer, not a
+    // different client.
+    const searched = [
+      "python3.exe/python.exe on the tunnel's own PATH",
+      "the py launcher (py -3)",
+      "the usual install directories (LOCALAPPDATA/Programs/Python, Program Files, " +
+        "~/miniconda3, ~/anaconda3, ~/miniforge3, ~/mambaforge, ~/.venv, ~/venv, ProgramData conda prefixes)",
+    ].join("; ");
+    return (
+      `target runs ${os}/${arch} (Windows), and the PLATFORM is not the problem: the release's ` +
+      "pylibs artifact carries no platform-specific code (its bytes are the same for every target " +
+      "label), so a python 3.8+ on the device is all it needs. What could not be found is a python 3 " +
+      "the PowerShell bootstrap can run it with. The tunnel runs non-login, non-interactive commands, " +
+      `so it sees PATH=${String(probe.path || "").trim() || "(empty)"}, and none of these answered: ${searched}. ` +
+      "Install python 3 (winget install Python.Python.3.12, or https://www.python.org/downloads/windows/), " +
+      "then reconnect."
     );
   }
   if (!POSIX_OS.includes(os.toLowerCase())) {
@@ -826,7 +877,7 @@ async function installServer(
       ok: false,
       error:
         `target runs python ${probe.python}${probe.pythonPath ? " at " + probe.pythonPath : ""} ` +
-        `(${probe.os}/${probe.arch}, ${probe.libc || "?"} libc), and the ` +
+        `(${platformDesc(probe)}), and the ` +
         `server's sources declare python ${PY_FLOOR.join(".")} or newer. ` +
         "Install a newer python3 on the device to connect to it.",
     };
@@ -878,6 +929,7 @@ async function installServer(
 
   const home = probe.home || "~";
   const dir = `${home}/.clutch-server`;
+  const win = remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL;
   state.lastStrategy = strategy;
   state.lastHome = home;
   state.lastProbe = probe; // the healer restarts with the same target's spellings
@@ -901,7 +953,7 @@ async function installServer(
       }
     }
     // the NAS refuses to truncate an executing binary in place: stop first
-    await remoteExec(`mkdir -p ${dir}`);
+    await remoteExec(win ? remoteShell.mkdirCmd(dir) : `mkdir -p ${dir}`);
     tunnelLog("[bootstrap] stopping old server before reinstall");
     const stopped = await stopServer(probe, strategy);
     if (!stopped.ok) {
@@ -920,7 +972,9 @@ async function installServer(
     // failure path's own `df` never ran: the tunnel was gone by then).
     try {
       const facts = await remoteExec(
-        `df -h ${dir} 2>&1 | tail -2; cat /proc/loadavg 2>/dev/null; free -m 2>/dev/null | head -2`
+        win
+          ? remoteShell.factsCmd(dir)
+          : `df -h ${dir} 2>&1 | tail -2; cat /proc/loadavg 2>/dev/null; free -m 2>/dev/null | head -2`
       );
       tunnelLog("[bootstrap] far side before the transfer:\n" + (facts.stdout || "").trim().slice(0, 600));
     } catch (e) {
@@ -963,18 +1017,26 @@ async function installServer(
       } catch (e) {
         tunnelLog("[bootstrap] bundle upload failed: " + (e && e.message));
         try {
-          const diag = await remoteExec(`ls -la ${dir} 2>&1; df -h ${dir} 2>&1 | tail -3`);
+          const diag = await remoteExec(
+            win ? remoteShell.uploadDiagCmd(dir) : `ls -la ${dir} 2>&1; df -h ${dir} 2>&1 | tail -3`
+          );
           tunnelLog("[bootstrap] upload diagnostics:\n" + (diag.stdout || "").slice(0, 800));
         } catch (e2) {
           /* diagnostics are best-effort */
         }
         throw e;
       }
-      await remoteExec(
-        `chmod +x ${dir}/agent-server.new ${dir}/agent-supervisor.new && ` +
-          `mv -f ${dir}/agent-server.new ${dir}/agent-server && ` +
-          `mv -f ${dir}/agent-supervisor.new ${dir}/agent-supervisor`
-      );
+      if (win) {
+        // Win32-OpenSSH addresses the bundle by its .exe name; the upload went
+        // to `.new` so the executing binary is never truncated in place
+        await remoteExec(remoteShell.bundleRenameCmd(dir));
+      } else {
+        await remoteExec(
+          `chmod +x ${dir}/agent-server.new ${dir}/agent-supervisor.new && ` +
+            `mv -f ${dir}/agent-server.new ${dir}/agent-server && ` +
+            `mv -f ${dir}/agent-supervisor.new ${dir}/agent-supervisor`
+        );
+      }
     } else {
       // pylibs: the target-platform site-packages tar, fetched when this install was decided
       tunnelLog(`[bootstrap] uploading pylibs ${path.basename(artifact)}`);
@@ -1009,7 +1071,11 @@ async function installServer(
         };
       }
     }
-    await remoteExec(`echo ${version} > ${dir}/VERSION && echo ${strategy} > ${dir}/STRATEGY`);
+    await remoteExec(
+      win
+        ? remoteShell.writeMarkerCmd(dir, version, strategy)
+        : `echo ${version} > ${dir}/VERSION && echo ${strategy} > ${dir}/STRATEGY`
+    );
     tunnelLog("[bootstrap] installed");
     reinstalled = true;
   }
@@ -1050,18 +1116,34 @@ async function installServer(
     }
     tunnelLog("[bootstrap] starting server");
     if (progress) progress("install:start");
-    // ONE exec: the start, and the wait for its own port, run on the machine
-    // that owns both. Its last line is the verdict (startWaitCmd); its exit
-    // status says whether the start ran at all. The exec's own budget is wider
-    // than the wait so a report is never cut off by the wire — and it is read to
-    // the VERDICT, not to the channel's close, because the shell that started the
-    // daemon may keep the channel for as long as the daemon lives (detachDaemon
-    // says how that cost a release).
-    const started = await remoteExecUntil(
-      startCommand(strategy, home, probe) + "\n" + startWaitCmd(probe),
-      START_VERDICT,
-      (START_WAIT_S + 15) * 1000
-    );
+    // ONE exec on POSIX: the start, and the wait for its own port, run on the
+    // machine that owns both. Its last line is the verdict (startWaitCmd); its
+    // exit status says whether the start ran at all. The exec's own budget is
+    // wider than the wait so a report is never cut off by the wire — and it is
+    // read to the VERDICT, not to the channel's close, because the shell that
+    // started the daemon may keep the channel for as long as the daemon lives
+    // (detachDaemon says how that cost a release).
+    //
+    // Windows is TWO execs: the launcher returns as soon as WMI has handed the
+    // process off (`Win32_Process.Create` does not wait for it), and only then
+    // does the wait script ask the port. Running both in one PowerShell would
+    // either return before the server was born or hold the sshd channel open on
+    // a process outside its job object.
+    let started;
+    if (win) {
+      const launch = await remoteExec(startCommand(strategy, home, probe));
+      if (launch.code === 0) {
+        started = await remoteExecUntil(startWaitCmd(probe), START_VERDICT, (START_WAIT_S + 15) * 1000);
+      } else {
+        started = { stdout: launch.stdout || "", stderr: launch.stderr || "", code: launch.code };
+      }
+    } else {
+      started = await remoteExecUntil(
+        startCommand(strategy, home, probe) + "\n" + startWaitCmd(probe),
+        START_VERDICT,
+        (START_WAIT_S + 15) * 1000
+      );
+    }
     const after = parseStartVerdict(started.stdout);
     tunnelLog(
       `[bootstrap] the start command reported ${after || "nothing"} (exit ${started.code})` +
@@ -1071,9 +1153,11 @@ async function installServer(
       let diag = "";
       try {
         const d = await remoteExec(
-          `tail -n 40 /tmp/clutch-server.log 2>/dev/null; ` +
-            `ls -la ${dir}/agent-supervisor ${dir}/agent-server 2>&1; ` +
-            `ps ax 2>/dev/null | grep -E '[a]gent[.-](supervisor|server)' | head -5`
+          win
+            ? remoteShell.startDiagCmd(home)
+            : `tail -n 40 /tmp/clutch-server.log 2>/dev/null; ` +
+                `ls -la ${dir}/agent-supervisor ${dir}/agent-server 2>&1; ` +
+                `ps ax 2>/dev/null | grep -E '[a]gent[.-](supervisor|server)' | head -5`
         );
         diag = (d.stdout || "").slice(0, 800);
       } catch (e) {
@@ -1119,19 +1203,22 @@ const SUPERVISOR_PATTERNS = [
   "[a]gent\\.supervisor", // pylibs: python3 -m agent.supervisor
 ];
 
-function stopPatternsCmd(patterns, signal = "") {
+function stopPatternsCmd(patterns, signal = "", probe?) {
+  if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) {
+    return remoteShell.stopCmd(patterns, signal);
+  }
   const flag = signal ? `${signal} ` : "";
   return patterns.map((p) => `pkill ${flag}-f '${p}' 2>/dev/null`).join("; ") + "; true";
 }
 
-function stopServerCmd(strategy, signal = "") {
+function stopServerCmd(strategy, signal = "", probe?) {
   void strategy;
-  return stopPatternsCmd(SERVER_PATTERNS, signal);
+  return stopPatternsCmd(SERVER_PATTERNS, signal, probe);
 }
 
-function stopSupervisorCmd(strategy, signal = "") {
+function stopSupervisorCmd(strategy, signal = "", probe?) {
   void strategy;
-  return stopPatternsCmd(SUPERVISOR_PATTERNS, signal);
+  return stopPatternsCmd(SUPERVISOR_PATTERNS, signal, probe);
 }
 
 // The far side's server is up, and components are code IT runs on ITS machine —
@@ -1184,12 +1271,20 @@ function installComponents(base, opts: any = {}) {
         tunnelLog(`[components] could not let go of ${e.name || "a component"} (${e.reason})`);
       }
       if (exec && Array.isArray(r.requirements) && r.requirements.length) {
-        await facilities.ensureFacilities(exec, r.requirements, { secret, log: tunnelLog });
+        // facilities is a POSIX step (`command -v curl`, apt/brew); Windows 10+
+        // ships curl.exe, so there is nothing for it to install there
+        if (remoteShell.dialectOf(state.lastProbe) !== remoteShell.DIALECT_POWERSHELL) {
+          await facilities.ensureFacilities(exec, r.requirements, { secret, log: tunnelLog });
+        }
       }
     })
     .catch((e) => {
       tunnelLog("[components] pass failed: " + ((e && e.message) || e));
     });
+}
+
+function captureProbe(exec) {
+  return remoteShell.probeRemote(exec, { posixCmd: PROBE_CMD, parse: parseProbe });
 }
 
 return {
@@ -1198,6 +1293,7 @@ return {
   PY_LOGIN_PROBE_CMD,
   TREE_PROBE_CMD,
   parseProbe,
+  captureProbe,
   pyBin,
   pylibsTreeSound,
   pylibsInstallCmd,
@@ -1231,6 +1327,7 @@ module.exports = require("./tunnel-core").compatSurface(
     "PY_LOGIN_PROBE_CMD",
     "TREE_PROBE_CMD",
     "parseProbe",
+    "captureProbe",
     "pyBin",
     "pylibsTreeSound",
     "pylibsInstallCmd",

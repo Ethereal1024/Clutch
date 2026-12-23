@@ -31,7 +31,13 @@ bash "$ROOT/scripts/check-transport-defaults.sh"
 #     `npm run dist`, so predist — which REBUILDS it — does not run on this path.
 node "$ROOT/ui/build-renderer.js" --check
 
-# 4. deb
+# 4. the pylibs tars the installer carries (resources/pylibs): a packaged app
+#    has no checkout to build one from, so a remote on another platform is
+#    served this one (ui/src/host/server-bundle.ts findPyLibsTar)
+echo "==> building shipped pylibs tars"
+bash scripts/build-shipped-pylibs.sh "$ROOT/dist/pylibs"
+
+# 5. deb
 echo "==> building deb"
 cd ui
 ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}" \

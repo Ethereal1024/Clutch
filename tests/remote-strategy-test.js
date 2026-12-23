@@ -34,6 +34,16 @@ check(
   chooseStrategy(probe("Linux", "arm64", "3.12"), "darwin-arm64") === "pylibs",
   "mac arm64 -> linux arm64 (py3) picks pylibs"
 );
+// the other direction: a Linux (or mac) client to a Windows remote. Works now
+// that the bootstrap speaks the PowerShell dialect; still needs a python there.
+check(
+  chooseStrategy(probe("Windows", "x86_64", "3.11"), "linux-x86_64") === "pylibs",
+  "linux -> windows x86_64 (py3) picks pylibs"
+);
+check(
+  chooseStrategy(probe("Windows", "x86_64"), "linux-x86_64") === null,
+  "linux -> windows without a python -> null"
+);
 
 // 3. same platform: bundle is back in business
 check(

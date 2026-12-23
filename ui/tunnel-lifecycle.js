@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-lifecycle.ts and run `npm run build:host`.
-// source sha256: 510d685df1fc24d245d75fdc203a7ac8482ac405eeb0148e39b43dea1429eff7
+// source sha256: b9abeaa0bf1453bf318394be2303a4ff2ac0354fb199a7b51fc0a341ff39fd49
 
 "use strict";
 // teardown, the per-window session forwards, and self-healing
@@ -19,6 +19,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const net = require("net");
 const { tunnelLog, tunnelId, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
 const { freePort, listen, waitForServer, probeServer, joinSocket } = require("./tunnel-net");
+const remoteShell = require("./remote-shell");
 // ---- the `forward` author (journal.ts) --------------------------------------
 //
 // `hop` says the way to the machine is up; that says nothing about the LOCAL
@@ -409,9 +410,11 @@ function attach(ctx) {
     const HEAL_EXEC_MS = 12000;
     async function collectRemoteDiagnostics() {
         try {
-            const r = await remoteExec("echo '--- server log ---'; tail -30 /tmp/clutch-server.log 2>/dev/null; " +
-                "echo '--- ps ---'; ps aux | grep -E '[a]gent' | head -5; " +
-                "echo '--- dmesg segfault ---'; (dmesg 2>/dev/null | grep -iE 'segfault|python3' | tail -3) || echo '(dmesg needs root)'");
+            const r = await remoteExec(remoteShell.dialectOf(state.lastProbe) === remoteShell.DIALECT_POWERSHELL
+                ? remoteShell.collectDiagnosticsCmd(state.lastHome || "")
+                : "echo '--- server log ---'; tail -30 /tmp/clutch-server.log 2>/dev/null; " +
+                    "echo '--- ps ---'; ps aux | grep -E '[a]gent' | head -5; " +
+                    "echo '--- dmesg segfault ---'; (dmesg 2>/dev/null | grep -iE 'segfault|python3' | tail -3) || echo '(dmesg needs root)'");
             tunnelLog("[heal] remote diagnostics:\n" + (r.stdout || "").slice(0, 1500));
         }
         catch (e) {

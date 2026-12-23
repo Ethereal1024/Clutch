@@ -172,6 +172,14 @@ jobs:
       - name: Verify the pylibs tar packer
         run: node tests/pylibs-tar-pack-test.js
 
+      # What a PACKAGED install serves a cross-platform remote from: the
+      # installers carry the tars in resources/pylibs, and the app has no
+      # checkout to build one from (0.2.x died there with "pylibs tar build
+      # failed (exit=127)"). Node only, no npm install — like the packer gate
+      # above; the packaged branch itself is skipped where electron is absent.
+      - name: Verify the packaged pylibs lookup
+        run: node tests/packaged-pylibs-test.js
+
   # ---- verify-py38: the declared floor, on the interpreter the floor names ----
   # `verify` above runs on the runner's own python (3.12), where a PEP 585 alias,
   # a `dict | dict` merge and `Path.write_text(newline=)` all work — which is the
@@ -301,6 +309,12 @@ jobs:
       # a tree the checks reject) are gated by the same single pass instead of
       # by a copy of it. Nothing was dropped: see `verify` above.
 
+      # The pylibs tars ride into resources/pylibs: a packaged app has no
+      # checkout to build one from, so a remote on another platform (an aarch64
+      # board from an x86_64 desktop) is served the tar from the installer.
+      - name: Build shipped pylibs tars
+        run: bash scripts/build-shipped-pylibs.sh dist/pylibs
+
       - name: Build deb
         working-directory: ui
         run: npm run dist
@@ -410,6 +424,11 @@ jobs:
         working-directory: ui
         run: node verify-build-config.js
 
+      # resources/pylibs: see the deb job's note
+      - name: Build shipped pylibs tars
+        shell: bash
+        run: bash scripts/build-shipped-pylibs.sh dist/pylibs
+
       - name: Build dmg (unsigned arm64)
         working-directory: ui
         run: npm run dist:mac
@@ -504,6 +523,11 @@ jobs:
       - name: Verify UI stylesheets
         shell: bash
         run: .venv/Scripts/python -m tests.ui_css_check
+
+      # resources/pylibs: see the deb job's note
+      - name: Build shipped pylibs tars
+        shell: bash
+        run: bash scripts/build-shipped-pylibs.sh dist/pylibs
 
       - name: Build unsigned NSIS installer
         working-directory: ui

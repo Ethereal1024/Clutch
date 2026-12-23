@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-connect.ts and run `npm run build:host`.
-// source sha256: 7eb1e8cfdcbbdb6a4a666c916329dfb52b61527ec0a0e0c96f2295141dd47c2b
+// source sha256: 26d342e865c34a025470330bee168a5fac12730277cae5f1100e198cda1dce3f
 
 "use strict";
 // one connect attempt — auth, the forwards, the health gate
@@ -31,7 +31,7 @@ function attach(ctx) {
     // nothing in them changed)
     const state = ctx.st;
     const { remoteExec } = ctx.remote;
-    const { PROBE_CMD, parseProbe, installServer, installComponents, remoteServingState, } = ctx.bootstrap;
+    const { captureProbe, installServer, installComponents, remoteServingState, } = ctx.bootstrap;
     const { stopTunnel, reopenForward, notifyEnd, startHealing, stopHealing, announceHop, noteOk, openSupervisorRoute, closeSupervisorRoute, closeSessionRoute, } = ctx.lifecycle;
     const startExecBridge = () => ctx.bridge.start();
     const stopExecBridge = () => ctx.bridge.stop();
@@ -690,9 +690,13 @@ function attach(ctx) {
                 if (e && (e.level === "client-timeout" || e.level === "client-socket"))
                     tunnelGone("lost the socket", e.message);
             });
-            // bootstrap: make sure the server exists and is running on the remote
-            const probeOut = await remoteExec(PROBE_CMD);
-            const probe = parseProbe(probeOut.stdout);
+            // bootstrap: make sure the server exists and is running on the remote.
+            // captureProbe asks in POSIX first and falls back to PowerShell for a
+            // Windows host (remote-shell probeRemote), so `dialect` rides on the probe.
+            const probeOut = await captureProbe(remoteExec);
+            const probe = probeOut.probe;
+            if (probeOut.note)
+                tunnelLog("[bootstrap] dialect probe: " + probeOut.note);
             // An exec that timed out (code -1) or came back without the probe's own
             // markers is NOT "nothing is installed there". Reading it that way sent a
             // flaky reconnect into a full reinstall it did not need — and, with the old

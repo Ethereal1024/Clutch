@@ -31,9 +31,9 @@ const SRC_DIR = path.resolve(PROJECT_DIR, ".."); // extraResources `from` is rel
 
 // the only files each installer may carry into the app's resources dir
 const EXPECTED = {
-  linux: ["agent-server", "agent-supervisor"],
-  mac: ["agent-server", "agent-supervisor"],
-  win: ["agent-server.exe", "agent-supervisor.exe"],
+  linux: ["agent-server", "agent-supervisor", "pylibs"],
+  mac: ["agent-server", "agent-supervisor", "pylibs"],
+  win: ["agent-server.exe", "agent-supervisor.exe", "pylibs"],
 };
 
 const failures = [];

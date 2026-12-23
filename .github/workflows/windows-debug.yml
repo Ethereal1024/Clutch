@@ -76,6 +76,12 @@ jobs:
         working-directory: ui
         run: node verify-build-config.js
 
+      # resources/pylibs: the packaged app ships the tars instead of building
+      # one from a checkout it does not have (scripts/build-shipped-pylibs.sh)
+      - name: Build shipped pylibs tars
+        shell: bash
+        run: bash scripts/build-shipped-pylibs.sh dist/pylibs
+
       - name: Build unsigned NSIS installer
         working-directory: ui
         run: npm run dist:win

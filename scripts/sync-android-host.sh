@@ -22,8 +22,9 @@ NODEJS_PROJECT=$ASSETS/nodejs-project
 UI_ASSETS=$ASSETS/ui
 
 # the pure-Node subset the host resolves via useUI(): the modules it names plus
-# their own ui/-relative requires (the tunnel is six files over one state
-# object), plus the shared transport defaults. components-view.js is the plugin page's backend
+# their own ui/-relative requires (the tunnel is a handful of files over one state
+# object, plus remote-shell.js for the far side's shell dialect), plus the shared
+# transport defaults. components-view.js is the plugin page's backend
 # (android-host.js names it); it requires components.js, right beside it, and
 # components.js requires mirrors.js — which reads components.mirrors.json from
 # __dirname, so the phone falls back through the same mirrors the desktop does
@@ -47,7 +48,7 @@ UI_ASSETS=$ASSETS/ui
 # run loop is not available in this build" — the host's own sentence for a
 # module that is not there. tests/android-assets.test.js walks this list, so a
 # new require inside the loop has to be added here in the same commit.
-UI_NODE="claim-owner.js client-tools.js compaction.js components-view.js components.js components.mirrors.json context.js event-text.js exec-bridge.js executors.js facilities.js host-core.js journal.js llm-client.js llm-proxy.js log-client.js loop-watch.js mirrors.js net-fetch.js outage.js plugin-child.js plugin-host.js plugin-link.js plugin-server.js plugin-worker.js procstat.js prompt.js run-host.js run-session.js run-state.js run.js server-bundle.js settings-mirror.js ssh-auth.js ssh-tunnel.js supervisor-client.js system-ca.js tool-client.js wire.js tool-decl.js transport_defaults.json tunnel-core.js tunnel-net.js tunnel-remote.js tunnel-bootstrap.js tunnel-lifecycle.js tunnel-connect.js tunnel-ladder.js update-core.js update-service.js"
+UI_NODE="claim-owner.js client-tools.js compaction.js components-view.js components.js components.mirrors.json context.js event-text.js exec-bridge.js executors.js facilities.js host-core.js journal.js llm-client.js llm-proxy.js log-client.js loop-watch.js mirrors.js net-fetch.js outage.js plugin-child.js plugin-host.js plugin-link.js plugin-server.js plugin-worker.js procstat.js prompt.js remote-shell.js run-host.js run-session.js run-state.js run.js server-bundle.js settings-mirror.js ssh-auth.js ssh-tunnel.js supervisor-client.js system-ca.js tool-client.js wire.js tool-decl.js transport_defaults.json tunnel-core.js tunnel-net.js tunnel-remote.js tunnel-bootstrap.js tunnel-lifecycle.js tunnel-connect.js tunnel-ladder.js update-core.js update-service.js"
 
 # 1. nodejs-project = android/host + ui/ subset + production node_modules
 rm -rf "$NODEJS_PROJECT"

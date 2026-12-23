@@ -15,6 +15,7 @@
 const net = require("net");
 const { tunnelLog, tunnelId, HEAL_INTERVAL_MS, REMOTE_API_PORT } = require("./tunnel-core");
 const { freePort, listen, waitForServer, probeServer, joinSocket } = require("./tunnel-net");
+const remoteShell = require("./remote-shell");
 
 // ---- the `forward` author (journal.ts) --------------------------------------
 //
@@ -427,9 +428,11 @@ const HEAL_EXEC_MS = 12000;
 async function collectRemoteDiagnostics() {
   try {
     const r = await remoteExec(
-      "echo '--- server log ---'; tail -30 /tmp/clutch-server.log 2>/dev/null; " +
-        "echo '--- ps ---'; ps aux | grep -E '[a]gent' | head -5; " +
-        "echo '--- dmesg segfault ---'; (dmesg 2>/dev/null | grep -iE 'segfault|python3' | tail -3) || echo '(dmesg needs root)'"
+      remoteShell.dialectOf(state.lastProbe) === remoteShell.DIALECT_POWERSHELL
+        ? remoteShell.collectDiagnosticsCmd(state.lastHome || "")
+        : "echo '--- server log ---'; tail -30 /tmp/clutch-server.log 2>/dev/null; " +
+            "echo '--- ps ---'; ps aux | grep -E '[a]gent' | head -5; " +
+            "echo '--- dmesg segfault ---'; (dmesg 2>/dev/null | grep -iE 'segfault|python3' | tail -3) || echo '(dmesg needs root)'"
     );
     tunnelLog("[heal] remote diagnostics:\n" + (r.stdout || "").slice(0, 1500));
   } catch (e) {

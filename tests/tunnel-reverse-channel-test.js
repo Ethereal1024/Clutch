@@ -58,8 +58,13 @@ const PICKED = 46200;
 // runner reaches the forwards — the part under test — without a remote shell.
 const bootPath = require.resolve("../ui/tunnel-bootstrap");
 const fakeBootstrap = {
-  PROBE_CMD: "clutch-probe",
-  parseProbe: () => ({ os: "linux", home: "/home/far", version: "0.0.0-test" }),
+  captureProbe: async () => ({
+    probe: { os: "linux", home: "/home/far", version: "0.0.0-test" },
+    code: 0,
+    stdout: "",
+    dialect: "posix",
+    note: "",
+  }),
   installServer: async () => ({ ok: true }),
   installComponents: () => {},
 };

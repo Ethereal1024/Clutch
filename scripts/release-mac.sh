@@ -72,7 +72,11 @@ bash "$ROOT/scripts/check-transport-defaults.sh"
 #       so `npm run dist`'s predist (which rebuilds it) never runs ------------
 node "$ROOT/ui/build-renderer.js" --check
 
-# --- 4. dmg (unsigned) ------------------------------------------------------
+# --- 4. the pylibs tars the dmg carries (resources/pylibs; see release.sh) ---
+echo "==> building shipped pylibs tars"
+bash scripts/build-shipped-pylibs.sh "$ROOT/dist/pylibs"
+
+# --- 5. dmg (unsigned) ------------------------------------------------------
 [[ -d ui/node_modules ]] || {
   echo "FATAL: ui/node_modules missing — install UI deps first:  cd ui && npm install" >&2
   exit 1

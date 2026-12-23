@@ -260,8 +260,18 @@ function main() {
     );
     const windows = noStrategyError({ os: "Windows", arch: "x86_64" }, "linux-x86_64");
     check(
-      /POSIX shell/.test(windows) && !/without python3/.test(windows),
-      "a Windows target is refused for the POSIX-install reason, not for a python it may well have"
+      /Windows/.test(windows) &&
+        /python 3/.test(windows) &&
+        /winget install Python\.Python\.3\.12/.test(windows) &&
+        /python\.org\/downloads\/windows/.test(windows) &&
+        !/POSIX shell/.test(windows) &&
+        !/libc/.test(windows),
+      "a Windows target with no python is refused for the missing interpreter, not for a POSIX shell it does not have"
+    );
+    const plan9 = noStrategyError({ os: "Plan9", arch: "x86_64", libc: "unknown" }, "linux-x86_64");
+    check(
+      /POSIX shell/.test(plan9) && !/python 3\.8\+/.test(plan9),
+      "a non-POSIX, non-Windows target is still refused for the POSIX-install reason"
     );
 
     // ---- 4. the path reaches every command ----

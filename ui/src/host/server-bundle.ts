@@ -203,6 +203,59 @@ async function defaultEnsureBundle() {
   return { server: out, supervisor: supOut, version };
 }
 
+// ---- the packaged app's copy of the tar ----
+// The desktop default builds the tar HERE (this checkout's agent/ + scripts/),
+// and a packaged app has no checkout: `__dirname` is inside app.asar, so REPO is
+// resources/ and holds neither agent/ nor scripts/build-pylibs-tar.sh — bash
+// exits 127 ("no such file") and every remote whose platform differs from this
+// machine's died with "pylibs tar build failed (exit=127)" (the bundle strategy
+// is same-platform only, so a linux-x86_64 deb meeting an aarch64 board always
+// lands here). The installers therefore CARRY the tars the release built with
+// the same script CI uses for the phone (scripts/build-shipped-pylibs.sh ->
+// dist/pylibs -> resources/pylibs), named
+// `agent-pylibs-<os>-<arch>-<libc>-<hash16>.tar.gz` exactly like the release
+// assets. The label decides WHICH tar a remote is offered and nothing about the
+// bytes (the archive is agent/ + an empty site-packages, so it is interpreter-
+// and libc-neutral), which is why the libc-less fallback below is safe when the
+// probe could not name one.
+const PYLIBS_DIR = "pylibs";
+
+function findPyLibsTar(dir, target) {
+  let names;
+  try {
+    names = fs.readdirSync(dir).sort();
+  } catch (e) {
+    return null; // nothing shipped there: the caller reports it
+  }
+  const base = `agent-pylibs-${String(target.os).toLowerCase()}-${target.arch}`;
+  const exact = `${base}-${target.libc}-`;
+  const hit =
+    names.find((n) => n.startsWith(exact) && n.endsWith(".tar.gz")) ||
+    names.find((n) => n.startsWith(base + "-") && n.endsWith(".tar.gz"));
+  return hit ? path.join(dir, hit) : null;
+}
+
+function packagedPyLibsTar(target) {
+  if (!isPackagedApp()) return null;
+  const dir = path.join((process as any).resourcesPath, PYLIBS_DIR);
+  const hit = findPyLibsTar(dir, target);
+  if (hit) return hit;
+  // Every shipped tar is byte-identical (scripts/build-shipped-pylibs.sh: agent/
+  // + an empty site-packages, no platform code), and release builds only carry
+  // the labels their CI legs build (linux today). A Windows remote therefore
+  // takes any shipped tar instead of a refusal; findPyLibsTar itself keeps its
+  // exact label semantics.
+  if (String(target.os || "").toLowerCase() !== "windows") return null;
+  let names;
+  try {
+    names = fs.readdirSync(dir).sort();
+  } catch (e) {
+    return null;
+  }
+  const any = names.find((n) => n.startsWith("agent-pylibs-") && n.endsWith(".tar.gz"));
+  return any ? path.join(dir, any) : null;
+}
+
 // Package agent + an empty site-packages into a tar cached under a
 // content-derived key: the script builds byte-deterministic tars, so key hit ==
 // the exact artifact the remote's VERSION gate expects. The key used to carry
@@ -214,6 +267,19 @@ async function defaultEnsureBundle() {
 // cache entry — which is the point of a declared 3.8 floor: 3.8 and 3.12 are the
 // same artifact, not two.
 function defaultEnsurePyLibsTar(target) {
+  if (isPackagedApp()) {
+    const shipped = packagedPyLibsTar(target);
+    if (!shipped) {
+      throw new Error(
+        `this install ships no pylibs tar for ${target.os}/${target.arch}/${target.libc} ` +
+          `(looked for agent-pylibs-${String(target.os).toLowerCase()}-${target.arch}-*.tar.gz ` +
+          `in resources/${PYLIBS_DIR})`
+      );
+    }
+    // No cache copy: resources/ is already the artifact's home and may be
+    // read-only (a system install), and its name carries the content hash.
+    return { path: shipped, version: fileHash(shipped).slice(0, 16) };
+  }
   const key = `${target.os}-${target.arch}-${target.libc}-${sourceFingerprint().slice(0, 16)}`;
   fs.mkdirSync(CACHE, { recursive: true });
   const out = path.join(CACHE, `agent-pylibs-${key}.tar.gz`);
@@ -265,6 +331,7 @@ module.exports = {
   hasLocalBundle,
   resolveBash,
   isPackagedApp,
+  findPyLibsTar,
   fileHash,
   treeHash,
 };

@@ -110,6 +110,11 @@ linux:
       to: agent-server
     - from: ../dist/agent-supervisor
       to: agent-supervisor
+    # the pylibs tars this release built (scripts/build-shipped-pylibs.sh): a
+    # packaged app has no checkout to build one from, so a remote on another
+    # platform is served the tar from here (server-bundle.ts findPyLibsTar)
+    - from: ../dist/pylibs
+      to: pylibs
   # .desktop Categories (appended with ";"); the deb Section is packageCategory
   category: Development;Utility
   packageCategory: devel
@@ -155,6 +160,8 @@ mac:
       to: agent-server
     - from: ../dist/agent-supervisor
       to: agent-supervisor
+    - from: ../dist/pylibs
+      to: pylibs
 
 dmg:
   title: Clutch
@@ -178,6 +185,8 @@ win:
       to: agent-server.exe
     - from: ../dist/agent-supervisor.exe
       to: agent-supervisor.exe
+    - from: ../dist/pylibs
+      to: pylibs
 
 nsis:
   oneClick: false # allow "install for me only" vs per-machine

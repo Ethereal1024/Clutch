@@ -1,5 +1,5 @@
 // GENERATED FILE — do not edit; edit src/host/tunnel-remote.ts and run `npm run build:host`.
-// source sha256: d214fb763cceb08edf64407cb0f8047e4653a415afaae645f98e332d2ca5c1d1
+// source sha256: 4026f1fee8bab96aff9beda3241fce53dc65128613705575ca62700b0c92ed8c
 
 "use strict";
 // the ssh wire — run a command on the far side, put a file there
@@ -10,6 +10,7 @@
 // exec chunks that stay under the command size a minimal sshd drops.
 Object.defineProperty(exports, "__esModule", { value: true });
 const fs = require("fs");
+const remoteShell = require("./remote-shell");
 function attach(ctx) {
     // (the body below keeps the module's own indentation: this move lifted it whole,
     // and re-indenting 300-800 lines would have rewritten a diff whose point is that
@@ -194,6 +195,11 @@ function attach(ctx) {
         const onProgress = typeof opts.onProgress === "function" ? opts.onProgress : null;
         const stallMs = Number(opts.stallMs) > 0 ? Number(opts.stallMs) : UPLOAD_STALL_MS;
         const deadlineMs = Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : UPLOAD_DEADLINE_MS;
+        // Win32-OpenSSH's SFTP subsystem addresses C:/Users/… as /C:/Users/…; the
+        // exec side keeps the plain drive path (see remote-shell sftpPathFor).
+        const sftpRemotePath = remoteShell.dialectOf(state.lastProbe) === remoteShell.DIALECT_POWERSHELL
+            ? remoteShell.sftpPathFor(remotePath)
+            : remotePath;
         let total = 0;
         try {
             total = fs.statSync(localPath).size;
@@ -271,7 +277,7 @@ function attach(ctx) {
                 if (settled)
                     return forgetSftp(); // the watch gave up while the subsystem opened
                 lastByteAt = Date.now(); // opening it WAS progress
-                handle.fastPut(localPath, remotePath, {
+                handle.fastPut(localPath, sftpRemotePath, {
                     concurrency: 64,
                     chunkSize: 32768,
                     step: (transferred) => {
@@ -307,7 +313,7 @@ function attach(ctx) {
             });
         }).catch((e) => {
             if (e && e.sftpUnavailable)
-                return uploadFileViaExec(localPath, remotePath, opts.timeoutMs);
+                return uploadFileViaExec(localPath, remotePath, opts.timeoutMs, remoteExec, state.lastProbe || null);
             throw e;
         });
     }
@@ -344,8 +350,26 @@ function attach(ctx) {
     }
     // Fallback upload without SFTP: byte-exact printf chunks (text) or chunked
     // base64 (binary), each under the sshd's exec limit; `exec` is injectable.
-    function uploadFileViaExec(localPath, remotePath, timeoutMs = 120000, exec = remoteExec) {
+    // A Windows host (dialect powershell) gets its own base64-chunk script
+    // (`remote-shell uploadChunkCmd`, .NET file writes) because there is no
+    // printf/base64 — and the chunks are capped so the encoded command stays
+    // under the exec command ceiling.
+    function uploadFileViaExec(localPath, remotePath, timeoutMs = 120000, exec = remoteExec, probe = null) {
         const buf = fs.readFileSync(localPath);
+        if (remoteShell.dialectOf(probe) === remoteShell.DIALECT_POWERSHELL) {
+            const data = buf.toString("base64");
+            const parts = [];
+            for (let i = 0; i < data.length; i += remoteShell.WIN_EXEC_B64_CHUNK) {
+                parts.push(data.slice(i, i + remoteShell.WIN_EXEC_B64_CHUNK));
+            }
+            if (!parts.length)
+                parts.push(""); // empty file still gets created
+            let p = Promise.resolve();
+            parts.forEach((part, i) => {
+                p = p.then(() => exec(remoteShell.uploadChunkCmd(remotePath, part, i === 0), timeoutMs).then(checkExec));
+            });
+            return p;
+        }
         if (!buf.includes(0)) {
             const content = buf.toString("utf8");
             const chunks = chunkText(content, EXEC_CHUNK_BYTES);

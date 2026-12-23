@@ -66,8 +66,13 @@ bootMod.loaded = true;
 // verdict then falls back to the plain sentence.
 let farReports = "";
 bootMod.exports = {
-  PROBE_CMD: "true",
-  parseProbe: () => ({ os: "linux", arch: "x86_64", home: "/home/far", python: "3.11", libc: "glibc" }),
+  captureProbe: async () => ({
+    probe: { os: "linux", arch: "x86_64", home: "/home/far", python: "3.11", libc: "glibc" },
+    code: 0,
+    stdout: "",
+    dialect: "posix",
+    note: "",
+  }),
   installServer: async () => ({ ok: true }),
   installComponents: () => {},
   remoteServingState: async () => farReports,
